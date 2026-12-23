@@ -7,9 +7,7 @@ use anyhow::{bail, Result};
 
 use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
-use crate::jobs::{
-    build_job, open_destination, warn_shared_env_secrets, SourceAccount, SyncOverrides,
-};
+use crate::jobs::{build_job, open_destination, SourceAccount, SyncOverrides};
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
 
@@ -62,7 +60,6 @@ async fn check_accounts<A: SourceAccount>(overrides: &SyncOverrides, config: &Co
         outln!("- {source} — no accounts configured");
         return 0;
     }
-    warn_shared_env_secrets::<A>(overrides, config);
     let mut failed = 0;
     for account in accounts {
         let name = account.account_name().unwrap_or("(unnamed)");

@@ -571,7 +571,7 @@ async fn decode_reddit_json<T: DeserializeOwned>(
 }
 
 #[cfg(test)]
-const TEST_COOKIE_SOURCE: &str = "$REDDIT_COOKIE_FILE";
+const TEST_COOKIE_SOURCE: &str = "the config's `cookie_file`";
 
 #[cfg(test)]
 impl RedditSession {

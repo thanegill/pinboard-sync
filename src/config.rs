@@ -1,6 +1,7 @@
 //! The `--config` TOML's typed schema: one Pinboard destination, the hook, and per-source
-//! account arrays, whose secrets sit inline or behind a `*_file` path and resolve in
-//! `secrets`. Every field is optional, so an empty config means the defaults.
+//! account arrays, whose secrets sit inline, in the variable a `*_env` key names or in the
+//! file a `*_file` key does, and resolve in `secrets`. Every field is optional, so an empty
+//! config means the defaults.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -14,6 +15,7 @@ use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
 use crate::hackernews::HackerNewsConfig;
 use crate::reddit::model::RedditConfig;
+use crate::secrets::{SecretSetting, SecretSpec};
 
 /// The parsed config file.
 #[derive(Debug, Default, Deserialize)]
@@ -137,6 +139,7 @@ pub struct Hooks {
 )]
 pub struct PinboardConfig {
     pub token: Option<String>,
+    pub token_env: Option<String>,
     pub token_file: Option<String>,
     /// Write bookmarks public (default private).
     #[serde(default)]
@@ -258,7 +261,10 @@ impl<'de> Deserialize<'de> for SyncLimit {
 pub struct RedditAccount {
     pub name: Option<String>,
     pub username: Option<String>,
+    pub username_env: Option<String>,
+    pub username_file: Option<String>,
     pub cookie: Option<String>,
+    pub cookie_env: Option<String>,
     pub cookie_file: Option<String>,
     pub on_auth_failure: Option<String>,
     pub limit: Option<SyncLimit>,
@@ -310,8 +316,9 @@ impl Config {
 
     /// Reject what parses but can't be used: a blank `backup.directory`, two accounts of a
     /// source sharing a name or backup slug, dating settings that re-date on every cleanup
-    /// (for the implicit account too), a malformed `reddit_domain`, and a tag with
-    /// whitespace or a comma, which would silently corrupt every bookmark it tags.
+    /// (for the implicit account too), a secret set more than one way, a malformed
+    /// `reddit_domain`, and a tag with whitespace or a comma, which would silently corrupt
+    /// every bookmark it tags.
     fn validate(&self) -> Result<()> {
         const NAME_OR_USERNAME: &str = "`name` (or, with no `name`, `username`)";
         if self
@@ -328,6 +335,7 @@ impl Config {
         check_distinct_slugs(&self.github, "`name`")?;
         check_unique_names(&self.hackernews)?;
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
+        self.check_secret_settings()?;
         self.check_stale_to_now_cap(&self.reddit)?;
         self.check_stale_to_now_cap(&self.github)?;
         self.check_stale_to_now_cap(&self.hackernews)?;
@@ -384,9 +392,28 @@ impl Config {
         Ok(())
     }
 
+    /// Error if any secret is set more than one way, or names no variable.
+    fn check_secret_settings(&self) -> Result<()> {
+        SecretSpec::PINBOARD_TOKEN.check("pinboard", self.pinboard.token_setting())?;
+        for (index, account) in self.reddit.iter().enumerate() {
+            let at = format!("{}[{index}]", RedditAccount::SOURCE);
+            SecretSpec::REDDIT_USERNAME.check(&at, account.username_setting())?;
+            SecretSpec::REDDIT_COOKIE.check(&at, account.cookie_setting())?;
+        }
+        for (index, account) in self.github.iter().enumerate() {
+            let at = format!("{}[{index}]", GitHubAccount::SOURCE);
+            SecretSpec::GITHUB_TOKEN.check(&at, account.token_setting())?;
+        }
+        for (index, account) in self.hackernews.iter().enumerate() {
+            let at = format!("{}[{index}]", HackerNewsAccount::SOURCE);
+            SecretSpec::HN_USERNAME.check(&at, account.username_setting())?;
+        }
+        Ok(())
+    }
+
     /// Error if an account's dating settings, resolved through the tiers, pair a zero age
     /// cap, under which every bookmark is stale, with `cleanup_stale_to_now`, so cleanup
-    /// would re-date every bookmark on every run. With no accounts, the implicit CLI/env
+    /// would re-date every bookmark on every run. With no accounts, the implicit CLI
     /// account is checked.
     fn check_stale_to_now_cap<T: Account>(&self, accounts: &[T]) -> Result<()> {
         let source = T::SOURCE;
@@ -395,7 +422,7 @@ impl Config {
                 .check_redating(&format!("config: {scope}"), source)
         };
         if accounts.is_empty() {
-            return check(None, format!("{source} (implicit CLI/env account)"));
+            return check(None, format!("{source} (implicit CLI account)"));
         }
         for (index, account) in accounts.iter().enumerate() {
             check(Some(account), format!("{source}[{index}]"))?;
@@ -583,6 +610,7 @@ impl From<&RedditAccount> for RedditConfig {
 pub struct GitHubAccount {
     pub name: Option<String>,
     pub token: Option<String>,
+    pub token_env: Option<String>,
     pub token_file: Option<String>,
     pub on_auth_failure: Option<String>,
     pub limit: Option<SyncLimit>,
@@ -611,7 +639,7 @@ pub struct GitHubAccount {
 }
 
 impl GitHubConfig {
-    /// The [`GitHubConfig`] of `account`, or the implicit CLI/env account: each field
+    /// The [`GitHubConfig`] of `account`, or the implicit CLI account: each field
     /// defaulting, a gist tag field to the stars', and `gist_post_date` to
     /// `[defaults.github]`, then `now`.
     pub fn resolve(account: Option<&GitHubAccount>, defaults: &GitHubDefaults) -> Self {
@@ -656,6 +684,8 @@ impl GitHubConfig {
 pub struct HackerNewsAccount {
     pub name: Option<String>,
     pub username: Option<String>,
+    pub username_env: Option<String>,
+    pub username_file: Option<String>,
     pub limit: Option<SyncLimit>,
     /// Override `[pinboard].toread` for this account's new bookmarks.
     pub toread: Option<bool>,
@@ -692,8 +722,62 @@ impl From<&HackerNewsAccount> for HackerNewsConfig {
     }
 }
 
-/// Shows whether an inline secret is set, never its value. The `Debug` impls below
-/// destructure every field so a new one cannot be added without deciding how it shows.
+impl PinboardConfig {
+    pub fn token_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: None,
+            inline: self.token.as_deref(),
+            env: self.token_env.as_deref(),
+            file: self.token_file.as_deref(),
+        }
+    }
+}
+
+impl RedditAccount {
+    pub fn username_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: self.name.as_deref(),
+            inline: self.username.as_deref(),
+            env: self.username_env.as_deref(),
+            file: self.username_file.as_deref(),
+        }
+    }
+
+    pub fn cookie_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: self.name.as_deref(),
+            inline: self.cookie.as_deref(),
+            env: self.cookie_env.as_deref(),
+            file: self.cookie_file.as_deref(),
+        }
+    }
+}
+
+impl GitHubAccount {
+    pub fn token_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: self.name.as_deref(),
+            inline: self.token.as_deref(),
+            env: self.token_env.as_deref(),
+            file: self.token_file.as_deref(),
+        }
+    }
+}
+
+impl HackerNewsAccount {
+    pub fn username_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: self.name.as_deref(),
+            inline: self.username.as_deref(),
+            env: self.username_env.as_deref(),
+            file: self.username_file.as_deref(),
+        }
+    }
+}
+
+/// Shows whether an inline secret is set, never its value, nor a `*_env`'s, where one may be
+/// pasted by mistake. The `Debug` impls below destructure every field so a new one cannot be
+/// added without deciding how it shows.
 struct Redacted<'a>(Option<&'a str>);
 
 impl fmt::Debug for Redacted<'_> {
@@ -709,6 +793,7 @@ impl fmt::Debug for PinboardConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             token,
+            token_env,
             token_file,
             public,
             toread,
@@ -720,6 +805,7 @@ impl fmt::Debug for PinboardConfig {
         } = self;
         f.debug_struct("PinboardConfig")
             .field("token", &Redacted(token.as_deref()))
+            .field("token_env", &Redacted(token_env.as_deref()))
             .field("token_file", token_file)
             .field("public", public)
             .field("toread", toread)
@@ -737,7 +823,10 @@ impl fmt::Debug for RedditAccount {
         let Self {
             name,
             username,
+            username_env,
+            username_file,
             cookie,
+            cookie_env,
             cookie_file,
             on_auth_failure,
             limit,
@@ -759,7 +848,10 @@ impl fmt::Debug for RedditAccount {
         f.debug_struct("RedditAccount")
             .field("name", name)
             .field("username", username)
+            .field("username_env", &Redacted(username_env.as_deref()))
+            .field("username_file", username_file)
             .field("cookie", &Redacted(cookie.as_deref()))
+            .field("cookie_env", &Redacted(cookie_env.as_deref()))
             .field("cookie_file", cookie_file)
             .field("on_auth_failure", on_auth_failure)
             .field("limit", limit)
@@ -786,6 +878,7 @@ impl fmt::Debug for GitHubAccount {
         let Self {
             name,
             token,
+            token_env,
             token_file,
             on_auth_failure,
             limit,
@@ -806,6 +899,7 @@ impl fmt::Debug for GitHubAccount {
         f.debug_struct("GitHubAccount")
             .field("name", name)
             .field("token", &Redacted(token.as_deref()))
+            .field("token_env", &Redacted(token_env.as_deref()))
             .field("token_file", token_file)
             .field("on_auth_failure", on_auth_failure)
             .field("limit", limit)
@@ -981,7 +1075,7 @@ pub fn own_then_configured<'a, C>(
 }
 
 /// The account `name`, or the first; `Ok(None)` with no name and no accounts, for the
-/// implicit CLI/env one.
+/// implicit CLI one.
 pub fn select_account<'a, T: Account>(
     accounts: &'a [T],
     name: Option<&str>,

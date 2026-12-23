@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `token_env`, `cookie_env` and `username_env` name the environment variable an account's
+  secret is in, and `username_file` a file holding the username.
+- The NixOS module loads every `*_file` in `settings` as root, so a root-only secret works.
+
+### Changed
+
+- **Breaking:** no secret is read from the environment unless the config names the
+  variable. For `PINBOARD_TOKEN`, `REDDIT_USERNAME`, `REDDIT_COOKIE`, `GITHUB_TOKEN` and
+  `HN_USERNAME`, set the account's `token_env`, `cookie_env` or `username_env`; for their
+  `_FILE` forms, its `*_file`.
+- **Breaking:** setting one secret both inline and by `*_file` is an error.
+- **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
+  secret you load with your own `LoadCredential`, give the original file's path instead.
+
+### Removed
+
+- **Breaking:** the NixOS options `pinboardTokenFile`, `redditUsernameFile`,
+  `redditCookieFile`, `githubTokenFile` and `hnUsernameFile`: set the `*_file` key in
+  `settings`.
+
 ## [0.7.0] - 2026-11-11
 
 ### Added

@@ -15,35 +15,16 @@ let
     "hackernews"
   ];
 
-  # Each `*File` option's systemd credential and the `<VAR>_FILE` variable naming it.
-  credentialFiles = [
-    {
-      option = "pinboardTokenFile";
-      credential = "pinboard-token";
-      variable = "PINBOARD_TOKEN_FILE";
-    }
-    {
-      option = "redditUsernameFile";
-      credential = "reddit-username";
-      variable = "REDDIT_USERNAME_FILE";
-    }
-    {
-      option = "redditCookieFile";
-      credential = "reddit-cookie";
-      variable = "REDDIT_COOKIE_FILE";
-    }
-    {
-      option = "githubTokenFile";
-      credential = "github-token";
-      variable = "GITHUB_TOKEN_FILE";
-    }
-    {
-      option = "hnUsernameFile";
-      credential = "hn-username";
-      variable = "HN_USERNAME_FILE";
-    }
-  ];
-  setCredentialFiles = lib.filter (c: cfg.${c.option} != null) credentialFiles;
+  # The keys of each table that hold a secret's path.
+  secretFiles = {
+    pinboard = [ "token_file" ];
+    reddit = [
+      "username_file"
+      "cookie_file"
+    ];
+    github = [ "token_file" ];
+    hackernews = [ "username_file" ];
+  };
 
   escapeSpecifiers = lib.replaceStrings [ "%" ] [ "%%" ];
 
@@ -56,34 +37,81 @@ let
   configSettings =
     cfg.settings
     // lib.mapAttrs (_: pruneAccounts) (lib.filterAttrs (name: _: lib.elem name sources) cfg.settings);
-  configFile = tomlFormat.generate "pinboard-sync.toml" cfg.renderedSettings;
 
-  # Credential paths in the rendered config. They count toward the credentials
-  # assertion, which can't tell whether the DynamicUser can read them.
-  settingsCredentialFiles =
-    lib.optional (
-      (configSettings.pinboard.token_file or null) != null
-    ) configSettings.pinboard.token_file
-    ++ lib.filter (p: p != null) (
-      map (a: a.cookie_file or null) (configSettings.reddit or [ ])
-      ++ map (a: a.token_file or null) (configSettings.github or [ ])
-    );
+  secretFilesOf =
+    table: lib.filterAttrs (key: path: lib.elem key secretFiles.${table} && toString path != "");
+  credentialName =
+    table: index: key:
+    "${table}-${toString index}-${key}";
 
-  # `backup` needs the Pinboard token itself, not just any credential.
+  # Every secret file in the settings, which systemd reads as root for the DynamicUser.
+  credentials = lib.concatMap (
+    table:
+    lib.concatLists (
+      lib.imap0 (
+        index: account:
+        lib.mapAttrsToList (
+          key: path: "${credentialName table index key}:${escapeSpecifiers (toString path)}"
+        ) (secretFilesOf table account)
+      ) (lib.toList (configSettings.${table} or [ ]))
+    )
+  ) (lib.attrNames secretFiles);
+
+  # The settings with each secret file's path replaced by its credential's in `unit`. The
+  # path differs per unit, and a TOML file can't refer to $CREDENTIALS_DIRECTORY.
+  settingsFor =
+    unit:
+    let
+      useCredentials =
+        table: index: account:
+        account
+        // lib.mapAttrs (key: _: "/run/credentials/${unit}.service/${credentialName table index key}") (
+          secretFilesOf table account
+        );
+    in
+    configSettings
+    // lib.mapAttrs (
+      table: value:
+      if lib.isList value then lib.imap0 (useCredentials table) value else useCredentials table 0 value
+    ) (lib.intersectAttrs secretFiles configSettings);
+
   pinboardTokenConfigured =
-    cfg.environmentFile != null
-    || cfg.pinboardTokenFile != null
-    || (configSettings.pinboard.token_file or null) != null;
+    secretFilesOf "pinboard" (configSettings.pinboard or { }) != { }
+    || (cfg.environmentFile != null && (configSettings.pinboard.token_env or null) != null);
+
+  # "table.key" of each secret set more than one way, which the binary refuses.
+  secretsSetTwice = lib.unique (
+    lib.concatLists (
+      lib.mapAttrsToList (
+        table: keys:
+        lib.concatMap (
+          account:
+          let
+            ways =
+              key:
+              lib.filter (way: account ? ${way}) [
+                key
+                "${key}_env"
+                "${key}_file"
+              ];
+          in
+          map (key: "${table}.${key}") (
+            lib.filter (key: lib.length (ways key) > 1) (map (lib.removeSuffix "_file") keys)
+          )
+        ) (lib.toList (configSettings.${table} or [ ]))
+      ) secretFiles
+    )
+  );
 
   # Must match the backup unit's `StateDirectory`, its only persistent writable path.
   stateDir = "/var/lib/pinboard-sync";
 
-  # A hardened oneshot service and timer running `pinboard-sync <args>`. The unit
-  # environment holds the config path, the hook and `<VAR>_FILE` paths, never a
-  # credential value. systemd also expands specifiers in `EnvironmentFile=` and
-  # `LoadCredential=`, so every user value doubles its `%`. `extraServiceConfig` is
-  # merged last, over the hardening.
+  # A hardened oneshot service `name` and its timer, running `pinboard-sync <args>`. The
+  # unit environment holds the config path and the hook, never a credential value. systemd
+  # also expands specifiers in `EnvironmentFile=` and `LoadCredential=`, so every user value
+  # doubles its `%`. `extraServiceConfig` is merged last, over the hardening.
   mkService =
+    name:
     {
       description,
       schedule,
@@ -96,12 +124,11 @@ let
       wants = [ "network-online.target" ];
       startAt = schedule;
       environment = {
-        PINBOARD_SYNC_CONFIG = toString configFile;
+        PINBOARD_SYNC_CONFIG = toString (tomlFormat.generate "${name}.toml" (settingsFor name));
       }
       // lib.optionalAttrs (cfg.onAuthFailure != null) {
         PINBOARD_SYNC_ON_AUTH_FAILURE = escapeSpecifiers cfg.onAuthFailure;
-      }
-      // lib.listToAttrs (map (c: lib.nameValuePair c.variable "%d/${c.credential}") setCredentialFiles);
+      };
       serviceConfig = {
         Type = "oneshot";
         ExecStart = utils.escapeSystemdExecArgs ([ (lib.getExe cfg.package) ] ++ args);
@@ -124,15 +151,25 @@ let
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = escapeSpecifiers (toString cfg.environmentFile);
       }
-      // lib.optionalAttrs (setCredentialFiles != [ ]) {
-        LoadCredential = map (
-          c: "${c.credential}:${escapeSpecifiers (toString cfg.${c.option})}"
-        ) setCredentialFiles;
+      // lib.optionalAttrs (credentials != [ ]) {
+        LoadCredential = credentials;
       }
       // extraServiceConfig;
     };
+  removedFileOption =
+    option: setting:
+    lib.mkRemovedOptionModule [ "services" "pinboard-sync" option ]
+      "Set ${setting} in `services.pinboard-sync.settings` to the same path instead: systemd reads it as root.";
 in
 {
+  imports = [
+    (removedFileOption "pinboardTokenFile" "`pinboard.token_file`")
+    (removedFileOption "redditUsernameFile" "`username_file` of a `reddit` account")
+    (removedFileOption "redditCookieFile" "`cookie_file` of a `reddit` account")
+    (removedFileOption "githubTokenFile" "`token_file` of a `github` account")
+    (removedFileOption "hnUsernameFile" "`username_file` of a `hackernews` account")
+  ];
+
   options.services.pinboard-sync = {
     enable = lib.mkEnableOption "pinboard-sync: sync saved/favorited items to Pinboard";
 
@@ -159,15 +196,13 @@ in
       description = ''
         Config file contents (`[pinboard]`, `[hooks]` and the per-source account
         arrays), rendered to TOML and passed via `--config`. The file lands in the
-        world-readable Nix store, so never put a token or cookie here: use
-        `environmentFile`, a `*File` option, or a `*_file` path in the config.
+        world-readable Nix store, so never put a token or cookie here: give the path of a
+        file holding it as `token_file`, `cookie_file` or `username_file`, or name its
+        variable in `environmentFile` as `token_env`, `cookie_env` or `username_env`.
 
-        The binary opens a `*_file` path in the config (`[pinboard].token_file`, a
-        reddit `cookie_file`, a github `token_file`) as the service's `DynamicUser`, so
-        that user must be able to read it (e.g. a sops-nix secret with `mode = "0444"`,
-        or a group the service is in). A root-owned `0400` secret passes the assertions
-        but fails every run with a missing-credential error. systemd reads
-        `environmentFile` and the `*File` options as root; use those for such a secret.
+        systemd reads each of those files as root and hands the service a private copy
+        with `LoadCredential`, so a root-owned `0400` secret works. One that doesn't exist
+        fails the unit before it starts.
 
         An account with `enable = false` stays here but is left out of every run.
       '';
@@ -175,11 +210,11 @@ in
 
     renderedSettings = lib.mkOption {
       inherit (tomlFormat) type;
-      default = configSettings;
-      defaultText = lib.literalMD "`settings` with disabled accounts dropped and `enable` stripped";
+      default = settingsFor "pinboard-sync";
+      defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and each secret file's path replaced by its credential's";
       internal = true;
       readOnly = true;
-      description = "`settings` as rendered to the `--config` file.";
+      description = "`settings` as rendered to the sync unit's `--config` file.";
     };
 
     sync = {
@@ -258,70 +293,24 @@ in
       default = null;
       example = "/run/secrets/rendered/pinboard-sync-env";
       description = ''
-        systemd `EnvironmentFile` with the credentials the sources need:
-        `PINBOARD_TOKEN`, `REDDIT_USERNAME`, `REDDIT_COOKIE`, `GITHUB_TOKEN` and
-        `HN_USERNAME`, or their `_FILE` forms. systemd reads it as root, so a
-        root-owned sops-nix template works. With one sops-nix file per secret, the
-        `*File` options need no template.
+        systemd `EnvironmentFile` with the variables that the `*_env` keys in `settings`
+        name, such as `PINBOARD_TOKEN` for `pinboard.token_env = "PINBOARD_TOKEN"`. No
+        other variable in it is read as a secret. systemd reads it as root, so a
+        root-owned sops-nix template works.
       '';
-    };
-
-    pinboardTokenFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/pinboard-token";
-      description = ''
-        File holding the Pinboard API token (`username:TOKEN`). systemd loads it as root
-        with `LoadCredential`, keeping the value out of the unit environment and the Nix
-        store. The binary reads it through `PINBOARD_TOKEN_FILE`, which beats a
-        `*_file` in `settings`.
-      '';
-    };
-
-    redditUsernameFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/reddit-username";
-      description = "File holding the Reddit username, loaded like `pinboardTokenFile`.";
-    };
-
-    redditCookieFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/reddit-cookie";
-      description = ''
-        File holding the Reddit session cookie, bare or as `reddit_session=<value>`,
-        loaded like `pinboardTokenFile`.
-      '';
-    };
-
-    githubTokenFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/github-token";
-      description = "File holding the GitHub personal access token, loaded like `pinboardTokenFile`.";
-    };
-
-    hnUsernameFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/hn-username";
-      description = "File holding the HackerNews username, loaded like `pinboardTokenFile`.";
     };
   };
 
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        # sync and cleanup always write to Pinboard, so without a token every run fails.
-        assertion =
-          pinboardTokenConfigured
-          && (cfg.environmentFile != null || setCredentialFiles != [ ] || settingsCredentialFiles != [ ]);
-        message = "services.pinboard-sync: a Pinboard token is required: set `pinboardTokenFile`, `environmentFile` (with PINBOARD_TOKEN), or `[pinboard].token_file`. Provide source credentials the same way, or as `*_file` paths in the config's account tables.";
+        # Every command needs it, so without a token every run fails.
+        assertion = pinboardTokenConfigured;
+        message = "services.pinboard-sync: a Pinboard token is required: set `settings.pinboard.token_file` to the path of a file holding it, or `settings.pinboard.token_env` to its variable in `environmentFile`.";
       }
       {
-        assertion = !cfg.backup.enable || pinboardTokenConfigured;
-        message = "services.pinboard-sync: backup.enable needs a Pinboard token: set `pinboardTokenFile`, `environmentFile` (with PINBOARD_TOKEN), or `[pinboard].token_file`. Without one, the timer's `backup --all` leaves the Pinboard account out of every snapshot and fails every run.";
+        assertion = secretsSetTwice == [ ];
+        message = "services.pinboard-sync: set each secret in `settings` one way, inline, by `_env` or by `_file`: ${lib.concatStringsSep ", " secretsSetTwice}.";
       }
       {
         assertion = !cfg.backup.enable || lib.hasPrefix "${stateDir}/" cfg.backup.directory;
@@ -332,36 +321,42 @@ in
     systemd = {
       services = {
         # PINBOARD_SYNC_CONFIG supplies `--config`; `--all` runs every enabled account.
-        pinboard-sync = lib.mkIf cfg.sync.enable (mkService {
-          description = "Sync saved/favorited items to Pinboard";
-          schedule = cfg.sync.schedule;
-          args = [
-            "sync"
-            "--all"
-          ];
-        });
+        pinboard-sync = lib.mkIf cfg.sync.enable (
+          mkService "pinboard-sync" {
+            description = "Sync saved/favorited items to Pinboard";
+            schedule = cfg.sync.schedule;
+            args = [
+              "sync"
+              "--all"
+            ];
+          }
+        );
 
-        pinboard-sync-cleanup = lib.mkIf cfg.cleanup.enable (mkService {
-          description = "Normalize existing Pinboard bookmarks";
-          schedule = cfg.cleanup.schedule;
-          args = [
-            "cleanup"
-            "--all"
-          ];
-        });
+        pinboard-sync-cleanup = lib.mkIf cfg.cleanup.enable (
+          mkService "pinboard-sync-cleanup" {
+            description = "Normalize existing Pinboard bookmarks";
+            schedule = cfg.cleanup.schedule;
+            args = [
+              "cleanup"
+              "--all"
+            ];
+          }
+        );
 
-        pinboard-sync-backup = lib.mkIf cfg.backup.enable (mkService {
-          description = "Back up every source and the Pinboard account to disk";
-          schedule = cfg.backup.schedule;
-          # `--out` wins over any `settings.backup.directory`.
-          args = [
-            "backup"
-            "--all"
-            "--out"
-            cfg.backup.directory
-          ];
-          extraServiceConfig.StateDirectory = "pinboard-sync";
-        });
+        pinboard-sync-backup = lib.mkIf cfg.backup.enable (
+          mkService "pinboard-sync-backup" {
+            description = "Back up every source and the Pinboard account to disk";
+            schedule = cfg.backup.schedule;
+            # `--out` wins over any `settings.backup.directory`.
+            args = [
+              "backup"
+              "--all"
+              "--out"
+              cfg.backup.directory
+            ];
+            extraServiceConfig.StateDirectory = "pinboard-sync";
+          }
+        );
       };
 
       # Catch up at boot on a run missed while the host was off.

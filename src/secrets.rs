@@ -1,14 +1,15 @@
-//! The ladder every credential resolves through (CLI flag -> `$VAR` -> `$VAR_FILE` ->
-//! config inline -> config `*_file`), and the name of each rung, so a message points at the
-//! setting a credential came from without quoting it.
+//! Where every credential comes from: a CLI flag, else the one of `x`, `x_env` and `x_file`
+//! its account's config sets. No variable is read unless an `x_env` names it, so one can't
+//! stand in for several accounts. Each source has a name, so a message points at the setting
+//! a credential came from without quoting it.
 
 use log::warn;
 
-use crate::config::{GitHubAccount, PinboardConfig, RedditAccount};
+use crate::config::{GitHubAccount, RedditAccount};
 use crate::reddit;
 
-/// A configured credential and the setting it came from, such as `$REDDIT_COOKIE_FILE`, so
-/// a message can point at that setting without quoting the credential.
+/// A configured credential and the setting it came from, such as `--reddit-cookie`, so a
+/// message can point at that setting without quoting the credential.
 pub struct ConfiguredSecret {
     pub value: String,
     pub source: &'static str,
@@ -18,21 +19,49 @@ pub struct ConfiguredSecret {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretRung {
     Flag,
-    Env,
-    EnvFile,
     ConfigInline,
+    ConfigEnv,
     ConfigFile,
 }
 
 impl SecretRung {
     #[cfg(test)]
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Flag,
-        Self::Env,
-        Self::EnvFile,
         Self::ConfigInline,
+        Self::ConfigEnv,
         Self::ConfigFile,
     ];
+}
+
+/// What an account's config sets for one secret: at most one of these, which
+/// [`SecretSpec::check`] enforces.
+#[derive(Clone, Copy, Default)]
+pub struct SecretSetting<'a> {
+    /// The account's name, for a warning to tell it from the source's others.
+    pub account: Option<&'a str>,
+    pub inline: Option<&'a str>,
+    /// The name of the environment variable holding it.
+    pub env: Option<&'a str>,
+    /// The path of the file holding it.
+    pub file: Option<&'a str>,
+}
+
+impl SecretSetting<'_> {
+    /// How many ways the secret is set.
+    fn ways(&self) -> usize {
+        [self.inline, self.env, self.file]
+            .into_iter()
+            .flatten()
+            .count()
+    }
+
+    /// " (account `x`)" to end a warning with, or nothing for an account with no name.
+    fn of_account(&self) -> String {
+        self.account
+            .map(|name| format!(" (account `{name}`)"))
+            .unwrap_or_default()
+    }
 }
 
 /// One secret's ladder: the setting each rung reads, as messages name it, and the check a
@@ -43,13 +72,14 @@ pub struct SecretSpec {
     /// What the secret is, as "missing X" names it.
     what: &'static str,
     flag: &'static str,
-    /// The variable the `$VAR` and `$VAR_FILE` rungs read.
-    var: &'static str,
-    env: &'static str,
-    env_file: &'static str,
+    /// The config key holding it inline; `<key>_env` and `<key>_file` are the others.
+    key: &'static str,
     config_inline: &'static str,
-    /// `None` for a secret with no `*_file` key, which never reads that rung.
-    config_file: Option<&'static str>,
+    config_env: &'static str,
+    config_file: &'static str,
+    /// The variable read by default up to 0.7, with a `_FILE` form: [`Self::missing`] says
+    /// what to do with one still set.
+    retired_var: &'static str,
     accepts: fn(&str) -> bool,
 }
 
@@ -57,114 +87,201 @@ impl SecretSpec {
     pub const PINBOARD_TOKEN: Self = Self {
         what: "Pinboard token",
         flag: "--pinboard-token",
-        var: "PINBOARD_TOKEN",
-        env: "$PINBOARD_TOKEN",
-        env_file: "$PINBOARD_TOKEN_FILE",
+        key: "token",
         config_inline: "`[pinboard]`'s `token`",
-        config_file: Some("`[pinboard]`'s `token_file`"),
+        config_env: "`[pinboard]`'s `token_env`",
+        config_file: "`[pinboard]`'s `token_file`",
+        retired_var: "PINBOARD_TOKEN",
         accepts: is_nonblank,
     };
     pub const REDDIT_USERNAME: Self = Self {
         what: "Reddit username",
         flag: "--reddit-username",
-        var: "REDDIT_USERNAME",
-        env: "$REDDIT_USERNAME",
-        env_file: "$REDDIT_USERNAME_FILE",
+        key: "username",
         config_inline: "the config's `username`",
-        config_file: None,
+        config_env: "the config's `username_env`",
+        config_file: "the config's `username_file`",
+        retired_var: "REDDIT_USERNAME",
         accepts: is_nonblank,
     };
     pub const REDDIT_COOKIE: Self = Self {
         what: "Reddit cookie",
         flag: "--reddit-cookie",
-        var: "REDDIT_COOKIE",
-        env: "$REDDIT_COOKIE",
-        env_file: "$REDDIT_COOKIE_FILE",
+        key: "cookie",
         config_inline: "the config's `cookie`",
-        config_file: Some("the config's `cookie_file`"),
+        config_env: "the config's `cookie_env`",
+        config_file: "the config's `cookie_file`",
+        retired_var: "REDDIT_COOKIE",
         accepts: reddit::cookie::is_configured_cookie,
     };
     pub const GITHUB_TOKEN: Self = Self {
         what: "GitHub token",
         flag: "--github-token",
-        var: "GITHUB_TOKEN",
-        env: "$GITHUB_TOKEN",
-        env_file: "$GITHUB_TOKEN_FILE",
+        key: "token",
         config_inline: "the config's `token`",
-        config_file: Some("the config's `token_file`"),
+        config_env: "the config's `token_env`",
+        config_file: "the config's `token_file`",
+        retired_var: "GITHUB_TOKEN",
         accepts: is_nonblank,
     };
     pub const HN_USERNAME: Self = Self {
         what: "HackerNews username",
         flag: "--hn-username",
-        var: "HN_USERNAME",
-        env: "$HN_USERNAME",
-        env_file: "$HN_USERNAME_FILE",
+        key: "username",
         config_inline: "the config's `username`",
-        config_file: None,
+        config_env: "the config's `username_env`",
+        config_file: "the config's `username_file`",
+        retired_var: "HN_USERNAME",
         accepts: is_nonblank,
     };
 
     /// The setting `rung` reads, as messages name it.
-    pub fn source(self, rung: SecretRung) -> &'static str {
+    pub const fn source(self, rung: SecretRung) -> &'static str {
         match rung {
             SecretRung::Flag => self.flag,
-            SecretRung::Env => self.env,
-            SecretRung::EnvFile => self.env_file,
             SecretRung::ConfigInline => self.config_inline,
-            SecretRung::ConfigFile => self.config_file.unwrap_or(self.config_inline),
+            SecretRung::ConfigEnv => self.config_env,
+            SecretRung::ConfigFile => self.config_file,
         }
     }
 
-    /// Every setting the secret can come from, in ladder order, as "A, B, C, or the
-    /// config's `x` or `x_file`", to follow "set".
+    /// Every setting the secret can come from, as "A, or the config's `x`, `x_env` or
+    /// `x_file`", to follow "set".
     pub fn settings(self) -> String {
-        format!("{}, {}", self.flag, self.settings_without_flag())
+        format!("{}, or {}", self.flag, self.settings_without_flag())
     }
 
     /// [`Self::settings`] less the flag, for a command that doesn't take it.
     pub fn settings_without_flag(self) -> String {
-        let config = self.config_file.map_or_else(
-            || self.config_inline.to_owned(),
-            |file| {
-                let (owner, _) = self.config_inline.rsplit_once(' ').unwrap_or_default();
-                let file_key = file.strip_prefix(owner).unwrap_or(file).trim_start();
-                format!("{} or {file_key}", self.config_inline)
-            },
-        );
-        format!("{}, {}, or {config}", self.env, self.env_file)
+        let key = self.key;
+        format!("{}, `{key}_env` or `{key}_file`", self.config_inline)
     }
 
-    /// "missing X (set ...)", naming every setting the secret can come from.
-    pub fn missing(self) -> String {
-        format!("missing {} (set {})", self.what, self.settings())
+    /// "missing X (set ...)", naming every setting the secret can come from, with
+    /// [`Self::retired_hint`] for an account whose config has `setting`.
+    pub fn missing(self, setting: SecretSetting) -> String {
+        self.missing_from(&self.settings(), setting)
+    }
+
+    /// [`Self::missing`] less the flag, for a command that doesn't take it.
+    pub fn missing_without_flag(self, setting: SecretSetting) -> String {
+        self.missing_from(&self.settings_without_flag(), setting)
+    }
+
+    fn missing_from(self, settings: &str, setting: SecretSetting) -> String {
+        let missing = format!("missing {} (set {settings})", self.what);
+        match self.retired_hint(setting) {
+            Some(hint) => format!("{missing}; {hint}"),
+            None => missing,
+        }
+    }
+
+    /// What to do with a variable that used to supply the secret and is still set. `None`
+    /// when `setting` sets the secret some way, since a second way would be refused.
+    fn retired_hint(self, setting: SecretSetting) -> Option<String> {
+        if setting.ways() > 0 {
+            return None;
+        }
+        let (var, key) = (self.retired_var, self.key);
+        if env_var(var).is_some_and(|value| self.accepts(value.trim())) {
+            return Some(format!(
+                "${var} is set, but only read if the config says `{key}_env = \"{var}\"`"
+            ));
+        }
+        env_var(&format!("{var}_FILE"))
+            .is_some_and(|path| is_nonblank(&path))
+            .then(|| {
+                format!("${var}_FILE is set, but no longer read: give its path as `{key}_file`")
+            })
+    }
+
+    /// Error unless `setting`, from the table `at`, sets the secret at most one way and
+    /// `x_env` is the name of a variable. Names the keys, never a value: a secret may be
+    /// pasted under the wrong one.
+    pub fn check(self, at: &str, setting: SecretSetting) -> anyhow::Result<()> {
+        let key = self.key;
+        if setting.ways() > 1 {
+            anyhow::bail!(
+                "config: `{at}` sets more than one of `{key}`, `{key}_env` and `{key}_file`; \
+                 keep one"
+            );
+        }
+        if setting.env.is_some_and(|name| !is_variable_name(name)) {
+            anyhow::bail!(
+                "config: `{at}.{key}_env` must be the bare name of an environment variable, \
+                 like \"MY_{}\"",
+                key.to_uppercase()
+            );
+        }
+        Ok(())
     }
 
     /// Whether the ladder would take `value` for this secret rather than skip it.
-    pub fn accepts(self, value: &str) -> bool {
+    fn accepts(self, value: &str) -> bool {
         (self.accepts)(value)
     }
 
-    /// The secret through the ladder, with the setting it came from: each value trimmed,
-    /// the first [`Self::accepts`] takes wins.
-    pub fn resolve(
-        self,
-        flag: Option<String>,
-        cfg_inline: Option<String>,
-        cfg_file: Option<&str>,
-    ) -> Option<ConfiguredSecret> {
-        self.first_accepted(secret_ladder(flag, self.var, cfg_inline, cfg_file))
+    /// The secret from `flag`, else from `setting`, with the setting it came from: trimmed,
+    /// and only if [`Self::accepts`] takes it.
+    pub fn resolve(self, flag: Option<String>, setting: SecretSetting) -> Option<ConfiguredSecret> {
+        self.first_accepted([(SecretRung::Flag, flag)])
+            .or_else(|| self.first_accepted(self.configured(setting)))
     }
 
     /// [`Self::resolve`] for a secret the run needs: none is [`Self::missing`]'s error.
     pub fn require(
         self,
         flag: Option<String>,
-        cfg_inline: Option<String>,
-        cfg_file: Option<&str>,
+        setting: SecretSetting,
     ) -> anyhow::Result<ConfiguredSecret> {
-        self.resolve(flag, cfg_inline, cfg_file)
-            .ok_or_else(|| anyhow::anyhow!(self.missing()))
+        self.resolve(flag, setting)
+            .ok_or_else(|| anyhow::anyhow!(self.missing(setting)))
+    }
+
+    /// [`Self::resolve`] for a secret the run may go without: with none, warns if a
+    /// variable used to supply it, or the run would quietly do less than before.
+    pub fn resolve_optional(
+        self,
+        flag: Option<String>,
+        setting: SecretSetting,
+    ) -> Option<ConfiguredSecret> {
+        let secret = self.resolve(flag, setting);
+        if secret.is_none() {
+            if let Some(hint) = self.retired_hint(setting) {
+                warn!("no {}{}: {hint}", self.what, setting.of_account());
+            }
+        }
+        secret
+    }
+
+    fn configured(self, setting: SecretSetting) -> [(SecretRung, Option<String>); 3] {
+        let named = setting.env.and_then(|name| {
+            let value = env_var(name).filter(|value| is_nonblank(value));
+            if value.is_none() {
+                warn!(
+                    "the variable that {} names is not set, or is blank{}",
+                    self.config_env,
+                    setting.of_account()
+                );
+            }
+            value
+        });
+        let read = |path| {
+            let secret = read_file_secret(path);
+            if let Err(problem) = &secret {
+                warn!(
+                    "{} names a file that {problem}{}",
+                    self.config_file,
+                    setting.of_account()
+                );
+            }
+            secret.ok()
+        };
+        [
+            (SecretRung::ConfigInline, setting.inline.map(str::to_owned)),
+            (SecretRung::ConfigEnv, named),
+            (SecretRung::ConfigFile, setting.file.and_then(read)),
+        ]
     }
 
     /// The first of `candidates` the ladder takes, with the setting it came from.
@@ -179,20 +296,6 @@ impl SecretSpec {
                 source: self.source(rung),
             })
         })
-    }
-
-    /// `$VAR` or `$VAR_FILE`, whichever the ladder would take this secret from, if either.
-    /// An unreadable `$VAR_FILE` is left for each account's own resolution to warn about.
-    fn env_setting(self) -> Option<&'static str> {
-        let read_quietly = |path: &str| try_read_file_secret(path).ok().flatten();
-        self.first_accepted(secret_ladder_reading(
-            read_quietly,
-            None,
-            self.var,
-            None,
-            None,
-        ))
-        .map(|secret| secret.source)
     }
 }
 
@@ -210,10 +313,11 @@ pub fn resolve_reddit_cookie(
     flag: Option<String>,
     account: Option<&RedditAccount>,
 ) -> Option<ConfiguredSecret> {
-    SecretSpec::REDDIT_COOKIE.resolve(
+    SecretSpec::REDDIT_COOKIE.resolve_optional(
         flag,
-        account.and_then(|a| a.cookie.clone()),
-        account.and_then(|a| a.cookie_file.as_deref()),
+        account
+            .map(RedditAccount::cookie_setting)
+            .unwrap_or_default(),
     )
 }
 
@@ -224,61 +328,14 @@ pub fn require_github_token(
 ) -> anyhow::Result<ConfiguredSecret> {
     SecretSpec::GITHUB_TOKEN.require(
         flag,
-        account.and_then(|a| a.token.clone()),
-        account.and_then(|a| a.token_file.as_deref()),
+        account
+            .map(GitHubAccount::token_setting)
+            .unwrap_or_default(),
     )
 }
 
-fn secret_ladder(
-    flag: Option<String>,
-    var: &str,
-    cfg_inline: Option<String>,
-    cfg_file: Option<&str>,
-) -> [(SecretRung, Option<String>); 5] {
-    secret_ladder_reading(read_file_secret, flag, var, cfg_inline, cfg_file)
-}
-
-/// [`secret_ladder`], reading each `*_FILE` path with `read_file`.
-fn secret_ladder_reading(
-    read_file: fn(&str) -> Option<String>,
-    flag: Option<String>,
-    var: &str,
-    cfg_inline: Option<String>,
-    cfg_file: Option<&str>,
-) -> [(SecretRung, Option<String>); 5] {
-    [
-        (SecretRung::Flag, flag),
-        (SecretRung::Env, env_var(var)),
-        (
-            SecretRung::EnvFile,
-            env_var(&format!("{var}_FILE")).and_then(|p| read_file(&p)),
-        ),
-        (SecretRung::ConfigInline, cfg_inline),
-        (SecretRung::ConfigFile, cfg_file.and_then(read_file)),
-    ]
-}
-
-/// Warn when an environment rung of `secrets` applies to several accounts of `source`: it
-/// sits above each account's own value, so they all silently use it. Names the settings,
-/// never the values.
-pub fn warn_if_env_shared(source: &str, secrets: &[SecretSpec], accounts: usize) {
-    if accounts < 2 {
-        return;
-    }
-    let shared: Vec<&str> = secrets.iter().filter_map(|s| s.env_setting()).collect();
-    let (verb, pronoun) = match shared.len() {
-        0 => return,
-        1 => ("is", "it"),
-        _ => ("are", "them"),
-    };
-    warn!(
-        "{} {verb} set in the environment, so all {accounts} configured {source} accounts \
-         use {pronoun}, whatever their own config sets",
-        shared.join(", ")
-    );
-}
-
-/// An environment variable the run reads: the config path, a secret rung or the hook.
+/// An environment variable the run reads: the config path, the hook, or a secret whose
+/// `x_env` names it.
 #[cfg(not(test))]
 #[expect(
     clippy::cfg_not_test,
@@ -315,27 +372,33 @@ fn is_nonblank(value: &str) -> bool {
     !value.trim().is_empty()
 }
 
-/// Read a file's trimmed contents, or `None` if missing or empty.
-fn read_file_secret(path: &str) -> Option<String> {
-    // A `*_FILE` path was given but can't be read -- surface it rather than
-    // silently falling through to a confusing "missing X" downstream.
-    try_read_file_secret(path).unwrap_or_else(|e| {
-        warn!("could not read secret file {path}: {e}");
-        None
-    })
+/// How GitHub's tokens start. They are otherwise made of what a variable's name is.
+const GITHUB_TOKEN_PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+
+/// Whether `name` could be an environment variable's, rather than a value or a `$NAME`.
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !GITHUB_TOKEN_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// A file's trimmed contents, `None` if empty.
-fn try_read_file_secret(path: &str) -> std::io::Result<Option<String>> {
-    let contents = std::fs::read_to_string(path)?;
+/// The trimmed contents of the file at `path`, or what is wrong with it, to follow "a file
+/// that". Only an absolute path is quoted: anything else may be the secret, pasted into the
+/// wrong key.
+fn read_file_secret(path: &str) -> Result<String, String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| {
+        if path.starts_with('/') {
+            format!("can't be read: {path}: {e}")
+        } else {
+            format!("can't be read: {e}")
+        }
+    })?;
     let trimmed = contents.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
-}
-
-pub fn resolve_pinboard_token(flag: Option<String>, pb: &PinboardConfig) -> Option<String> {
-    SecretSpec::PINBOARD_TOKEN
-        .resolve(flag, pb.token.clone(), pb.token_file.as_deref())
-        .map(|token| token.value)
+    if trimmed.is_empty() {
+        return Err("is empty".to_owned());
+    }
+    Ok(trimmed.to_owned())
 }
 
 #[cfg(test)]
@@ -379,46 +442,20 @@ mod tests {
     use crate::test_support::scratch_dir;
 
     #[test]
-    fn settings_lists_name_every_rung_in_ladder_order() {
+    fn settings_lists_name_every_rung() {
         assert_eq!(
             SecretSpec::REDDIT_COOKIE.settings(),
-            "--reddit-cookie, $REDDIT_COOKIE, $REDDIT_COOKIE_FILE, or the config's `cookie` \
-             or `cookie_file`"
-        );
-        assert_eq!(
-            SecretSpec::GITHUB_TOKEN.settings(),
-            "--github-token, $GITHUB_TOKEN, $GITHUB_TOKEN_FILE, or the config's `token` or \
-             `token_file`"
+            "--reddit-cookie, or the config's `cookie`, `cookie_env` or `cookie_file`"
         );
         assert_eq!(
             SecretSpec::PINBOARD_TOKEN.settings(),
-            "--pinboard-token, $PINBOARD_TOKEN, $PINBOARD_TOKEN_FILE, or `[pinboard]`'s \
-             `token` or `token_file`"
-        );
-        assert_eq!(
-            SecretSpec::REDDIT_USERNAME.settings(),
-            "--reddit-username, $REDDIT_USERNAME, $REDDIT_USERNAME_FILE, or the config's \
-             `username`"
-        );
-        assert_eq!(
-            SecretSpec::HN_USERNAME.settings(),
-            "--hn-username, $HN_USERNAME, $HN_USERNAME_FILE, or the config's `username`"
+            "--pinboard-token, or `[pinboard]`'s `token`, `token_env` or `token_file`"
         );
     }
 
+    /// The names are spelled out for messages, so each must be the key it stands for.
     #[test]
-    fn a_missing_secret_message_lists_its_settings() {
-        assert_eq!(
-            SecretSpec::GITHUB_TOKEN.missing(),
-            "missing GitHub token (set --github-token, $GITHUB_TOKEN, $GITHUB_TOKEN_FILE, or \
-             the config's `token` or `token_file`)"
-        );
-    }
-
-    /// The environment rungs' names are spelled out for messages, so each must be the
-    /// variable the ladder actually reads.
-    #[test]
-    fn each_secret_names_the_variables_it_reads() {
+    fn each_secret_names_the_keys_it_reads() {
         for spec in [
             SecretSpec::PINBOARD_TOKEN,
             SecretSpec::REDDIT_USERNAME,
@@ -426,9 +463,82 @@ mod tests {
             SecretSpec::GITHUB_TOKEN,
             SecretSpec::HN_USERNAME,
         ] {
-            assert_eq!(spec.env, format!("${}", spec.var));
-            assert_eq!(spec.env_file, format!("${}_FILE", spec.var));
+            for (name, suffix) in [
+                (spec.config_inline, ""),
+                (spec.config_env, "_env"),
+                (spec.config_file, "_file"),
+            ] {
+                assert!(
+                    name.ends_with(&format!(" `{}{suffix}`", spec.key)),
+                    "{name}"
+                );
+            }
         }
+    }
+
+    /// One still set after an upgrade would otherwise look like a secret gone missing.
+    #[test]
+    fn a_missing_secret_says_what_to_do_with_a_variable_no_longer_read() {
+        for (spec, var, key) in [
+            (SecretSpec::PINBOARD_TOKEN, "PINBOARD_TOKEN", "token"),
+            (SecretSpec::REDDIT_USERNAME, "REDDIT_USERNAME", "username"),
+            (SecretSpec::REDDIT_COOKIE, "REDDIT_COOKIE", "cookie"),
+            (SecretSpec::GITHUB_TOKEN, "GITHUB_TOKEN", "token"),
+            (SecretSpec::HN_USERNAME, "HN_USERNAME", "username"),
+        ] {
+            let var_file = format!("{var}_FILE");
+            let hint = |vars: &[(&str, &str)], setting| {
+                let _env = FakeSecretEnv::set(vars);
+                let missing = spec.missing(setting);
+                assert!(!missing.contains("SECRET"), "{missing}");
+                missing.split_once("; ").map(|(_, hint)| hint.to_owned())
+            };
+            let unset = SecretSetting::default();
+            let use_env =
+                format!("${var} is set, but only read if the config says `{key}_env = \"{var}\"`");
+            let use_file =
+                format!("${var}_FILE is set, but no longer read: give its path as `{key}_file`");
+
+            assert_eq!(hint(&[], unset), None);
+            assert_eq!(hint(&[(var, "SECRET")], unset), Some(use_env));
+            for vars in [
+                &[(var_file.as_str(), "/run/x")][..],
+                &[(var_file.as_str(), "/run/x"), (var, " ")],
+            ] {
+                assert_eq!(hint(vars, unset), Some(use_file.clone()), "{vars:?}");
+            }
+            let set_but_broken = SecretSetting {
+                file: Some("/nonexistent"),
+                ..Default::default()
+            };
+            assert_eq!(hint(&[(var, "SECRET")], set_but_broken), None);
+        }
+    }
+
+    /// The cookie is optional to `sync`, which would otherwise go on without it unsaid.
+    #[tokio::test]
+    async fn an_optional_secret_warns_when_its_old_variable_is_still_set() {
+        let resolve = async || {
+            let (cookie, logs) = crate::test_support::capturing_logs(async {
+                let account = RedditAccount {
+                    name: Some("alt".into()),
+                    ..Default::default()
+                };
+                resolve_reddit_cookie(None, Some(&account))
+            })
+            .await;
+            assert!(cookie.is_none());
+            logs
+        };
+        assert_eq!(resolve().await, Vec::<String>::new());
+        let _env = FakeSecretEnv::set(&[("REDDIT_COOKIE", "reddit_session=x")]);
+        assert_eq!(
+            resolve().await,
+            [
+                "WARN no Reddit cookie (account `alt`): $REDDIT_COOKIE is set, but only read if the config says \
+              `cookie_env = \"REDDIT_COOKIE\"`"
+            ]
+        );
     }
 
     #[test]
@@ -448,7 +558,7 @@ mod tests {
         );
     }
 
-    fn first_cookie_on(ladder: [Option<&str>; 5]) -> Option<(String, &'static str)> {
+    fn first_cookie_on(ladder: [Option<&str>; 4]) -> Option<(String, &'static str)> {
         SecretSpec::REDDIT_COOKIE
             .first_accepted(
                 SecretRung::ALL
@@ -464,147 +574,149 @@ mod tests {
             first_cookie_on([
                 Some("reddit_session="),
                 Some("=;"),
-                Some(" "),
                 Some("a=1; reddit_session="),
                 Some("abc"),
             ]),
             Some(("abc".into(), "the config's `cookie_file`"))
         );
         assert_eq!(
-            first_cookie_on([Some("reddit_session="), Some("\"\""), None, None, None]),
+            first_cookie_on([Some("reddit_session="), Some("\"\""), None, None]),
             None
         );
     }
 
     #[test]
-    fn secret_ladder_tags_each_value_with_its_rung() {
+    fn each_way_of_setting_a_secret_reads_its_own_place_under_the_flag() {
         let dir = scratch_dir("secret-ladder");
-        let env_file = dir.path().join("env-file");
-        std::fs::write(&env_file, "from-env-file\n").unwrap();
-        let config_file = dir.path().join("config-file");
-        std::fs::write(&config_file, "from-config-file\n").unwrap();
-        let _env = FakeSecretEnv::set(&[
-            ("TEST_SECRET", "from-env"),
-            ("TEST_SECRET_FILE", env_file.to_str().unwrap()),
-        ]);
-        let ladder = secret_ladder(
-            Some("from-flag".into()),
-            "TEST_SECRET",
-            Some("inline".into()),
-            config_file.to_str(),
-        );
-        assert_eq!(
-            ladder,
-            [
-                (SecretRung::Flag, Some("from-flag".into())),
-                (SecretRung::Env, Some("from-env".into())),
-                (SecretRung::EnvFile, Some("from-env-file".into())),
-                (SecretRung::ConfigInline, Some("inline".into())),
-                (SecretRung::ConfigFile, Some("from-config-file".into())),
-            ]
-        );
-    }
-
-    #[test]
-    fn github_token_from_its_env_file_names_that_setting() {
-        let dir = scratch_dir("github-token-file");
-        let token_file = dir.path().join("token");
-        std::fs::write(&token_file, "from-env-file\n").unwrap();
-        let _env = FakeSecretEnv::set(&[("GITHUB_TOKEN_FILE", token_file.to_str().unwrap())]);
-        let token = require_github_token(None, None).expect("resolves");
-        assert_eq!(
-            (token.value.as_str(), token.source),
-            ("from-env-file", "$GITHUB_TOKEN_FILE")
-        );
-    }
-
-    /// The shared-setting check reads `$VAR_FILE` too, but only each account's resolution
-    /// may warn that it can't, or a multi-account run reports the same path once extra.
-    #[tokio::test]
-    async fn an_unreadable_env_file_is_warned_about_once_per_resolution() {
-        let dir = scratch_dir("unreadable-env-file");
-        let absent = dir.path().join("absent");
-        let _env = FakeSecretEnv::set(&[("GITHUB_TOKEN_FILE", absent.to_str().unwrap())]);
-        let account = GitHubAccount {
-            token: Some("inline".into()),
-            ..Default::default()
-        };
-
-        let ((), logs) = crate::test_support::capturing_logs(async {
-            warn_if_env_shared("github", &[SecretSpec::GITHUB_TOKEN], 2);
-            for _ in 0..2 {
-                assert!(require_github_token(None, Some(&account)).is_ok());
-            }
-        })
-        .await;
-
-        let unreadable = format!("WARN could not read secret file {}", absent.display());
-        let warned: Vec<&str> = crate::test_support::warnings(&logs);
-        assert_eq!(warned.len(), 2, "{warned:?}");
-        assert!(
-            warned.iter().all(|line| line.starts_with(&unreadable)),
-            "{warned:?}"
-        );
-    }
-
-    /// The environment rung a secret would come from: `$VAR` before `$VAR_FILE`, and only
-    /// a value the ladder would take, so a blank one or a cookie naming no session is none.
-    #[test]
-    fn env_setting_names_the_env_rung_the_ladder_would_take() {
-        let dir = scratch_dir("env-setting");
         let file = dir.path().join("token");
         std::fs::write(&file, "from-file\n").unwrap();
-        let file = file.to_str().unwrap();
-        let env_setting = |vars: &[(&str, &str)], spec: SecretSpec| {
-            let _env = FakeSecretEnv::set(vars);
-            spec.env_setting()
+        let _env = FakeSecretEnv::set(&[("WORK_TOKEN", "from-env")]);
+        let settings = [
+            SecretSetting {
+                inline: Some("inline"),
+                ..Default::default()
+            },
+            SecretSetting {
+                env: Some("WORK_TOKEN"),
+                ..Default::default()
+            },
+            SecretSetting {
+                file: file.to_str(),
+                ..Default::default()
+            },
+        ];
+        let resolved = |flag: Option<&str>, setting| {
+            let token = SecretSpec::GITHUB_TOKEN.require(flag.map(String::from), setting);
+            let token = token.expect("resolves");
+            (token.value, token.source)
         };
+        assert_eq!(
+            settings.map(|setting| resolved(None, setting)),
+            [
+                ("inline".into(), "the config's `token`"),
+                ("from-env".into(), "the config's `token_env`"),
+                ("from-file".into(), "the config's `token_file`"),
+            ]
+        );
+        for setting in settings {
+            assert_eq!(
+                resolved(Some("flag"), setting),
+                ("flag".into(), "--github-token")
+            );
+        }
+    }
 
-        assert_eq!(env_setting(&[], SecretSpec::GITHUB_TOKEN), None);
-        assert_eq!(
-            env_setting(&[("GITHUB_TOKEN_FILE", file)], SecretSpec::GITHUB_TOKEN),
-            Some("$GITHUB_TOKEN_FILE")
+    /// Named without quoting the name, which may be a secret pasted into the wrong key.
+    #[tokio::test]
+    async fn a_variable_or_file_that_is_not_there_is_warned_about() {
+        let warned = async |setting: SecretSetting<'_>| {
+            let (token, logs) = crate::test_support::capturing_logs(async {
+                SecretSpec::GITHUB_TOKEN.resolve(None, setting)
+            })
+            .await;
+            assert!(token.is_none());
+            logs.join("\n")
+        };
+        let _env = FakeSecretEnv::set(&[("BLANK", " ")]);
+        for name in ["SECRET", "BLANK"] {
+            assert_eq!(
+                warned(SecretSetting {
+                    account: Some("work"),
+                    env: Some(name),
+                    ..Default::default()
+                })
+                .await,
+                "WARN the variable that the config's `token_env` names is not set, or is blank \
+                 (account `work`)"
+            );
+        }
+        let misplaced = warned(SecretSetting {
+            file: Some("user:SECRET"),
+            ..Default::default()
+        })
+        .await;
+        assert!(
+            misplaced
+                .starts_with("WARN the config's `token_file` names a file that can't be read: "),
+            "{misplaced}"
         );
-        assert_eq!(
-            env_setting(
-                &[("GITHUB_TOKEN", "tok"), ("GITHUB_TOKEN_FILE", file)],
-                SecretSpec::GITHUB_TOKEN
-            ),
-            Some("$GITHUB_TOKEN")
+        let dir = scratch_dir("unreadable-secret");
+        let absent = dir.path().join("absent");
+        let warning = warned(SecretSetting {
+            file: absent.to_str(),
+            ..Default::default()
+        })
+        .await;
+        let unreadable = format!(
+            "WARN the config's `token_file` names a file that can't be read: {}: ",
+            absent.display()
         );
+        assert!(warning.starts_with(&unreadable), "{warning}");
+        let blank = dir.path().join("blank");
+        std::fs::write(&blank, " \n").unwrap();
         assert_eq!(
-            env_setting(
-                &[("GITHUB_TOKEN", " \n"), ("GITHUB_TOKEN_FILE", file)],
-                SecretSpec::GITHUB_TOKEN
-            ),
-            Some("$GITHUB_TOKEN_FILE"),
-            "a blank $GITHUB_TOKEN is skipped"
-        );
-        assert_eq!(
-            env_setting(
-                &[("REDDIT_COOKIE", "reddit_session=")],
-                SecretSpec::REDDIT_COOKIE
-            ),
-            None,
-            "a cookie that sets no session is no cookie"
+            warned(SecretSetting {
+                account: Some("work"),
+                file: blank.to_str(),
+                ..Default::default()
+            })
+            .await,
+            "WARN the config's `token_file` names a file that is empty (account `work`)"
         );
     }
 
-    /// A pasted value often carries a newline or a stray space; every rung drops it, as the
-    /// `*_FILE` rungs always did, so the value sent is the one configured.
+    #[tokio::test]
+    async fn a_flag_leaves_the_configs_setting_unread() {
+        let setting = SecretSetting {
+            env: Some("UNSET"),
+            ..Default::default()
+        };
+        let (token, logs) = crate::test_support::capturing_logs(async {
+            SecretSpec::GITHUB_TOKEN.resolve(Some("flag".into()), setting)
+        })
+        .await;
+        assert_eq!(token.map(|token| token.value).as_deref(), Some("flag"));
+        assert_eq!(logs, Vec::<String>::new());
+    }
+
+    /// A pasted value often carries a newline or a stray space; every rung drops it,
+    /// so the value sent is the one configured.
     #[test]
     fn every_rung_takes_its_value_trimmed() {
-        let env = FakeSecretEnv::set(&[("GITHUB_TOKEN", " from-env\n")]);
+        let _env = FakeSecretEnv::set(&[("WORK_TOKEN", " from-env\n")]);
+        let named = GitHubAccount {
+            token_env: Some("WORK_TOKEN".into()),
+            ..Default::default()
+        };
         let value = |token: anyhow::Result<ConfiguredSecret>| token.ok().map(|token| token.value);
         assert_eq!(
             value(require_github_token(Some("\tfrom-flag \n".into()), None)).as_deref(),
             Some("from-flag")
         );
         assert_eq!(
-            value(require_github_token(None, None)).as_deref(),
+            value(require_github_token(None, Some(&named))).as_deref(),
             Some("from-env")
         );
-        drop(env);
         let account = GitHubAccount {
             token: Some(" inline\r\n".into()),
             ..Default::default()
@@ -614,27 +726,22 @@ mod tests {
             Some("inline")
         );
         assert_eq!(
-            first_cookie_on([Some(" reddit_session=abc\n"), None, None, None, None]),
+            first_cookie_on([Some(" reddit_session=abc\n"), None, None, None]),
             Some(("reddit_session=abc".into(), "--reddit-cookie"))
-        );
-        assert_eq!(
-            resolve_pinboard_token(Some("user:tok \n".into()), &PinboardConfig::default())
-                .as_deref(),
-            Some("user:tok")
         );
     }
 
     #[test]
     fn reddit_cookie_names_the_setting_it_came_from() {
         assert_eq!(
-            first_cookie_on([Some("abc"), None, None, Some("reddit_session=x"), None]),
+            first_cookie_on([Some("abc"), Some("reddit_session=x"), None, None]),
             Some(("abc".into(), "--reddit-cookie"))
         );
     }
 
     #[test]
     fn github_token_names_the_setting_it_came_from() {
-        let ladder = [None, None, None, Some(" \n".to_owned()), Some("tok".into())];
+        let ladder = [None, Some(" \n".to_owned()), None, Some("tok".into())];
         let from_file = SecretSpec::GITHUB_TOKEN
             .first_accepted(SecretRung::ALL.into_iter().zip(ladder))
             .unwrap();

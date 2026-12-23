@@ -1,5 +1,4 @@
 use super::*;
-use crate::test_support::warnings;
 use std::num::NonZeroUsize;
 
 #[test]
@@ -230,161 +229,23 @@ fn a_selection_is_every_account_or_one_never_both() {
     );
 }
 
-fn reddit_account(name: &str) -> RedditAccount {
-    RedditAccount {
-        name: Some(name.into()),
-        username: Some(name.into()),
-        cookie: Some(format!("reddit_session={name}")),
-        ..Default::default()
-    }
-}
-
-/// `$REDDIT_COOKIE_FILE` outranks each account's own cookie, so with two accounts both
-/// silently use it: worth one warning for the source, naming the setting, not its value.
-#[tokio::test]
-async fn an_env_secret_shared_by_several_accounts_is_warned_about_once() {
-    let scratch = crate::test_support::scratch_dir("shared-env-secret");
-    let cookie_file = scratch.path().join("cookie");
-    std::fs::write(&cookie_file, "reddit_session=SHAREDVALUE\n").unwrap();
-    let _env = crate::secrets::FakeSecretEnv::set(&[(
-        "REDDIT_COOKIE_FILE",
-        cookie_file.to_str().unwrap(),
-    )]);
-    let config = Config {
-        reddit: vec![reddit_account("alice"), reddit_account("bob")],
-        ..Default::default()
-    };
-
-    let (Built { targets: jobs, .. }, logs) = crate::test_support::capturing_logs(async {
-        build_all_jobs(&config, &SyncOverrides::default())
-    })
-    .await;
-
-    assert_eq!(jobs.len(), 2);
-    assert_eq!(
-        warnings(&logs),
-        [
-            "WARN $REDDIT_COOKIE_FILE is set in the environment, so all 2 configured \
-             reddit accounts use it, whatever their own config sets"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_shared_hackernews_username_is_warned_about() {
-    let _env = crate::secrets::FakeSecretEnv::set(&[("HN_USERNAME", "shared")]);
-    let account = |name: &str| HackerNewsAccount {
-        name: Some(name.into()),
-        ..Default::default()
-    };
-    let config = Config {
-        hackernews: vec![account("a"), account("b")],
-        ..Default::default()
-    };
-
-    let (_, logs) = crate::test_support::capturing_logs(async {
-        build_all_jobs(&config, &SyncOverrides::default())
-    })
-    .await;
-
-    assert_eq!(
-        warnings(&logs),
-        [
-            "WARN $HN_USERNAME is set in the environment, so all 2 configured hackernews \
-             accounts use it, whatever their own config sets"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn an_env_secret_is_not_warned_about_for_one_account_or_under_its_flag() {
-    let _env = crate::secrets::FakeSecretEnv::set(&[("REDDIT_COOKIE", "reddit_session=x")]);
-    let one = Config {
-        reddit: vec![reddit_account("alice")],
-        ..Default::default()
-    };
-    let two = Config {
-        reddit: vec![reddit_account("alice"), reddit_account("bob")],
-        ..Default::default()
-    };
-    let flagged = SyncOverrides {
-        reddit_cookie: Some("reddit_session=flag".into()),
-        ..Default::default()
-    };
-
-    let ((), logs) = crate::test_support::capturing_logs(async {
-        build_all_jobs(&one, &SyncOverrides::default());
-        build_all_jobs(&two, &flagged);
-    })
-    .await;
-
-    assert_eq!(warnings(&logs), Vec::<&str>::new());
-}
-
-/// The ladder skips an env value it would not take (an empty `_FILE`, a cookie naming no
-/// session), so each account keeps its own and there is nothing to warn about.
-#[tokio::test]
-async fn an_env_secret_the_ladder_skips_is_not_warned_about() {
-    let scratch = crate::test_support::scratch_dir("skipped-env-secret");
-    let empty_file = scratch.path().join("empty");
-    std::fs::write(&empty_file, "\n").unwrap();
+/// A variable no config names is nobody's, however many accounts there are.
+#[test]
+fn a_variable_reaches_only_the_account_that_names_it() {
     let _env = crate::secrets::FakeSecretEnv::set(&[
-        ("REDDIT_COOKIE", "reddit_session="),
-        ("REDDIT_USERNAME_FILE", empty_file.to_str().unwrap()),
+        ("GITHUB_TOKEN", "tok"),
+        ("GITHUB_TOKEN_FILE", "/nonexistent"),
+        ("WORK_TOKEN", "tok"),
     ]);
-    let config = Config {
-        reddit: vec![reddit_account("alice"), reddit_account("bob")],
-        ..Default::default()
-    };
-
-    let (_, logs) = crate::test_support::capturing_logs(async {
-        build_all_jobs(&config, &SyncOverrides::default())
-    })
-    .await;
-
-    assert_eq!(warnings(&logs), Vec::<&str>::new());
-}
-
-/// The warning names the rung the ladder takes: `$REDDIT_COOKIE` names no session, so
-/// the cookie comes from `$REDDIT_COOKIE_FILE`. A blank `--github-token` falls through
-/// to `$GITHUB_TOKEN`, so that is warned about too.
-#[tokio::test]
-async fn an_env_secret_warning_names_the_rung_the_ladder_takes() {
-    let scratch = crate::test_support::scratch_dir("env-secret-rung");
-    let cookie_file = scratch.path().join("cookie");
-    std::fs::write(&cookie_file, "reddit_session=SHAREDVALUE\n").unwrap();
-    let _env = crate::secrets::FakeSecretEnv::set(&[
-        ("REDDIT_COOKIE", "reddit_session="),
-        ("REDDIT_COOKIE_FILE", cookie_file.to_str().unwrap()),
-        ("GITHUB_TOKEN", "SHAREDVALUE"),
-    ]);
-    let github_account = |name: &str| GitHubAccount {
-        name: Some(name.into()),
-        ..Default::default()
-    };
-    let config = Config {
-        reddit: vec![reddit_account("alice"), reddit_account("bob")],
-        github: vec![github_account("a"), github_account("b")],
-        ..Default::default()
-    };
-    let blank_token_flag = SyncOverrides {
-        github_token: Some(" ".into()),
-        ..Default::default()
-    };
-
-    let (_, logs) =
-        crate::test_support::capturing_logs(async { build_all_jobs(&config, &blank_token_flag) })
-            .await;
-
-    assert_eq!(
-        warnings(&logs),
-        [
-            "WARN $REDDIT_COOKIE_FILE is set in the environment, so all 2 configured \
-             reddit accounts use it, whatever their own config sets",
-            "WARN $GITHUB_TOKEN is set in the environment, so all 2 configured github \
-             accounts use it, whatever their own config sets",
-        ]
-    );
+    let config = Config::parse(
+        "[[github]]\nname = \"home\"\n[[github]]\nname = \"work\"\ntoken_env = \"WORK_TOKEN\"\n",
+    )
+    .unwrap();
+    let built = build_all_jobs(&config, &SyncOverrides::default());
+    let labels: Vec<&str> = built.targets.iter().map(|job| job.label.as_str()).collect();
+    assert_eq!(labels, ["github[work]"]);
+    let skipped: Vec<&str> = built.skipped.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(skipped, ["github[home]"]);
 }
 
 #[test]
@@ -439,8 +300,8 @@ async fn an_all_run_logs_each_failure_as_an_error() {
     assert_eq!(logs, ["ERROR github[a] could not be built: no token"]);
 }
 
-/// Every setting the ladder reads for a secret, `$VAR_FILE` included, is one an operator
-/// can use, so a "missing X" message names all of them.
+/// Every setting a secret is read from is one an operator can use, so a "missing X"
+/// message names all of them.
 #[test]
 fn a_missing_secret_names_every_setting_it_can_come_from() {
     let config = Config::default();
@@ -448,18 +309,18 @@ fn a_missing_secret_names_every_setting_it_can_come_from() {
     let error = |job: Result<SyncJob>| format!("{:#}", job.err().expect("no secret is set"));
     assert_eq!(
         error(build_job::<RedditAccount>(None, &overrides, &config)),
-        "missing Reddit username (set --reddit-username, $REDDIT_USERNAME, \
-         $REDDIT_USERNAME_FILE, or the config's `username`)"
+        "missing Reddit username (set --reddit-username, or the config's `username`, \
+         `username_env` or `username_file`)"
     );
     assert_eq!(
         error(build_job::<HackerNewsAccount>(None, &overrides, &config)),
-        "missing HackerNews username (set --hn-username, $HN_USERNAME, $HN_USERNAME_FILE, \
-         or the config's `username`)"
+        "missing HackerNews username (set --hn-username, or the config's `username`, \
+         `username_env` or `username_file`)"
     );
     assert_eq!(
         error(build_job::<GitHubAccount>(None, &overrides, &config)),
-        "missing GitHub token (set --github-token, $GITHUB_TOKEN, $GITHUB_TOKEN_FILE, or \
-         the config's `token` or `token_file`)"
+        "missing GitHub token (set --github-token, or the config's `token`, `token_env` \
+         or `token_file`)"
     );
     assert_eq!(
         format!(
@@ -468,7 +329,7 @@ fn a_missing_secret_names_every_setting_it_can_come_from() {
                 .err()
                 .expect("no token")
         ),
-        "missing Pinboard token (set --pinboard-token, $PINBOARD_TOKEN, $PINBOARD_TOKEN_FILE, \
-         or `[pinboard]`'s `token` or `token_file`)"
+        "missing Pinboard token (set --pinboard-token, or `[pinboard]`'s `token`, \
+         `token_env` or `token_file`)"
     );
 }

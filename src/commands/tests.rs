@@ -409,8 +409,8 @@ fn backup_pinboard_without_a_token_names_every_setting_it_can_come_from() {
         .expect("no token is set");
     assert_eq!(
         format!("{error:#}"),
-        "missing Pinboard token (set --pinboard-token, $PINBOARD_TOKEN, $PINBOARD_TOKEN_FILE, \
-         or `[pinboard]`'s `token` or `token_file`)"
+        "missing Pinboard token (set --pinboard-token, or `[pinboard]`'s `token`, \
+         `token_env` or `token_file`)"
     );
 }
 
@@ -676,14 +676,15 @@ fn reddit_cleanup_overrides_default_runs_every_fix() {
     assert!(reddit.client.is_some(), "the fixes read /api/info");
 }
 
-/// The `/api/info` client reads the saved listing of the username the account or the
-/// environment sets, the one the fallback for a blocked `/api/info` needs.
-#[test]
-fn a_reddit_cleanup_client_carries_the_username_for_its_fallback() {
-    let username_of = |username: Option<&str>| {
+/// The `/api/info` client reads the saved listing of the username the account sets, the one
+/// the fallback for a blocked `/api/info` needs.
+#[tokio::test]
+async fn a_reddit_cleanup_client_carries_the_username_for_its_fallback() {
+    let username_of = |username: Option<&str>, username_env: Option<&str>| {
         let account = RedditAccount {
             cookie: Some("reddit_session=x".into()),
             username: username.map(String::from),
+            username_env: username_env.map(String::from),
             ..RedditAccount::default()
         };
         let reddit = RedditCleanup::build(
@@ -695,10 +696,20 @@ fn a_reddit_cleanup_client_carries_the_username_for_its_fallback() {
         .expect("builds");
         reddit.client.unwrap().username().map(String::from)
     };
-    assert_eq!(username_of(Some("alice")).as_deref(), Some("alice"));
-    assert_eq!(username_of(None), None);
+    assert_eq!(username_of(Some("alice"), None).as_deref(), Some("alice"));
     let _env = crate::secrets::FakeSecretEnv::set(&[("REDDIT_USERNAME", "bob")]);
-    assert_eq!(username_of(None).as_deref(), Some("bob"));
+    let (username, logs) =
+        crate::test_support::capturing_logs(async { username_of(None, None) }).await;
+    assert_eq!(username, None);
+    assert!(
+        logs.iter()
+            .any(|log| log.starts_with("WARN no Reddit username: $REDDIT_USERNAME is set")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        username_of(None, Some("REDDIT_USERNAME")).as_deref(),
+        Some("bob")
+    );
 }
 
 #[tokio::test]

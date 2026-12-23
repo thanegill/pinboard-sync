@@ -20,7 +20,7 @@ use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
-use crate::secrets::{self, require_github_token, resolve_reddit_cookie, SecretSpec};
+use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretSpec};
 use crate::settings::{resolve_hook, resolve_job_settings};
 use crate::source::{BookmarkDraft, DedupKey, Source, SourceError, UrlKey};
 use crate::sync::JobSettings;
@@ -68,7 +68,6 @@ pub fn build_every<A: SourceAccount, T>(
     config: &Config,
     build: impl Fn(Option<&A>, &SyncOverrides, &Config) -> Result<T>,
 ) -> Built<T> {
-    warn_shared_env_secrets::<A>(overrides, config);
     let mut every = Built::none();
     for account in A::configured(config) {
         match build(Some(account), overrides, config) {
@@ -119,31 +118,12 @@ pub fn build_all_jobs(config: &Config, overrides: &SyncOverrides) -> Built<SyncJ
         ))
 }
 
-/// [`secrets::warn_if_env_shared`] for `A`'s accounts.
-pub fn warn_shared_env_secrets<A: SourceAccount>(overrides: &SyncOverrides, config: &Config) {
-    secrets::warn_if_env_shared(
-        A::SOURCE,
-        &A::env_secrets(overrides),
-        A::configured(config).len(),
-    );
-}
-
-/// The secrets among `flagged` whose flag holds no value the ladder would take, so the
-/// environment is the highest rung that can apply.
-fn unflagged(flagged: &[(SecretSpec, Option<&str>)]) -> Vec<SecretSpec> {
-    flagged
-        .iter()
-        .filter(|(secret, flag)| !flag.is_some_and(|value| secret.accepts(value)))
-        .map(|(secret, _)| *secret)
-        .collect()
-}
-
 /// Which of one source's accounts a `sync` or `backup` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection<'a> {
     /// Every configured account.
     All,
-    /// The named account, else the first, else an implicit CLI/env account.
+    /// The named account, else the first, else an implicit CLI account.
     One(Option<&'a str>),
 }
 
@@ -212,7 +192,7 @@ impl SyncJob {
     }
 }
 
-/// `source[account]`, or `source[default]` for the implicit CLI/env account.
+/// `source[account]`, or `source[default]` for the implicit CLI account.
 fn job_label<A: SourceAccount>(account: Option<&A>) -> String {
     format!(
         "{}[{}]",
@@ -276,11 +256,7 @@ pub trait SourceAccount: config::Account {
     /// The account's own `on_auth_failure` override.
     fn on_auth_failure(&self) -> Option<&str>;
 
-    /// The secrets [`Self::client`] resolves whose flag in `overrides` holds no usable
-    /// value, so the environment outranks each account's own.
-    fn env_secrets(overrides: &SyncOverrides) -> Vec<SecretSpec>;
-
-    /// The client for `account`, or the implicit CLI/env account for `None`. `config` is
+    /// The client for `account`, or the implicit CLI account for `None`. `config` is
     /// the whole config: a source keys URLs on other accounts' domains.
     fn client(
         account: Option<&Self>,
@@ -306,19 +282,6 @@ impl SourceAccount for RedditAccount {
         self.on_auth_failure.as_deref()
     }
 
-    fn env_secrets(overrides: &SyncOverrides) -> Vec<SecretSpec> {
-        unflagged(&[
-            (
-                SecretSpec::REDDIT_USERNAME,
-                overrides.reddit_username.as_deref(),
-            ),
-            (
-                SecretSpec::REDDIT_COOKIE,
-                overrides.reddit_cookie.as_deref(),
-            ),
-        ])
-    }
-
     fn client(
         account: Option<&Self>,
         overrides: &SyncOverrides,
@@ -327,8 +290,7 @@ impl SourceAccount for RedditAccount {
         let username = SecretSpec::REDDIT_USERNAME
             .require(
                 overrides.reddit_username.clone(),
-                account.and_then(|a| a.username.clone()),
-                None,
+                account.map(Self::username_setting).unwrap_or_default(),
             )?
             .value;
         let cookie = resolve_reddit_cookie(overrides.reddit_cookie.clone(), account);
@@ -343,10 +305,6 @@ impl SourceAccount for RedditAccount {
 impl SourceAccount for GitHubAccount {
     fn on_auth_failure(&self) -> Option<&str> {
         self.on_auth_failure.as_deref()
-    }
-
-    fn env_secrets(overrides: &SyncOverrides) -> Vec<SecretSpec> {
-        unflagged(&[(SecretSpec::GITHUB_TOKEN, overrides.github_token.as_deref())])
     }
 
     fn client(
@@ -368,13 +326,6 @@ impl SourceAccount for HackerNewsAccount {
         None
     }
 
-    fn env_secrets(overrides: &SyncOverrides) -> Vec<SecretSpec> {
-        unflagged(&[(
-            SecretSpec::HN_USERNAME,
-            overrides.hackernews_username.as_deref(),
-        )])
-    }
-
     fn client(
         account: Option<&Self>,
         overrides: &SyncOverrides,
@@ -383,8 +334,7 @@ impl SourceAccount for HackerNewsAccount {
         let username = SecretSpec::HN_USERNAME
             .require(
                 overrides.hackernews_username.clone(),
-                account.and_then(|a| a.username.clone()),
-                None,
+                account.map(Self::username_setting).unwrap_or_default(),
             )?
             .value;
         let hn_config = account.map(HackerNewsConfig::from).unwrap_or_default();
@@ -400,7 +350,7 @@ impl SourceAccount for HackerNewsAccount {
     }
 }
 
-/// The `sync` job for `account`, or the implicit CLI/env account.
+/// The `sync` job for `account`, or the implicit CLI account.
 pub fn build_job<A: SourceAccount>(
     account: Option<&A>,
     overrides: &SyncOverrides,
@@ -415,11 +365,7 @@ pub fn build_job<A: SourceAccount>(
 }
 
 fn build_pinboard_client(token_flag: Option<String>, config: &Config) -> Result<PinboardClient> {
-    let token = SecretSpec::PINBOARD_TOKEN.require(
-        token_flag,
-        config.pinboard.token.clone(),
-        config.pinboard.token_file.as_deref(),
-    )?;
+    let token = SecretSpec::PINBOARD_TOKEN.require(token_flag, config.pinboard.token_setting())?;
     pinboard_client_for_token(token.value, config)
 }
 

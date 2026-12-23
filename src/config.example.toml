@@ -1,8 +1,9 @@
 # pinboard-sync configuration.
 #
 # Pass with `--config <path>` or PINBOARD_SYNC_CONFIG. Every field is optional. A secret
-# field takes an inline value or a `<field>_file` path whose trimmed contents are the
-# value. A secret resolves CLI flag > $ENV > $ENV_FILE > inline > *_file.
+# field (`token`, `cookie`, `username`) can instead be `<field>_env`, naming the environment
+# variable that holds it, or `<field>_file`, the path of a file that does. Set only one. A
+# CLI flag beats it.
 
 # Shell command run when a source needs re-authentication (e.g. an expired Reddit
 # cookie), via `/bin/sh -c` (else `sh` from PATH), with PINBOARD_SYNC_AUTH_ERROR and
@@ -14,7 +15,8 @@
 
 # The Pinboard account every source writes to.
 [pinboard]
-# token = "user:0123456789ABCDEF"        # or:
+# token = "user:0123456789ABCDEF"        # or one of:
+# token_env = "PINBOARD_TOKEN"
 # token_file = "/run/secrets/pinboard-token"
 public = false                           # write bookmarks public
 toread = false                           # mark new bookmarks unread
@@ -44,8 +46,11 @@ cleanup_stale_to_now = false             # true: cleanup re-dates older posts to
 # or run all with `sync reddit --all`. The same goes for [[github]] and [[hackernews]].
 [[reddit]]
 name = "main"                            # optional selector; defaults to `username`
-# username = "your-reddit-username"      # non-secret; whose saved.json to read
-# cookie = "reddit_session=..."          # or:
+# username = "your-reddit-username"      # whose saved.json to read; or one of:
+# username_env = "REDDIT_USERNAME"
+# username_file = "/run/secrets/reddit-username"
+# cookie = "reddit_session=..."          # or one of:
+# cookie_env = "REDDIT_COOKIE"
 # cookie_file = "/run/secrets/reddit-cookie"
 # Overrides for this account:
 # on_auth_failure = "..."
@@ -71,7 +76,8 @@ tag_media_types = ["image", "video"]     # which media types get a type:<x> tag 
 # A GitHub account (starred repos and gists).
 [[github]]
 name = "personal"                        # selector; GitHub has no username to default to
-# token = "ghp_..."                      # a personal access token, or:
+# token = "ghp_..."                      # a personal access token, or one of:
+# token_env = "GITHUB_TOKEN"
 # token_file = "/run/secrets/github-token"
 # Overrides for this account:
 # on_auth_failure = "..."
@@ -94,7 +100,9 @@ tag_author_prefix = "author:github:"     # author:github:<owner>
 # A HackerNews account (public favorites by username).
 [[hackernews]]
 name = "me"                              # optional selector; defaults to `username`
-# username = "your-hn-username"          # public; whose favorites to read (env HN_USERNAME)
+# username = "your-hn-username"          # public; whose favorites to read; or one of:
+# username_env = "HN_USERNAME"
+# username_file = "/run/secrets/hn-username"
 # Overrides for this account:
 # limit = "auto"
 # toread = true

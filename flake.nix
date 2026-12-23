@@ -94,17 +94,29 @@
                         backup.directory = "/var/lib/pinboard-sync/100%";
                         onAuthFailure = "printf %s-alert";
                         environmentFile = "/run/secrets/pinboard%-env";
-                        pinboardTokenFile = "/run/secrets/pinboard%-token";
-                        settings.hackernews = [
-                          {
-                            enable = true;
-                            username = "example";
-                          }
-                          {
-                            enable = false;
-                            username = "disabled";
-                          }
-                        ];
+                        settings = {
+                          pinboard.token_file = "/run/secrets/pinboard%-token";
+                          reddit = [
+                            {
+                              enable = false;
+                              cookie_file = "/run/secrets/disabled";
+                            }
+                            {
+                              username_env = "REDDIT_USERNAME";
+                              cookie_file = "/run/secrets/cookie";
+                            }
+                          ];
+                          hackernews = [
+                            {
+                              enable = true;
+                              username = "example";
+                            }
+                            {
+                              enable = false;
+                              username = "disabled";
+                            }
+                          ];
+                        };
                       };
                     }
                   ];
@@ -139,13 +151,20 @@
                 grep -F '"--out" "/var/lib/pinboard-sync/100%%"' \
                   ${unitFile "pinboard-sync-backup.service"}
                 grep -Fx 'EnvironmentFile=/run/secrets/pinboard%%-env' ${unitFile "pinboard-sync.service"}
-                grep -Fx 'LoadCredential=pinboard-token:/run/secrets/pinboard%%-token' \
+                grep -Fx 'LoadCredential=pinboard-0-token_file:/run/secrets/pinboard%%-token' \
                   ${unitFile "pinboard-sync.service"}
+                grep -Fx 'LoadCredential=reddit-0-cookie_file:/run/secrets/cookie' \
+                  ${unitFile "pinboard-sync-backup.service"}
+                grep -Fx 'token_file = "/run/credentials/pinboard-sync.service/pinboard-0-token_file"' \
+                  ${renderedConfig}
+                grep -Fx 'cookie_file = "/run/credentials/pinboard-sync.service/reddit-0-cookie_file"' \
+                  ${renderedConfig}
                 echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
               '';
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             linkding = pkgs.testers.runNixOSTest ./nix/tests/linkding.nix;
+            module = pkgs.testers.runNixOSTest (import ./nix/tests/module.nix self);
           };
         };
 

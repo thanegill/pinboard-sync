@@ -1,6 +1,6 @@
 //! `sync` jobs, one per account: a source client, its hook and its resolved settings.
 //! [`SourceAccount`] gives `sync`, `backup` ([`backup_jobs`]) and `doctor` one path through
-//! every source. Also [`open_pinboard`] and [`AllRun`], an `--all` run's tally.
+//! every source. Also [`open_destination`] and [`AllRun`], an `--all` run's tally.
 
 pub mod backup_jobs;
 
@@ -14,6 +14,7 @@ use crate::backup::{self, BackupSource};
 use crate::bookmark::{Bookmark, WriteMode};
 use crate::cli::SyncFlags;
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
+use crate::destination::DestinationClient;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
@@ -431,16 +432,20 @@ fn pinboard_client_for_token(token: String, config: &Config) -> Result<PinboardC
     PinboardClient::new(token, rate_limit)
 }
 
-/// The client and `posts/all`, read once for the whole run: it is the most rate-limited.
-pub async fn open_pinboard(
+/// The destination and its bookmarks, read once for the whole run: `posts/all` is
+/// Pinboard's most rate-limited call.
+pub async fn open_destination(
     token_flag: Option<String>,
     config: &Config,
-) -> Result<(PinboardClient, Vec<Bookmark>)> {
-    let pinboard = build_pinboard_client(token_flag, config)?;
+) -> Result<(DestinationClient, Vec<Bookmark>)> {
+    let destination = DestinationClient::Pinboard(build_pinboard_client(token_flag, config)?);
     debug!("fetching existing bookmarks from Pinboard (posts/all)");
-    let bookmarks = pinboard.all().await.context("listing Pinboard bookmarks")?;
+    let bookmarks = destination
+        .all()
+        .await
+        .context("listing Pinboard bookmarks")?;
     info!("pinboard: {} existing bookmark(s)", bookmarks.len());
-    Ok((pinboard, bookmarks))
+    Ok((destination, bookmarks))
 }
 
 /// An `--all` run's failures: every account is attempted, and the run fails at the end if

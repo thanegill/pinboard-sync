@@ -14,16 +14,16 @@ use crate::cli::{
     RedditCleanupArgs, SyncCmd, SyncSource,
 };
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
+use crate::destination::DestinationClient;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
 use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env};
 use crate::jobs::backup_jobs::{build_backup_plan, BackupJob};
 use crate::jobs::{
-    build_all_jobs, build_jobs, open_pinboard, AllRun, Selection, SkippedTarget, SourceAccount,
+    build_all_jobs, build_jobs, open_destination, AllRun, Selection, SkippedTarget, SourceAccount,
     SyncJob, SyncOverrides,
 };
-use crate::pinboard::PinboardClient;
 use crate::reddit::cleanup::RedditCleanupOverrides;
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditInfoClient;
@@ -43,10 +43,10 @@ pub async fn run_sync(cmd: SyncCmd, config: &Config) -> Result<()> {
     let mut plan = build_sync_plan(cmd, config)?;
     let mut run = AllRun::default();
     run.record_skipped(plan.skipped, "could not be built");
-    let (pinboard, bookmarks) =
-        open_pinboard(plan.overrides.flags.pinboard_token.take(), config).await?;
+    let (destination, bookmarks) =
+        open_destination(plan.overrides.flags.pinboard_token.take(), config).await?;
     let mode = top_mode.or(plan.overrides.mode);
-    run_sync_jobs(plan.jobs, run, &pinboard, &bookmarks, mode).await
+    run_sync_jobs(plan.jobs, run, &destination, &bookmarks, mode).await
 }
 
 /// What a `sync` invocation resolves to: the jobs, their overrides, and the accounts that
@@ -111,7 +111,7 @@ fn build_sync_plan(cmd: SyncCmd, config: &Config) -> Result<SyncPlan> {
 async fn run_sync_jobs(
     jobs: Vec<SyncJob>,
     mut run: AllRun,
-    pinboard: &PinboardClient,
+    destination: &DestinationClient,
     bookmarks: &[Bookmark],
     mode: WriteMode,
 ) -> Result<()> {
@@ -151,7 +151,7 @@ async fn run_sync_jobs(
         merged.len(),
         if mode.is_dry_run() { " (dry run)" } else { "" }
     );
-    let outcome = sync::write_drafts(pinboard, &merged, mode).await;
+    let outcome = sync::write_drafts(destination, &merged, mode).await;
     if !mode.is_dry_run() {
         info!("done: wrote {}, failed {}", outcome.written, outcome.failed);
     }
@@ -253,10 +253,10 @@ pub async fn run_cleanup(cmd: CleanupCmd, config: &Config) -> Result<()> {
             let github = cleanup_all_target::<GitHubAccount>(&overrides, config)?;
             let reddit = cleanup_all_target::<RedditAccount>(&overrides, config)?;
             let hackernews = cleanup_all_target::<HackerNewsAccount>(&overrides, config)?;
-            let (pinboard, bookmarks) = open_pinboard(None, config).await?;
+            let (destination, bookmarks) = open_destination(None, config).await?;
             // One view for all three: each plans against what the one before left.
             let mode = WriteMode::from(cmd.dry_run);
-            let store = CleanupStore::new(&pinboard, AccountView::new(bookmarks), mode);
+            let store = CleanupStore::new(&destination, AccountView::new(bookmarks), mode);
             let mut run = AllRun::default();
             if let Some(CleanupTarget { account, dates }) = github {
                 let pass = async {
@@ -357,9 +357,9 @@ async fn run_cleanup_github(
         config,
     )?;
     let github = GitHubCleanup::build(account, args.github_token, dates, config)?;
-    let (pinboard, bookmarks) = open_pinboard(args.pinboard_token, config).await?;
+    let (destination, bookmarks) = open_destination(args.pinboard_token, config).await?;
     let mode = top_mode.or(args.dry_run.into());
-    let store = CleanupStore::new(&pinboard, AccountView::new(bookmarks), mode);
+    let store = CleanupStore::new(&destination, AccountView::new(bookmarks), mode);
     github.run(&store).await
 }
 
@@ -426,8 +426,8 @@ async fn run_cleanup_reddit(
     )?;
     let pinboard_token = args.pinboard_token.take();
     let reddit = RedditCleanup::build(account, RedditCleanupOverrides::from(args), dates, config)?;
-    let (pinboard, bookmarks) = open_pinboard(pinboard_token, config).await?;
-    let store = CleanupStore::new(&pinboard, AccountView::new(bookmarks), mode);
+    let (destination, bookmarks) = open_destination(pinboard_token, config).await?;
+    let store = CleanupStore::new(&destination, AccountView::new(bookmarks), mode);
     reddit.run(&store).await
 }
 
@@ -492,8 +492,8 @@ async fn run_cleanup_hackernews(
     let pinboard_token = args.pinboard_token.take();
     let hackernews =
         HackerNewsCleanup::build(account, HackerNewsCleanupOverrides::from(args), dates)?;
-    let (pinboard, bookmarks) = open_pinboard(pinboard_token, config).await?;
-    let store = CleanupStore::new(&pinboard, AccountView::new(bookmarks), mode);
+    let (destination, bookmarks) = open_destination(pinboard_token, config).await?;
+    let store = CleanupStore::new(&destination, AccountView::new(bookmarks), mode);
     hackernews.run(&store).await
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::cli::{BackupTarget, Command, RedditSyncArgs};
 use crate::jobs::build_job;
+use crate::pinboard::PinboardClient;
 
 #[test]
 fn link_tag_override_rejects_whitespace_and_commas() {
@@ -98,11 +99,13 @@ fn sync_all_counts_the_accounts_it_could_not_build() {
 
 #[tokio::test]
 async fn a_dry_sync_reports_no_write_tally() {
-    let pinboard = PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap();
+    let destination = DestinationClient::Pinboard(
+        PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap(),
+    );
     let (result, logs) = crate::test_support::capturing_logs(run_sync_jobs(
         Vec::new(),
         AllRun::default(),
-        &pinboard,
+        &destination,
         &[],
         WriteMode::DryRun,
     ))
@@ -121,14 +124,16 @@ async fn a_dry_sync_reports_no_write_tally() {
 
 #[tokio::test]
 async fn run_sync_jobs_fails_the_run_for_accounts_it_could_not_build() {
-    let pinboard = PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap();
+    let destination = DestinationClient::Pinboard(
+        PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap(),
+    );
     let error = run_sync_jobs(
         Vec::new(),
         AllRun {
             failed: 1,
             ..AllRun::default()
         },
-        &pinboard,
+        &destination,
         &[],
         WriteMode::Live,
     )

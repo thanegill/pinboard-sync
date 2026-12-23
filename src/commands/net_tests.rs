@@ -1,4 +1,5 @@
 use super::*;
+use crate::pinboard::PinboardClient;
 use crate::test_support::{stored_at, FakePinboard, NO_DATING};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -96,12 +97,14 @@ async fn a_sync_run_reports_failed_writes_beside_a_failed_account() {
         job("hackernews[ok]", hn.uri()),
         job("hackernews[down]", no_favorites.uri()),
     ];
-    let pinboard = PinboardClient::with_base_url("user:tok".into(), pinboard_server.uri()).unwrap();
+    let destination = DestinationClient::Pinboard(
+        PinboardClient::with_base_url("user:tok".into(), pinboard_server.uri()).unwrap(),
+    );
 
     let (result, _) = crate::http::recording_waits(run_sync_jobs(
         jobs,
         AllRun::default(),
-        &pinboard,
+        &destination,
         &[],
         WriteMode::Live,
     ))

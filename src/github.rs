@@ -694,7 +694,7 @@ fn parse_link_next(link: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-const TEST_TOKEN_SOURCE: &str = "$GITHUB_TOKEN_FILE";
+const TEST_TOKEN_SOURCE: &str = "the config's `token_file`";
 
 #[cfg(test)]
 impl GitHubConfig {

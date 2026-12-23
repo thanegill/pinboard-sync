@@ -299,7 +299,7 @@ pub async fn run_cleanup(cmd: CleanupCmd, config: &Config) -> Result<()> {
     }
 }
 
-/// One source's cleanup pass: its account (`None` for the implicit CLI/env one) and dates,
+/// One source's cleanup pass: its account (`None` for the implicit CLI one) and dates,
 /// resolved before `posts/all` so a refused run doesn't spend that call.
 struct CleanupTarget<'a, A> {
     account: Option<&'a A>,
@@ -318,7 +318,7 @@ fn cleanup_target<'a, A: SourceAccount>(
 }
 
 /// The [`CleanupTarget`] of `cleanup <source> [account]`: the account `name`, else the
-/// first, else the implicit CLI/env one.
+/// first, else the implicit CLI one.
 fn source_cleanup_target<'a, A: SourceAccount>(
     name: Option<&str>,
     overrides: &DateFlags,
@@ -457,7 +457,12 @@ impl RedditCleanup {
             let cookie = resolve_reddit_cookie(overrides.cookie, account)
                 .with_context(missing_reddit_cookie)?;
             let username = SecretSpec::REDDIT_USERNAME
-                .resolve(None, account.and_then(|a| a.username.clone()), None)
+                .resolve_optional(
+                    None,
+                    account
+                        .map(RedditAccount::username_setting)
+                        .unwrap_or_default(),
+                )
                 .map(|username| username.value);
             Some(RedditInfoClient::new(cookie, username)?)
         } else {

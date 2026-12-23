@@ -1118,8 +1118,8 @@ async fn an_api_info_block_with_no_username_to_fall_back_on_stays_a_block() {
     assert_eq!(
         warnings(&logs),
         [
-            "WARN edge block. No Reddit username is set ($REDDIT_USERNAME, \
-             $REDDIT_USERNAME_FILE, or the config's `username`), so the saved listing can't \
+            "WARN edge block. No Reddit username is set (the config's `username`, \
+             `username_env` or `username_file`), so the saved listing can't \
              stand in for it."
         ]
     );

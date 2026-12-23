@@ -48,28 +48,39 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
   account permission **Starring: read**.
 - **HackerNews** needs only your **username**; favorites are public.
 
-### Secrets and environment variables
+### Where secrets come from
 
-Each value comes from the first non-blank of, in order: a CLI flag, the environment
-variable, the variable's `_FILE` form, the config file's inline value, then its `*_file`
-path. Values are trimmed. A `_FILE` variable holds a **path whose trimmed contents are
-the value**, so the secret itself never sits in the environment or the Nix store:
+A token, cookie or username is set in the [config](#config-file), in one of three ways:
 
-```sh
-export PINBOARD_TOKEN='user:abcdef0123456789'
-export PINBOARD_TOKEN_FILE=/run/secrets/pinboard-token   # same, read from a file
+```toml
+[pinboard]
+token_file = "/run/secrets/pinboard-token"   # the path of a file holding it
+
+[[github]]
+name = "work"
+token_env = "WORK_GITHUB_TOKEN"              # the environment variable holding it
+
+[[reddit]]
+username = "you"                             # or the value itself
+cookie_file = "/run/secrets/reddit-cookie"
 ```
 
-| Variable (each also as `<VAR>_FILE`) | Sets | Secret |
+| Table | Key, each also as `<key>_env` and `<key>_file` | Secret |
 | --- | --- | --- |
-| `PINBOARD_TOKEN` | Pinboard API token (`user:TOKEN`), shared by every source | yes |
-| `REDDIT_USERNAME` | Reddit user whose saved items to read | no |
-| `REDDIT_COOKIE` | Reddit `reddit_session` cookie, bare or as `reddit_session=…` | yes |
-| `GITHUB_TOKEN` | GitHub personal access token | yes |
-| `HN_USERNAME` | HackerNews user whose favorites to read | no |
+| `[pinboard]` | `token`: Pinboard API token (`user:TOKEN`), shared by every source | yes |
+| `[[reddit]]` | `username`: Reddit user whose saved items to read | no |
+| `[[reddit]]` | `cookie`: `reddit_session` cookie, bare or as `reddit_session=…` | yes |
+| `[[github]]` | `token`: GitHub personal access token | yes |
+| `[[hackernews]]` | `username`: HackerNews user whose favorites to read | no |
 
-Two variables take a direct value and have no `_FILE` form: `PINBOARD_SYNC_CONFIG`, the
-path to the config file (same as `--config`), and `PINBOARD_SYNC_ON_AUTH_FAILURE`.
+Setting a key two ways is an error. No variable is read unless a `<key>_env` names it, so
+one can't stand in for the wrong account. A `.env` in the working directory or above it is
+loaded first, for the variables the environment doesn't set. Values are trimmed. A flag
+(`--pinboard-token`, `--github-token`, …) beats the config, but other users of the machine
+can see it in the process list.
+
+Two variables are always read: `PINBOARD_SYNC_CONFIG`, the path to the config file (same
+as `--config`), and `PINBOARD_SYNC_ON_AUTH_FAILURE`.
 
 ### Auth-failure hook
 
@@ -84,13 +95,14 @@ page, which refuses the request whatever cookie it carries.
 
 ## Usage
 
-The examples assume `PINBOARD_TOKEN` is set. `pinboard-sync <command> <source> --help`
-lists every flag, and `pinboard-sync man` prints the man page.
+The examples assume `PINBOARD_SYNC_CONFIG` names a config with your accounts.
+`pinboard-sync <command> <source> --help` lists every flag, and `pinboard-sync man` prints
+the man page.
 
 ```sh
-pinboard-sync sync reddit --reddit-username you --reddit-cookie 'reddit_session=…'
-pinboard-sync sync github                     # GITHUB_TOKEN
-pinboard-sync sync hackernews --hn-username you
+pinboard-sync sync reddit
+pinboard-sync sync github work                # one named account
+pinboard-sync sync hackernews --hn-username you   # an account not in the config
 pinboard-sync sync reddit --dry-run           # preview without writing
 
 pinboard-sync cleanup reddit                  # URLs → configured domain, tags, NSFW, titles
@@ -314,7 +326,7 @@ notes Pinboard stores cut.
 `doctor` checks the Pinboard token, the backup directory (when one is configured) and
 every configured account, by fetching each source. It prints a ✓ or ✗ line per check and
 exits non-zero if any failed. It checks only the accounts in the config, so an account
-given only by flags or environment variables isn't checked.
+given only by flags isn't checked.
 
 ## Config file
 
@@ -369,7 +381,7 @@ An account's selector is its `name`, else its `username` (Reddit and HackerNews)
 `username = "alice"` is `sync reddit alice`; a GitHub account needs a `name`. At most
 one account per source may lack a selector, and no two selectors may make the same
 backup filename (`a.b` and `a/b`, `Alice` and `alice`, or `default` and no selector). A
-username from a flag or the environment doesn't count, as it applies to every account.
+username from a flag, a variable or a file doesn't count.
 
 **Tags are config-only**; there are no tag flags. Setting `tags` replaces the default
 list, so include the base tag yourself. Setting a prefixed or conditional tag to `""`
@@ -392,9 +404,10 @@ bookmark's date is left alone.
 - `config example` prints the commented template above; it is built into the binary, so
   it always matches the version you run.
 - `config check <file>` validates a config as a run would: unknown keys, bad values,
-  whitespace or commas in tags, a malformed `reddit_domain` and duplicate account names.
-  It opens no `*_file` path and contacts no service; `doctor` does that. An error exits
-  non-zero and names the key, plus the line for a syntax or type error, never the value:
+  whitespace or commas in tags, a malformed `reddit_domain`, duplicate account names, a
+  secret set two ways and a `*_env` that isn't a variable's name. It opens no `*_file`
+  path and contacts no service; `doctor` does that. An error exits non-zero and names the
+  key, plus the line for a syntax or type error, never the value:
 
   ```console
   $ pinboard-sync config check pinboard-sync.toml
@@ -424,20 +437,18 @@ each timer as a hardened `DynamicUser`:
 {
   imports = [ inputs.pinboard-sync.nixosModules.default ];
 
-  # A sops-nix template that renders every credential into a root-only env file.
-  sops.templates."pinboard-sync.env".content = ''
-    PINBOARD_TOKEN=${config.sops.placeholder.pinboard-token}
-    REDDIT_USERNAME=${config.sops.placeholder.reddit-username}
-    REDDIT_COOKIE=${config.sops.placeholder.reddit-cookie}
-  '';
-
   services.pinboard-sync = {
     enable = true;
-    settings.reddit = [
-      { name = "main"; }
-      { enable = false; name = "alt"; }        # configured but skipped
-    ];
-    environmentFile = config.sops.templates."pinboard-sync.env".path;
+    settings = {
+      pinboard.token_file = config.sops.secrets.pinboard-token.path;
+      reddit = [
+        {
+          username = "you";
+          cookie_file = config.sops.secrets.reddit-cookie.path;
+        }
+        { enable = false; name = "alt"; }      # configured but skipped
+      ];
+    };
     # sync.schedule = "*:0/30";               # sync timer; default every 30 minutes
     cleanup.enable = true;                   # cleanup --all on its own timer…
     # cleanup.schedule = "weekly";           # …default weekly
@@ -453,25 +464,13 @@ An account with `enable = false` stays configured but is left out of the runs.
 only place the `DynamicUser` can write. The snapshot is readable by root only, since the
 state directory is under the 0700 `/var/lib/private`, so fetch it with a root job.
 
-Instead of one `environmentFile`, you can point a per-credential option at each secret:
-`pinboardTokenFile`, `redditUsernameFile`, `redditCookieFile`, `githubTokenFile` and
-`hnUsernameFile`. Each is loaded with systemd `LoadCredential` and read through its
-`_FILE` variable, so the value stays out of the unit environment and the store, and the
-`DynamicUser` can read it even when the source file is root-only:
+systemd reads each account's `*_file` as root and hands the unit a private copy
+(`LoadCredential`), so a root-only secret works, and its value stays out of the store and
+the unit's environment. A file that doesn't exist fails the unit before it starts.
 
-```nix
-services.pinboard-sync = {
-  enable = true;
-  pinboardTokenFile = config.sops.secrets.pinboard-token.path;
-  redditUsernameFile = config.sops.secrets.reddit-username.path;
-  redditCookieFile = config.sops.secrets.reddit-cookie.path;  # bare or reddit_session=…
-};
-```
-
-The two can be combined, and credentials can also be `*_file` paths in `settings`. The
-binary opens those itself as the `DynamicUser`, so each must be readable by it (for
-example sops-nix `mode = "0444"`); a root-only `0400` secret fails every run. The module
-requires a Pinboard token from one of these.
+With one env file for every secret, set `environmentFile` to its path and name each
+variable in `settings`, such as `pinboard.token_env = "PINBOARD_TOKEN"`. The module
+requires a Pinboard token from one of the two.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call
@@ -489,12 +488,12 @@ needs a package providing `bin/sh` on each unit's `path`.
   valid cookie ([#78](https://github.com/thanegill/pinboard-sync/issues/78)). No hook
   fires, since a new cookie won't help. When it blocks `/api/info`
   ([#89](https://github.com/thanegill/pinboard-sync/issues/89)), `cleanup reddit` reads
-  the account's saved listing instead, which needs its `username` (or
-  `$REDDIT_USERNAME`). A post in the listing gets every fix; a comment gets its tags
-  when it is listed, and its NSFW and title fixes when its thread is. Other bookmarks
-  get only URL and tag normalization. The run exits 0 with one warning saying how many
-  bookmarks took each path. It fails if the listing can't be read or no username is set,
-  and a refused cookie still fires the hook.
+  the account's saved listing instead, which needs its `username`. A post in the listing
+  gets every fix; a comment gets its tags when it is listed, and its NSFW and title
+  fixes when its thread is. Other bookmarks get only URL and tag normalization. The run
+  exits 0 with one warning saying how many bookmarks took each path. It fails if the
+  listing can't be read or no username is set, and a refused cookie still fires the
+  hook.
 - **GitHub SSO or blocked-repo warnings**: the repo gets only its URL fix. For SSO,
   authorize the token for that organization.
 - **A refused cleanup rewrite** leaves the bookmark and its duplicate as they are, for

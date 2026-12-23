@@ -2,7 +2,7 @@
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
 //! account selection and the secret ladder match, with Pinboard as one more target.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use log::warn;
 
 use super::{
@@ -15,7 +15,7 @@ use crate::cli::{BackupCmd, BackupTarget};
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::DestinationClient;
 use crate::hook::on_auth_failure_from_env;
-use crate::secrets::{resolve_pinboard_token, SecretSpec};
+use crate::secrets::{ConfiguredSecret, SecretSpec};
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -100,8 +100,9 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             )
         }
         (false, Some(BackupTarget::Pinboard(args))) => {
-            let job = build_pinboard_backup_job(args.pinboard_token, config)?
-                .with_context(|| SecretSpec::PINBOARD_TOKEN.missing())?;
+            let token = SecretSpec::PINBOARD_TOKEN
+                .require(args.pinboard_token, config.pinboard.token_setting())?;
+            let job = build_pinboard_backup_job(token, config)?;
             Ok(BackupPlan {
                 jobs: vec![job],
                 skipped: Vec::new(),
@@ -137,29 +138,22 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
         out: None,
         mode: WriteMode::Live,
     };
-    let has_source_targets = !plan.jobs.is_empty() || !plan.skipped.is_empty();
-    match build_pinboard_backup_job(None, config)? {
-        Some(job) => plan.jobs.push(job),
-        // Never silent: an unprovisioned sops secret would quietly drop Pinboard from a
-        // nightly run that still exits 0. A failed target makes the manifest incomplete.
-        None if has_source_targets => {
-            warn!(
-                "backup --all: no Pinboard token resolved — the Pinboard account \
-                 is NOT in this snapshot"
-            );
-            plan.skipped.push(SkippedTarget {
-                label: "pinboard".to_owned(),
-                reason: anyhow!("no credential resolved"),
-            });
-        }
-        None => {}
+    let setting = config.pinboard.token_setting();
+    if let Some(token) = SecretSpec::PINBOARD_TOKEN.resolve(None, setting) {
+        plan.jobs.push(build_pinboard_backup_job(token, config)?);
+        return Ok(plan);
     }
+    let missing = SecretSpec::PINBOARD_TOKEN.missing_without_flag(setting);
     if plan.jobs.is_empty() && plan.skipped.is_empty() {
-        bail!(
-            "backup --all found nothing to back up: configure an account with \
-             --config, or set a Pinboard token"
-        );
+        bail!("backup --all found nothing to back up: no account is configured, and {missing}");
     }
+    // Never silent: an unprovisioned sops secret would quietly drop Pinboard from a nightly
+    // run that still exits 0. A failed target makes the manifest incomplete.
+    warn!("backup --all: no Pinboard token, so the Pinboard account is NOT in this snapshot");
+    plan.skipped.push(SkippedTarget {
+        label: "pinboard".to_owned(),
+        reason: anyhow!(missing),
+    });
     Ok(plan)
 }
 
@@ -205,27 +199,23 @@ fn build_backup_job<A: SourceAccount>(
     })
 }
 
-/// The Pinboard backup job, or `None` with no token, so `backup --all` still covers the
-/// sources on a machine without one.
-fn build_pinboard_backup_job(flag: Option<String>, config: &Config) -> Result<Option<BackupJob>> {
-    let Some(token) = resolve_pinboard_token(flag, &config.pinboard) else {
-        return Ok(None);
-    };
-    Ok(Some(BackupJob {
+fn build_pinboard_backup_job(token: ConfiguredSecret, config: &Config) -> Result<BackupJob> {
+    Ok(BackupJob {
         client: BackupClient::Destination(DestinationClient::Pinboard(pinboard_client_for_token(
-            token, config,
+            token.value,
+            config,
         )?)),
         stem: "pinboard".to_owned(),
         label: "pinboard".to_owned(),
         hook: None,
-    }))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::OutFlag;
-    use crate::test_support::warnings;
+    use crate::secrets::FakeSecretEnv;
 
     fn backup_all() -> BackupCmd {
         BackupCmd {
@@ -274,6 +264,33 @@ mod tests {
     }
 
     #[test]
+    fn backup_all_says_what_to_do_with_a_pinboard_token_no_longer_read() {
+        let _env = FakeSecretEnv::set(&[("PINBOARD_TOKEN", "user:SECRET")]);
+        let hint = "$PINBOARD_TOKEN is set, but only read if the config says";
+
+        let error = build_backup_plan(backup_all(), &Config::default())
+            .err()
+            .expect("nothing to back up");
+        assert!(error.to_string().contains(hint), "{error}");
+        assert!(!error.to_string().contains("--pinboard-token"), "{error}");
+
+        let config = Config {
+            hackernews: vec![HackerNewsAccount {
+                username: Some("alice".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let plan = build_backup_plan(backup_all(), &config).expect("plans");
+        assert_eq!(plan.jobs.len(), 1);
+        let reasons: Vec<String> = plan.skipped.iter().map(|t| t.reason.to_string()).collect();
+        assert!(
+            matches!(&reasons[..], [reason] if reason.contains(hint)),
+            "{reasons:?}"
+        );
+    }
+
+    #[test]
     fn backup_all_with_no_account_and_no_pinboard_token_has_nothing_to_back_up() {
         let error = build_backup_plan(backup_all(), &Config::default())
             .err()
@@ -283,27 +300,6 @@ mod tests {
                 .to_string()
                 .starts_with("backup --all found nothing to back up"),
             "{error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn backup_all_warns_about_an_env_secret_shared_by_several_accounts() {
-        let _env = crate::secrets::FakeSecretEnv::set(&[("GITHUB_TOKEN", "SHAREDVALUE")]);
-        let config = Config {
-            github: vec![GitHubAccount::default(), GitHubAccount::default()],
-            ..Default::default()
-        };
-
-        let (_, logs) =
-            crate::test_support::capturing_logs(async { build_backup_plan(backup_all(), &config) })
-                .await;
-
-        assert_eq!(
-            warnings(&logs).first().copied(),
-            Some(
-                "WARN $GITHUB_TOKEN is set in the environment, so all 2 configured github \
-                 accounts use it, whatever their own config sets"
-            )
         );
     }
 }

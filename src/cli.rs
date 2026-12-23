@@ -251,11 +251,10 @@ pub struct RedditBackupArgs {
     /// Back up every reddit account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// Reddit username whose saved items to back up (env `REDDIT_USERNAME`, or `*_FILE`).
+    /// Reddit username whose saved items to back up.
     #[arg(long)]
     pub reddit_username: Option<String>,
-    /// Reddit session cookie, `reddit_session=…` or its bare value (env `REDDIT_COOKIE`,
-    /// or `*_FILE`).
+    /// Reddit session cookie, `reddit_session=…` or its bare value.
     #[arg(long)]
     pub reddit_cookie: Option<String>,
     /// Shell command run when the Reddit cookie needs refreshing (a 401/403, or a
@@ -276,7 +275,7 @@ pub struct GitHubBackupArgs {
     /// Back up every github account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// GitHub personal access token (env `GITHUB_TOKEN`, or `*_FILE`).
+    /// GitHub personal access token.
     #[arg(long)]
     pub github_token: Option<String>,
     /// Shell command run when the GitHub token needs refreshing (a 401).
@@ -296,7 +295,7 @@ pub struct HackerNewsBackupArgs {
     /// Back up every hackernews account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// HackerNews username whose favorites to back up (env `HN_USERNAME`, or `*_FILE`).
+    /// HackerNews username whose favorites to back up.
     #[arg(long = "hn-username", value_name = "HN_USERNAME")]
     pub username: Option<String>,
     #[command(flatten)]
@@ -310,7 +309,7 @@ pub struct HackerNewsBackupArgs {
 /// array of accounts like the sources.
 #[derive(Args)]
 pub struct PinboardBackupArgs {
-    /// Pinboard API token, "user:TOKEN" (env `PINBOARD_TOKEN`, or `*_FILE`).
+    /// Pinboard API token, "user:TOKEN".
     #[arg(long)]
     pub pinboard_token: Option<String>,
     #[command(flatten)]
@@ -353,11 +352,10 @@ pub struct RedditSyncArgs {
     /// Run every reddit account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// Reddit username whose saved items to sync (env `REDDIT_USERNAME`, or `*_FILE`).
+    /// Reddit username whose saved items to sync.
     #[arg(long)]
     pub reddit_username: Option<String>,
-    /// Reddit session cookie, `reddit_session=…` or its bare value (env `REDDIT_COOKIE`,
-    /// or `*_FILE`).
+    /// Reddit session cookie, `reddit_session=…` or its bare value.
     #[arg(long)]
     pub reddit_cookie: Option<String>,
     #[command(flatten)]
@@ -378,7 +376,7 @@ pub struct GitHubSyncArgs {
     /// Run every github account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// GitHub personal access token (env `GITHUB_TOKEN`, or `*_FILE`).
+    /// GitHub personal access token.
     #[arg(long)]
     pub github_token: Option<String>,
     #[command(flatten)]
@@ -398,7 +396,7 @@ pub struct HackerNewsSyncArgs {
     /// Run every hackernews account in the config.
     #[arg(long, conflicts_with = "account")]
     pub all: bool,
-    /// HackerNews username whose favorites to sync (env `HN_USERNAME`, or `*_FILE`).
+    /// HackerNews username whose favorites to sync.
     #[arg(long = "hn-username", value_name = "HN_USERNAME")]
     pub username: Option<String>,
     #[command(flatten)]
@@ -412,7 +410,7 @@ pub struct HackerNewsSyncArgs {
 /// the declarations live in one place.
 #[derive(Args, Default)]
 pub struct SyncFlags {
-    /// Pinboard API token, "user:TOKEN" (env `PINBOARD_TOKEN`, or `*_FILE`).
+    /// Pinboard API token, "user:TOKEN".
     #[arg(long)]
     pub pinboard_token: Option<String>,
     /// `auto` (the default: no cap; stop paging once caught up),
@@ -498,10 +496,10 @@ impl DateFlags {
 pub struct GitHubCleanupArgs {
     /// Account name whose token/tags to use (default: the first github account).
     pub account: Option<String>,
-    /// GitHub personal access token (env `GITHUB_TOKEN`, or `*_FILE`).
+    /// GitHub personal access token.
     #[arg(long)]
     pub github_token: Option<String>,
-    /// Pinboard API token (env `PINBOARD_TOKEN`, or `*_FILE`).
+    /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
     #[command(flatten)]
@@ -515,7 +513,7 @@ pub struct GitHubCleanupArgs {
 pub struct HackerNewsCleanupArgs {
     /// Account name whose tag config to use (default: the first hackernews account).
     pub account: Option<String>,
-    /// Pinboard API token (env `PINBOARD_TOKEN`, or `*_FILE`).
+    /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
     /// Also link article bookmarks tagged with the link tag (default `find-hn`) to
@@ -536,12 +534,11 @@ pub struct HackerNewsCleanupArgs {
 pub struct RedditCleanupArgs {
     /// Account name whose cookie + domain/tags to use (default: the first reddit account).
     pub account: Option<String>,
-    /// Reddit session cookie, `reddit_session=…` or its bare value (env `REDDIT_COOKIE`,
-    /// or `*_FILE`). Needed for the `/api/info` lookups; not required with --no-nsfw
-    /// --no-titles.
+    /// Reddit session cookie, `reddit_session=…` or its bare value. Needed for the
+    /// `/api/info` lookups; not required with --no-nsfw --no-titles.
     #[arg(long)]
     pub reddit_cookie: Option<String>,
-    /// Pinboard API token (env `PINBOARD_TOKEN`, or `*_FILE`).
+    /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
     /// Skip NSFW tagging (no Reddit `/api/info` call for `over_18`).
@@ -1133,8 +1130,8 @@ mod tests {
         assert_eq!(env_of(&["sync"]), None);
     }
 
-    /// Clap reads only the hook's variable: a secret bound to a flag's `env` would skip the
-    /// `SecretSpec` ladder and its `$VAR_FILE` rung, which the NixOS module relies on.
+    /// Clap reads only the hook's variable: a secret bound to a flag's `env` would apply to
+    /// every account, whatever each one's config names.
     #[test]
     fn clap_reads_only_the_hook_variable() {
         use std::collections::BTreeSet;

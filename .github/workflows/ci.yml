@@ -3,13 +3,13 @@ name: CI
 # Runs the same gate as the local dev shell on every PR and every push to master, as
 # three parallel jobs: `gate` runs fmt + clippy + the full test suite (incl. net_tests),
 # `flake` runs `nix flake check` (the sandboxed package build and its tests, the Nix
-# lint, the NixOS module evaluated with `config check` run on its rendered TOML, and a
-# VM test of the linkding API), and `lint` spell-checks the tree with typos, lints the
-# workflows with actionlint, audits them and dependabot.yml with zizmor, builds the docs,
-# private items included, with rustdoc warnings as errors, and runs cargo-machete for
-# unused dependencies and cargo-deny (deny.toml: RustSec advisories, licenses, duplicate
-# versions, sources). A push to a PR's branch runs once, as the PR; a branch with no PR
-# doesn't run.
+# lint, the NixOS module evaluated with `config check` run on its rendered TOML, and VM
+# tests of the module's secrets and the linkding API), and `lint` spell-checks the tree
+# with typos, lints the workflows with actionlint, audits them and dependabot.yml with
+# zizmor, builds the docs, private items included, with rustdoc warnings as errors, and
+# runs cargo-machete for unused dependencies and cargo-deny (deny.toml: RustSec advisories,
+# licenses, duplicate versions, sources). A push to a PR's branch runs once, as the PR; a
+# branch with no PR doesn't run.
 
 on:
   push:

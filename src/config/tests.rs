@@ -270,9 +270,51 @@ fn two_reddit_or_hn_accounts_with_neither_name_nor_username_are_rejected() {
     );
 }
 
-/// The username a selector and a backup stem fall back on has to be in the config: one
-/// from `--reddit-username` or `$REDDIT_USERNAME(_FILE)` outranks every account's own, so
-/// it is the same for both and tells neither apart.
+#[test]
+fn a_secret_set_two_ways_is_refused_without_quoting_it() {
+    for (table, at, key) in [
+        ("[pinboard]", "pinboard", "token"),
+        ("[[reddit]]", "reddit[0]", "username"),
+        ("[[reddit]]", "reddit[0]", "cookie"),
+        ("[[github]]", "github[0]", "token"),
+        ("[[hackernews]]", "hackernews[0]", "username"),
+    ] {
+        for (one, other) in [("", "_env"), ("", "_file"), ("_env", "_file")] {
+            assert_error_hides(
+                &format!("{table}\n{key}{one} = \"SECRET\"\n{key}{other} = \"SECRET\"\n"),
+                "SECRET",
+                &format!(
+                    "`{at}` sets more than one of `{key}`, `{key}_env` and `{key}_file`; keep one"
+                ),
+            );
+        }
+    }
+}
+
+/// A likely slip is to put the secret itself, or `$NAME`, where the name goes.
+#[test]
+fn an_env_key_takes_only_a_variable_name() {
+    for value in [
+        "",
+        "$SECRET",
+        "user:SECRET",
+        "SECRET X",
+        "1SECRET",
+        "ghp_SECRET",
+        "github_pat_SECRET",
+    ] {
+        assert_error_hides(
+            &format!("[[github]]\ntoken_env = \"{value}\"\n"),
+            "SECRET",
+            "`github[0].token_env` must be the bare name of an environment variable, like \
+             \"MY_TOKEN\"",
+        );
+    }
+    Config::parse("[[github]]\ntoken_env = \"_Work_2\"\n").unwrap();
+}
+
+/// The username a selector and a backup stem fall back on has to be in the config itself,
+/// not in a variable or a file it names.
 #[test]
 fn reddit_and_hn_accounts_told_apart_by_username_alone_are_fine() {
     for source in ["reddit", "hackernews"] {
@@ -328,13 +370,14 @@ fn a_reddit_name_that_slugs_to_default_hides_its_username() {
 fn debug_of_a_parsed_config_redacts_inline_secrets() {
     let cfg = Config::parse(
         "[pinboard]\ntoken = \"user:PINSECRET\"\n\
-         [[reddit]]\ncookie = \"reddit_session=REDDITSECRET\"\ncookie_file = \"/run/cookie\"\n\
-         [[reddit]]\nusername = \"alt\"\n\
-         [[github]]\ntoken = \"ghp_GITHUBSECRET\"\n",
+         [[reddit]]\ncookie = \"reddit_session=REDDITSECRET\"\n\
+         [[reddit]]\nusername = \"alt\"\ncookie_file = \"/run/cookie\"\n\
+         [[github]]\ntoken = \"ghp_GITHUBSECRET\"\n\
+         [[github]]\nname = \"slip\"\ntoken_env = \"MISPLACED\"\n",
     )
     .unwrap();
     for rendered in [format!("{cfg:?}"), format!("{cfg:#?}")] {
-        for secret in ["PINSECRET", "REDDITSECRET", "GITHUBSECRET"] {
+        for secret in ["PINSECRET", "REDDITSECRET", "GITHUBSECRET", "MISPLACED"] {
             assert!(!rendered.contains(secret), "leaked {secret}: {rendered}");
         }
         assert!(rendered.contains("/run/cookie"), "{rendered}");
@@ -514,7 +557,7 @@ fn rejects_a_zero_cap_with_stale_to_now_as_each_account_resolves_it() {
     // Both in one tier, and split across the account, per-source and global tiers.
     assert_eq!(
         rejected("[pinboard]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true"),
-        "config: reddit (implicit CLI/env account) resolves `post_date_max_age_days` to 0 \
+        "config: reddit (implicit CLI account) resolves `post_date_max_age_days` to 0 \
          (from `[pinboard]`) with `cleanup_stale_to_now` on (from `[pinboard]`), so cleanup \
          would re-date its stale bookmarks on every run; raise the cap or turn \
          `cleanup_stale_to_now` off"
@@ -546,13 +589,13 @@ fn rejects_a_zero_cap_with_stale_to_now_as_each_account_resolves_it() {
     .unwrap();
     Config::parse("[pinboard]\npost_date_max_age_days = 0").unwrap();
 
-    // A source with no accounts still has its implicit CLI/env account to check.
+    // A source with no accounts still has its implicit CLI account to check.
     let error = rejected(
         "[pinboard]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true\n\
          [[reddit]]\npost_date_max_age_days = 1",
     );
     assert!(
-        error.starts_with("config: github (implicit CLI/env account) resolves "),
+        error.starts_with("config: github (implicit CLI account) resolves "),
         "{error}"
     );
 }
@@ -627,6 +670,7 @@ fn example_config_documents_every_field() {
     let hooks = documented_fields!(Hooks { on_auth_failure });
     let pinboard = documented_fields!(PinboardConfig {
         token,
+        token_env,
         token_file,
         public,
         toread,
@@ -650,7 +694,10 @@ fn example_config_documents_every_field() {
     let reddit = documented_fields!(RedditAccount {
         name,
         username,
+        username_env,
+        username_file,
         cookie,
+        cookie_env,
         cookie_file,
         on_auth_failure,
         limit,
@@ -672,6 +719,7 @@ fn example_config_documents_every_field() {
     let github = documented_fields!(GitHubAccount {
         name,
         token,
+        token_env,
         token_file,
         on_auth_failure,
         limit,
@@ -702,6 +750,8 @@ fn example_config_documents_every_field() {
     let hackernews = documented_fields!(HackerNewsAccount {
         name,
         username,
+        username_env,
+        username_file,
         limit,
         toread,
         public,
@@ -934,7 +984,7 @@ fn gist_post_date_resolves_account_then_defaults_then_now() {
     assert_eq!(
         post_date("[defaults.github]\ngist_post_date = \"created\"\n"),
         GistPostDate::Created,
-        "the implicit CLI/env account reads [defaults.github] too"
+        "the implicit CLI account reads [defaults.github] too"
     );
     assert_eq!(post_date(""), GistPostDate::Now);
 }

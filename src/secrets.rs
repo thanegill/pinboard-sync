@@ -71,74 +71,78 @@ impl SecretSetting<'_> {
 pub struct SecretSpec {
     /// What the secret is, as "missing X" names it.
     what: &'static str,
-    flag: &'static str,
+    /// `None` for a secret only the config gives.
+    flag: Option<&'static str>,
     /// The config key holding it inline; `<key>_env` and `<key>_file` are the others.
     key: &'static str,
     config_inline: &'static str,
     config_env: &'static str,
     config_file: &'static str,
     /// The variable read by default up to 0.7, with a `_FILE` form: [`Self::missing`] says
-    /// what to do with one still set.
-    retired_var: &'static str,
+    /// what to do with one still set. `None` for a secret newer than that.
+    retired_var: Option<&'static str>,
     accepts: fn(&str) -> bool,
 }
 
 impl SecretSpec {
     pub const PINBOARD_TOKEN: Self = Self {
         what: "Pinboard token",
-        flag: "--pinboard-token",
+        flag: Some("--pinboard-token"),
         key: "token",
         config_inline: "a `[[pinboard]]` entry's `token`",
         config_env: "a `[[pinboard]]` entry's `token_env`",
         config_file: "a `[[pinboard]]` entry's `token_file`",
-        retired_var: "PINBOARD_TOKEN",
+        retired_var: Some("PINBOARD_TOKEN"),
         accepts: is_nonblank,
     };
     pub const REDDIT_USERNAME: Self = Self {
         what: "Reddit username",
-        flag: "--reddit-username",
+        flag: Some("--reddit-username"),
         key: "username",
         config_inline: "the config's `username`",
         config_env: "the config's `username_env`",
         config_file: "the config's `username_file`",
-        retired_var: "REDDIT_USERNAME",
+        retired_var: Some("REDDIT_USERNAME"),
         accepts: is_nonblank,
     };
     pub const REDDIT_COOKIE: Self = Self {
         what: "Reddit cookie",
-        flag: "--reddit-cookie",
+        flag: Some("--reddit-cookie"),
         key: "cookie",
         config_inline: "the config's `cookie`",
         config_env: "the config's `cookie_env`",
         config_file: "the config's `cookie_file`",
-        retired_var: "REDDIT_COOKIE",
+        retired_var: Some("REDDIT_COOKIE"),
         accepts: reddit::cookie::is_configured_cookie,
     };
     pub const GITHUB_TOKEN: Self = Self {
         what: "GitHub token",
-        flag: "--github-token",
+        flag: Some("--github-token"),
         key: "token",
         config_inline: "the config's `token`",
         config_env: "the config's `token_env`",
         config_file: "the config's `token_file`",
-        retired_var: "GITHUB_TOKEN",
+        retired_var: Some("GITHUB_TOKEN"),
         accepts: is_nonblank,
     };
     pub const HN_USERNAME: Self = Self {
         what: "HackerNews username",
-        flag: "--hn-username",
+        flag: Some("--hn-username"),
         key: "username",
         config_inline: "the config's `username`",
         config_env: "the config's `username_env`",
         config_file: "the config's `username_file`",
-        retired_var: "HN_USERNAME",
+        retired_var: Some("HN_USERNAME"),
         accepts: is_nonblank,
     };
 
     /// The setting `rung` reads, as messages name it.
     pub const fn source(self, rung: SecretRung) -> &'static str {
         match rung {
-            SecretRung::Flag => self.flag,
+            SecretRung::Flag => match self.flag {
+                Some(flag) => flag,
+                None => "a flag",
+            },
             SecretRung::ConfigInline => self.config_inline,
             SecretRung::ConfigEnv => self.config_env,
             SecretRung::ConfigFile => self.config_file,
@@ -148,7 +152,11 @@ impl SecretSpec {
     /// Every setting the secret can come from, as "A, or the config's `x`, `x_env` or
     /// `x_file`", to follow "set".
     pub fn settings(self) -> String {
-        format!("{}, or {}", self.flag, self.settings_without_flag())
+        let config = self.settings_without_flag();
+        match self.flag {
+            Some(flag) => format!("{flag}, or {config}"),
+            None => config,
+        }
     }
 
     /// [`Self::settings`] less the flag, for a command that doesn't take it.
@@ -182,7 +190,7 @@ impl SecretSpec {
         if setting.ways() > 0 {
             return None;
         }
-        let (var, key) = (self.retired_var, self.key);
+        let (var, key) = (self.retired_var?, self.key);
         if env_var(var).is_some_and(|value| self.accepts(value.trim())) {
             return Some(format!(
                 "${var} is set, but only read if the config says `{key}_env = \"{var}\"`"

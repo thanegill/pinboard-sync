@@ -9,10 +9,11 @@ self:
 let
   cfg = config.services.pinboard-sync;
 
-  sources = [
+  accountLists = [
     "reddit"
     "github"
     "hackernews"
+    "pinboard"
   ];
 
   # The keys of each table that hold a secret's path.
@@ -36,7 +37,9 @@ let
   # Rendered to the world-readable store, so it must never hold a secret.
   configSettings =
     cfg.settings
-    // lib.mapAttrs (_: pruneAccounts) (lib.filterAttrs (name: _: lib.elem name sources) cfg.settings);
+    // lib.mapAttrs (_: pruneAccounts) (
+      lib.filterAttrs (name: value: lib.elem name accountLists && lib.isList value) cfg.settings
+    );
 
   secretFilesOf =
     table: lib.filterAttrs (key: path: lib.elem key secretFiles.${table} && toString path != "");
@@ -70,14 +73,19 @@ let
         );
     in
     configSettings
-    // lib.mapAttrs (
-      table: value:
-      if lib.isList value then lib.imap0 (useCredentials table) value else useCredentials table 0 value
-    ) (lib.intersectAttrs secretFiles configSettings);
+    // lib.mapAttrs (table: lib.imap0 (useCredentials table)) (
+      lib.intersectAttrs secretFiles configSettings
+    );
 
-  pinboardTokenConfigured =
-    secretFilesOf "pinboard" (configSettings.pinboard or { }) != { }
-    || (cfg.environmentFile != null && (configSettings.pinboard.token_env or null) != null);
+  # Not a list only in the old single-table form, which an assertion refuses.
+  pinboardEntries = lib.toList (configSettings.pinboard or [ ]);
+  pinboardTokensConfigured =
+    pinboardEntries != [ ]
+    && lib.all (
+      entry:
+      secretFilesOf "pinboard" entry != { }
+      || (cfg.environmentFile != null && entry.token_env or "" != "")
+    ) pinboardEntries;
 
   # "table.key" of each secret set more than one way, which the binary refuses.
   secretsSetTwice = lib.unique (
@@ -163,7 +171,7 @@ let
 in
 {
   imports = [
-    (removedFileOption "pinboardTokenFile" "`pinboard.token_file`")
+    (removedFileOption "pinboardTokenFile" "`token_file` of a `pinboard` entry")
     (removedFileOption "redditUsernameFile" "`username_file` of a `reddit` account")
     (removedFileOption "redditCookieFile" "`cookie_file` of a `reddit` account")
     (removedFileOption "githubTokenFile" "`token_file` of a `github` account")
@@ -185,7 +193,7 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          pinboard.public = false;
+          pinboard = [ { public = false; } ];
           reddit = [
             { name = "main"; username = "you"; }
             { enable = false; name = "alt"; username = "other"; }  # kept here, not synced
@@ -194,11 +202,12 @@ in
         }
       '';
       description = ''
-        Config file contents (`[pinboard]`, `[hooks]` and the per-source account
-        arrays), rendered to TOML and passed via `--config`. The file lands in the
-        world-readable Nix store, so never put a token or cookie here: give the path of a
-        file holding it as `token_file`, `cookie_file` or `username_file`, or name its
-        variable in `environmentFile` as `token_env`, `cookie_env` or `username_env`.
+        Config file contents (`[hooks]` and the arrays of source accounts and
+        `[[pinboard]]` entries), rendered to TOML and passed via `--config`. The file
+        lands in the world-readable Nix store, so never put a token or cookie here: give
+        the path of a file holding it as `token_file`, `cookie_file` or `username_file`,
+        or name its variable in `environmentFile` as `token_env`, `cookie_env` or
+        `username_env`.
 
         systemd reads each of those files as root and hands the service a private copy
         with `LoadCredential`, so a root-owned `0400` secret works. One that doesn't exist
@@ -240,7 +249,7 @@ in
     };
 
     backup = {
-      enable = lib.mkEnableOption "a timer snapshotting every source and the Pinboard account to disk";
+      enable = lib.mkEnableOption "a timer snapshotting every source and Pinboard account to disk";
       schedule = lib.mkOption {
         type = lib.types.str;
         default = "daily";
@@ -294,7 +303,7 @@ in
       example = "/run/secrets/rendered/pinboard-sync-env";
       description = ''
         systemd `EnvironmentFile` with the variables that the `*_env` keys in `settings`
-        name, such as `PINBOARD_TOKEN` for `pinboard.token_env = "PINBOARD_TOKEN"`. No
+        name, such as `PINBOARD_TOKEN` for `token_env = "PINBOARD_TOKEN"`. No
         other variable in it is read as a secret. systemd reads it as root, so a
         root-owned sops-nix template works.
       '';
@@ -304,9 +313,13 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        # Every command needs it, so without a token every run fails.
-        assertion = pinboardTokenConfigured;
-        message = "services.pinboard-sync: a Pinboard token is required: set `settings.pinboard.token_file` to the path of a file holding it, or `settings.pinboard.token_env` to its variable in `environmentFile`.";
+        assertion = lib.isList (cfg.settings.pinboard or [ ]);
+        message = "services.pinboard-sync: `settings.pinboard` is now a list, one entry per Pinboard account: write `settings.pinboard = [ { ... } ];`.";
+      }
+      {
+        # Every command covers every entry, so one without a token fails every run.
+        assertion = pinboardTokensConfigured;
+        message = "services.pinboard-sync: a Pinboard token is required: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
         assertion = secretsSetTwice == [ ];
@@ -345,7 +358,7 @@ in
 
         pinboard-sync-backup = lib.mkIf cfg.backup.enable (
           mkService "pinboard-sync-backup" {
-            description = "Back up every source and the Pinboard account to disk";
+            description = "Back up every source and Pinboard account to disk";
             schedule = cfg.backup.schedule;
             # `--out` wins over any `settings.backup.directory`.
             args = [

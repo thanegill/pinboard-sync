@@ -88,9 +88,9 @@ impl SecretSpec {
         what: "Pinboard token",
         flag: "--pinboard-token",
         key: "token",
-        config_inline: "`[pinboard]`'s `token`",
-        config_env: "`[pinboard]`'s `token_env`",
-        config_file: "`[pinboard]`'s `token_file`",
+        config_inline: "a `[[pinboard]]` entry's `token`",
+        config_env: "a `[[pinboard]]` entry's `token_env`",
+        config_file: "a `[[pinboard]]` entry's `token_file`",
         retired_var: "PINBOARD_TOKEN",
         accepts: is_nonblank,
     };
@@ -217,7 +217,7 @@ impl SecretSpec {
     }
 
     /// Whether the ladder would take `value` for this secret rather than skip it.
-    fn accepts(self, value: &str) -> bool {
+    pub fn accepts(self, value: &str) -> bool {
         (self.accepts)(value)
     }
 
@@ -296,6 +296,22 @@ impl SecretSpec {
                 source: self.source(rung),
             })
         })
+    }
+
+    /// The secret `setting` gives, without the warnings [`Self::resolve`] gives when the
+    /// account is used. A file that isn't a regular one, such as a pipe, is left unread,
+    /// since it may give its contents only once.
+    pub fn peek(self, setting: SecretSetting) -> Option<String> {
+        let read = |path: &str| {
+            let regular = std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file());
+            regular.then(|| read_file_secret(path).ok()).flatten()
+        };
+        let rungs = [
+            (SecretRung::ConfigInline, setting.inline.map(str::to_owned)),
+            (SecretRung::ConfigEnv, setting.env.and_then(env_var)),
+            (SecretRung::ConfigFile, setting.file.and_then(read)),
+        ];
+        self.first_accepted(rungs).map(|secret| secret.value)
     }
 }
 
@@ -449,7 +465,7 @@ mod tests {
         );
         assert_eq!(
             SecretSpec::PINBOARD_TOKEN.settings(),
-            "--pinboard-token, or `[pinboard]`'s `token`, `token_env` or `token_file`"
+            "--pinboard-token, or a `[[pinboard]]` entry's `token`, `token_env` or `token_file`"
         );
     }
 

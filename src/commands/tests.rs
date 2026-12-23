@@ -1,7 +1,9 @@
 use super::*;
-use crate::cli::{BackupTarget, Command, RedditSyncArgs};
+use crate::bookmark::Bookmark;
+use crate::cli::{BackupTarget, Command, RedditCleanupArgs, RedditSyncArgs};
+use crate::config::PinboardAccount;
 use crate::jobs::build_job;
-use crate::pinboard::PinboardClient;
+use crate::test_support::open_destination;
 
 #[test]
 fn link_tag_override_rejects_whitespace_and_commas() {
@@ -99,42 +101,31 @@ fn sync_all_counts_the_accounts_it_could_not_build() {
 
 #[tokio::test]
 async fn a_dry_sync_reports_no_write_tally() {
-    let destination = DestinationClient::Pinboard(
-        PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap(),
-    );
     let (result, logs) = crate::test_support::capturing_logs(run_sync_jobs(
         Vec::new(),
         AllRun::default(),
-        &destination,
-        &[],
+        &[open_destination(&[])],
         WriteMode::DryRun,
     ))
     .await;
 
     result.unwrap();
     assert!(
-        logs.contains(&"INFO 0 new bookmark(s) to write (dry run)".to_owned()),
+        logs.contains(&"INFO pinboard: 0 new bookmark(s) to write (dry run)".to_owned()),
         "{logs:?}"
     );
-    assert!(
-        !logs.iter().any(|line| line.contains("done: wrote")),
-        "{logs:?}"
-    );
+    assert!(!logs.iter().any(|line| line.contains("wrote")), "{logs:?}");
 }
 
 #[tokio::test]
 async fn run_sync_jobs_fails_the_run_for_accounts_it_could_not_build() {
-    let destination = DestinationClient::Pinboard(
-        PinboardClient::new("user:token".into(), std::time::Duration::ZERO).unwrap(),
-    );
     let error = run_sync_jobs(
         Vec::new(),
         AllRun {
             failed: 1,
             ..AllRun::default()
         },
-        &destination,
-        &[],
+        &[open_destination(&[])],
         WriteMode::Live,
     )
     .await
@@ -409,7 +400,7 @@ fn backup_pinboard_without_a_token_names_every_setting_it_can_come_from() {
         .expect("no token is set");
     assert_eq!(
         format!("{error:#}"),
-        "missing Pinboard token (set --pinboard-token, or `[pinboard]`'s `token`, \
+        "missing Pinboard token (set --pinboard-token, or a `[[pinboard]]` entry's `token`, \
          `token_env` or `token_file`)"
     );
 }
@@ -501,16 +492,19 @@ fn skipped_labels(skipped: &[SkippedTarget]) -> Vec<&str> {
 /// the run records the failure in the manifest and exits non-zero.
 #[tokio::test]
 async fn backup_all_backs_up_the_rest_when_one_account_cannot_be_built() {
-    let mut config = Config {
+    let config = Config {
         reddit: vec![RedditAccount {
             username: Some("alice".into()),
             cookie: Some("reddit_session=x".into()),
             ..Default::default()
         }],
         github: vec![GitHubAccount::default()],
+        pinboard: vec![PinboardAccount {
+            token: Some("user:tok".into()),
+            ..Default::default()
+        }],
         ..Default::default()
     };
-    config.pinboard.token = Some("user:tok".into());
 
     let plan = build_backup_plan(parse_backup(&["--all"]), &config).expect("plans");
     let labels: Vec<&str> = plan.jobs.iter().map(|job| job.label.as_str()).collect();
@@ -591,11 +585,15 @@ async fn cleanup_refuses_a_zero_cap_with_stale_to_now_before_reading_pinboard() 
         );
         assert_eq!(
             cleanup_error(
-                "[pinboard]\ncleanup_stale_to_now = true\n",
+                "[[pinboard]]\ncleanup_stale_to_now = true\n",
                 &[source, "--post-date-max-age-days", "0"]
             )
             .await,
-            refused(&pass, "`--post-date-max-age-days`", "`[pinboard]`")
+            refused(
+                &pass,
+                "`--post-date-max-age-days`",
+                "the `[[pinboard]]` entry"
+            )
         );
     }
 
@@ -655,6 +653,152 @@ async fn cleanup_refuses_a_bad_source_input_before_reading_pinboard() {
         cleanup_error("", &["hackernews", "--tag-link", "find hn"]).await,
         "`--tag-link` must not contain whitespace"
     );
+}
+
+/// Two entries with no token: neither can be read, and each is named.
+const TWO_TOKENLESS: &str = "[[pinboard]]\n[[pinboard]]\nname = \"second\"\n\
+                             [[hackernews]]\nusername = \"u\"\n";
+
+#[tokio::test]
+async fn a_run_names_every_destination_it_could_not_read() {
+    let config = Config::parse(TWO_TOKENLESS).unwrap();
+    let error = run_sync(parse_sync(&["--all"]), &config).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "couldn't read pinboard, pinboard[second]"
+    );
+    for argv in [&["--all"][..], &["hackernews"]] {
+        assert_eq!(
+            cleanup_error(TWO_TOKENLESS, argv).await,
+            "couldn't read pinboard, pinboard[second]"
+        );
+    }
+}
+
+/// On either side of the source, for `sync` and `cleanup` alike.
+#[tokio::test]
+async fn destination_narrows_a_run_to_one() {
+    let config = Config::parse(TWO_TOKENLESS).unwrap();
+    for argv in [
+        &["--all", "--destination", "third"][..],
+        &["--destination", "third", "hackernews"],
+        &["hackernews", "--destination", "third"],
+    ] {
+        let unknown = "no destination named 'third' configured";
+        let error = run_sync(parse_sync(argv), &config).await.unwrap_err();
+        assert_eq!(error.to_string(), unknown, "sync {argv:?}");
+        assert_eq!(
+            cleanup_error(TWO_TOKENLESS, argv).await,
+            unknown,
+            "cleanup {argv:?}"
+        );
+    }
+    for argv in [
+        &["--all", "--destination", "second"][..],
+        &["hackernews", "--destination", "second"],
+    ] {
+        let error = run_sync(parse_sync(argv), &config).await.unwrap_err();
+        assert!(
+            error.to_string().starts_with("missing Pinboard token"),
+            "{error}"
+        );
+        let error = cleanup_error(TWO_TOKENLESS, argv).await;
+        assert!(error.starts_with("missing Pinboard token"), "{error}");
+    }
+}
+
+/// The flag outranks each entry's own token, so it would send both to one account.
+#[tokio::test]
+async fn a_token_flag_for_several_destinations_refuses_the_run() {
+    let config = Config::parse(TWO_TOKENLESS).unwrap();
+    let argv = ["hackernews", "--pinboard-token", "u:SECRET"];
+    let refusal = "--pinboard-token is one account's token, and there are 2";
+    let error = run_sync(parse_sync(&argv), &config).await.unwrap_err();
+    assert!(error.to_string().starts_with(refusal), "{error}");
+    let error = cleanup_error(TWO_TOKENLESS, &argv).await;
+    assert!(error.starts_with(refusal), "{error}");
+}
+
+/// Each destination's own dates reach its own pass.
+#[test]
+fn a_cleanup_resolves_its_dates_for_each_destination() {
+    let config = Config::parse(
+        "[[pinboard]]\nuse_post_date = true\n[[pinboard]]\nname = \"second\"\n\
+         override = { hackernews = { post_date_max_age_days = 5 } }\n",
+    )
+    .unwrap();
+    let target = source_cleanup_target::<HackerNewsAccount>(
+        None,
+        &DateFlags::default(),
+        &Destination::all(&config),
+        &config,
+    )
+    .unwrap();
+    let dates: Vec<_> = target
+        .dates
+        .iter()
+        .map(|dates| (dates.use_post_date, dates.max_age_days))
+        .collect();
+    assert_eq!(dates, [(true, 30), (false, 5)]);
+}
+
+#[tokio::test]
+async fn a_refused_cleanup_names_the_destination_only_among_several() {
+    let zero_cap = ["hackernews", "--post-date-max-age-days", "0"];
+    let one = "[[pinboard]]\nname = \"second\"\ncleanup_stale_to_now = true\n";
+    let error = cleanup_error(one, &zero_cap).await;
+    assert!(
+        error.starts_with("`cleanup hackernews` resolves"),
+        "{error}"
+    );
+    let error = cleanup_error(&format!("[[pinboard]]\n{one}"), &zero_cap).await;
+    assert!(
+        error.starts_with("`cleanup hackernews` on pinboard[second] resolves"),
+        "{error}"
+    );
+}
+
+#[test]
+fn backup_covers_every_pinboard_unless_one_is_named() {
+    let config = Config::parse(
+        "[[pinboard]]\ntoken = \"a:x\"\n[[pinboard]]\nname = \"second\"\ntoken = \"b:x\"\n\
+         [[pinboard]]\nname = \"tokenless\"\n",
+    )
+    .unwrap();
+    let stems = |argv: &[&str]| {
+        let plan = build_backup_plan(parse_backup(argv), &config).expect("plans");
+        let stems: Vec<String> = plan.jobs.into_iter().map(|job| job.stem).collect();
+        let skipped: Vec<String> = plan.skipped.into_iter().map(|t| t.label).collect();
+        (stems, skipped)
+    };
+    let every = (
+        vec!["pinboard".to_owned(), "pinboard-second".to_owned()],
+        vec!["pinboard[tokenless]".to_owned()],
+    );
+    assert_eq!(stems(&["--all"]), every);
+    assert_eq!(stems(&["pinboard"]), every);
+    assert_eq!(
+        stems(&["pinboard", "second"]),
+        (vec!["pinboard-second".to_owned()], vec![])
+    );
+}
+
+/// Two entries for one account cost `backup --all` only the destinations.
+#[test]
+fn backup_all_still_covers_the_sources_when_the_destinations_are_refused() {
+    let config = Config::parse(
+        "[[pinboard]]\ntoken = \"u:x\"\n[[pinboard]]\nname = \"b\"\ntoken = \"u:x\"\n\
+         [[hackernews]]\nusername = \"v\"\n",
+    )
+    .unwrap();
+    let plan = build_backup_plan(parse_backup(&["--all"]), &config).expect("plans");
+    assert_eq!(plan.jobs.len(), 1);
+    let [refused] = plan.skipped.as_slice() else {
+        panic!("{} skipped", plan.skipped.len());
+    };
+    assert_eq!(refused.label, "pinboard");
+    let reason = refused.reason.to_string();
+    assert!(reason.contains("same Pinboard account"), "{reason}");
 }
 
 /// `cleanup --all`'s Reddit overrides turn on every fix, the ones `--no-nsfw` and
@@ -818,7 +962,7 @@ mod net_tests {
             server.uri(),
         );
 
-        GitHubCleanup::with_client(client, Some(home), NO_DATING, &config)
+        GitHubCleanup::with_client(client, NO_DATING, &config)
             .run(&pinboard.cleanup_store())
             .await
             .unwrap();

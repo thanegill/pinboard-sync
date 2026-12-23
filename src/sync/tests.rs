@@ -39,14 +39,13 @@ impl Source for PagedSource {
 
     async fn fetch_incremental(
         &self,
-        existing: &[Bookmark],
+        synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
-        let synced_keys = self.synced_keys(existing);
         let mut drafts = Vec::new();
         for stream in &self.streams {
             for page in stream {
                 drafts.extend(page.iter().cloned());
-                if page_is_caught_up(page.len(), page, &synced_keys) {
+                if page_is_caught_up(page.len(), page, synced_keys) {
                     break;
                 }
             }
@@ -572,7 +571,7 @@ async fn write_after_interrupting(source: &PagedSource, killed_after: usize) -> 
 
     let first_run = prepare_new_drafts(
         source,
-        source.fetch_incremental(&[]).await.unwrap(),
+        source.fetch_incremental(&HashSet::new()).await.unwrap(),
         &[],
         &job,
         EPOCH,
@@ -588,7 +587,10 @@ async fn write_after_interrupting(source: &PagedSource, killed_after: usize) -> 
     let account = replay(&[], &pinboard.ops.borrow());
     let second_run = prepare_new_drafts(
         source,
-        source.fetch_incremental(&account).await.unwrap(),
+        source
+            .fetch_incremental(&source.synced_keys(&account))
+            .await
+            .unwrap(),
         &account,
         &job,
         EPOCH,

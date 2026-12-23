@@ -1,5 +1,5 @@
-//! The `--config` TOML's typed schema: one Pinboard destination, the hook, and per-source
-//! account arrays, whose secrets sit inline, in the variable a `*_env` key names or in the
+//! The `--config` TOML's typed schema: the hook, and an array of accounts per source and
+//! per destination, whose secrets sit inline, in the variable a `*_env` key names or in the
 //! file a `*_file` key does, and resolve in `secrets`. Every field is optional, so an empty
 //! config means the defaults.
 
@@ -11,11 +11,13 @@ use std::str::FromStr;
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 
+use crate::destination::Destination;
 use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
 use crate::hackernews::HackerNewsConfig;
 use crate::reddit::model::RedditConfig;
 use crate::secrets::{SecretSetting, SecretSpec};
+use crate::settings::SourceTiers;
 
 /// The parsed config file.
 #[derive(Debug, Default, Deserialize)]
@@ -23,11 +25,11 @@ use crate::secrets::{SecretSetting, SecretSpec};
 pub struct Config {
     #[serde(default)]
     pub hooks: Hooks,
-    #[serde(default)]
-    pub pinboard: PinboardConfig,
+    #[serde(default, deserialize_with = "pinboard_entries")]
+    pub pinboard: Vec<PinboardAccount>,
     #[serde(default)]
     pub backup: BackupConfig,
-    /// The tier between the globals and each account.
+    /// What every account of one source, or every entry of one destination, falls back to.
     #[serde(default)]
     pub defaults: Defaults,
     #[serde(default)]
@@ -38,7 +40,8 @@ pub struct Config {
     pub hackernews: Vec<HackerNewsAccount>,
 }
 
-/// `[defaults.<source>]`: each field over the global and under the account's.
+/// `[defaults.<source>]` and `[defaults.<destination>]`, each under its accounts' own
+/// settings; [`crate::settings`] has the order between them.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Defaults {
@@ -48,9 +51,43 @@ pub struct Defaults {
     pub github: GitHubDefaults,
     #[serde(default)]
     pub hackernews: SourceDefaults,
+    #[serde(default)]
+    pub pinboard: PinboardDefaults,
 }
 
-/// The overridable settings of one source; `None` falls through to the global.
+/// The settings a source and a destination can both set, as one tier holds them; `None`
+/// falls through to the next.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteSettings {
+    pub toread: Option<bool>,
+    pub public: Option<bool>,
+    pub limit: Option<SyncLimit>,
+    pub use_post_date: Option<bool>,
+    pub post_date_max_age_days: Option<u64>,
+    pub cleanup_stale_to_now: Option<bool>,
+}
+
+/// A destination's `override`: settings that beat every source's own, and per source ones
+/// that beat those.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationOverride {
+    pub toread: Option<bool>,
+    pub public: Option<bool>,
+    pub limit: Option<SyncLimit>,
+    pub use_post_date: Option<bool>,
+    pub post_date_max_age_days: Option<u64>,
+    pub cleanup_stale_to_now: Option<bool>,
+    #[serde(default)]
+    pub reddit: WriteSettings,
+    #[serde(default)]
+    pub github: WriteSettings,
+    #[serde(default)]
+    pub hackernews: WriteSettings,
+}
+
+/// The overridable settings of one source; `None` falls through to the destination's.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceDefaults {
@@ -130,37 +167,74 @@ pub struct Hooks {
     pub on_auth_failure: Option<String>,
 }
 
-/// The shared Pinboard destination.
+/// One Pinboard account to write to: its token, and what sources leave unset.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool is a key of the [pinboard] table"
-)]
-pub struct PinboardConfig {
+pub struct PinboardAccount {
+    pub name: Option<String>,
     pub token: Option<String>,
     pub token_env: Option<String>,
     pub token_file: Option<String>,
-    /// Write bookmarks public (default private).
-    #[serde(default)]
-    pub public: bool,
-    /// Mark new bookmarks to-read (default false).
-    #[serde(default)]
-    pub toread: bool,
     /// Seconds to pause between `posts/add` writes (default 3, what Pinboard asks for).
     pub rate_limit_secs: Option<u64>,
-    /// The global [`SyncLimit`]; unset is `auto`.
+    /// Write bookmarks public (default private).
+    pub public: Option<bool>,
+    /// Mark new bookmarks to-read (default false).
+    pub toread: Option<bool>,
+    /// The [`SyncLimit`]; unset is `auto`.
     pub limit: Option<SyncLimit>,
     /// Date a bookmark by the source post date (default false).
-    #[serde(default)]
-    pub use_post_date: bool,
+    pub use_post_date: Option<bool>,
     /// With `use_post_date`, backdate only posts at most this many days old (unset,
     /// [`DEFAULT_MAX_AGE_DAYS`]); older ones are dated now (sync) or kept (cleanup).
     pub post_date_max_age_days: Option<u64>,
     /// With `use_post_date`, whether `cleanup` re-dates posts older than the cap to now
     /// (default false, which keeps cleanup idempotent).
-    #[serde(default)]
-    pub cleanup_stale_to_now: bool,
+    pub cleanup_stale_to_now: Option<bool>,
+    #[serde(default, rename = "override")]
+    pub overrides: DestinationOverride,
+}
+
+/// `[defaults.pinboard]`: what every `[[pinboard]]` entry, or the implicit CLI one,
+/// falls back to.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinboardDefaults {
+    pub rate_limit_secs: Option<u64>,
+    pub public: Option<bool>,
+    pub toread: Option<bool>,
+    pub limit: Option<SyncLimit>,
+    pub use_post_date: Option<bool>,
+    pub post_date_max_age_days: Option<u64>,
+    pub cleanup_stale_to_now: Option<bool>,
+}
+
+/// The `[[pinboard]]` entries, refusing the single `[pinboard]` table they replaced with
+/// how to rewrite it, which serde's "expected a sequence" wouldn't say.
+fn pinboard_entries<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<PinboardAccount>, D::Error> {
+    struct EntriesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for EntriesVisitor {
+        type Value = Vec<PinboardAccount>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("an array of `[[pinboard]]` entries")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Deserialize::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+            Err(serde::de::Error::custom(
+                "`[pinboard]` is now a list, one entry per account: write `[[pinboard]]`",
+            ))
+        }
+    }
+
+    deserializer.deserialize_any(EntriesVisitor)
 }
 
 /// The backdate window in days when no tier sets `post_date_max_age_days`.
@@ -268,15 +342,12 @@ pub struct RedditAccount {
     pub cookie_file: Option<String>,
     pub on_auth_failure: Option<String>,
     pub limit: Option<SyncLimit>,
-    /// Override `[pinboard].toread` for this account's new bookmarks.
+    /// Mark this account's new bookmarks to-read.
     pub toread: Option<bool>,
-    /// Override `[pinboard].public` for this account's new bookmarks.
+    /// Write this account's new bookmarks public.
     pub public: Option<bool>,
-    /// Override `use_post_date` for this account.
     pub use_post_date: Option<bool>,
-    /// Override `post_date_max_age_days` for this account.
     pub post_date_max_age_days: Option<u64>,
-    /// Override `cleanup_stale_to_now` for this account.
     pub cleanup_stale_to_now: Option<bool>,
     // Non-secret tag/domain config (`tag_*`), each defaulting in
     // `From<&RedditAccount> for RedditConfig`.
@@ -315,10 +386,10 @@ impl Config {
     }
 
     /// Reject what parses but can't be used: a blank `backup.directory`, two accounts of a
-    /// source sharing a name or backup slug, dating settings that re-date on every cleanup
-    /// (for the implicit account too), a secret set more than one way, a malformed
-    /// `reddit_domain`, and a tag with whitespace or a comma, which would silently corrupt
-    /// every bookmark it tags.
+    /// source, or two destinations, sharing a name or backup slug, a blank destination name,
+    /// dating settings that re-date on every cleanup (for the implicit account too), a secret
+    /// set more than one way, a malformed `reddit_domain`, and a tag with whitespace or a
+    /// comma, which would silently corrupt every bookmark it tags.
     fn validate(&self) -> Result<()> {
         const NAME_OR_USERNAME: &str = "`name` (or, with no `name`, `username`)";
         if self
@@ -336,6 +407,7 @@ impl Config {
         check_unique_names(&self.hackernews)?;
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
         self.check_secret_settings()?;
+        self.check_destination_names()?;
         self.check_stale_to_now_cap(&self.reddit)?;
         self.check_stale_to_now_cap(&self.github)?;
         self.check_stale_to_now_cap(&self.hackernews)?;
@@ -394,7 +466,10 @@ impl Config {
 
     /// Error if any secret is set more than one way, or names no variable.
     fn check_secret_settings(&self) -> Result<()> {
-        SecretSpec::PINBOARD_TOKEN.check("pinboard", self.pinboard.token_setting())?;
+        for (index, entry) in self.pinboard.iter().enumerate() {
+            let at = format!("pinboard[{index}]");
+            SecretSpec::PINBOARD_TOKEN.check(&at, entry.token_setting())?;
+        }
         for (index, account) in self.reddit.iter().enumerate() {
             let at = format!("{}[{index}]", RedditAccount::SOURCE);
             SecretSpec::REDDIT_USERNAME.check(&at, account.username_setting())?;
@@ -411,15 +486,47 @@ impl Config {
         Ok(())
     }
 
-    /// Error if an account's dating settings, resolved through the tiers, pair a zero age
-    /// cap, under which every bookmark is stale, with `cleanup_stale_to_now`, so cleanup
-    /// would re-date every bookmark on every run. With no accounts, the implicit CLI
-    /// account is checked.
+    /// Error if two destinations answer to one `--destination` name or would back up to the
+    /// same files: an entry with no `name` is `pinboard`, so only one can go without.
+    fn check_destination_names(&self) -> Result<()> {
+        let mut first_with_slug = HashMap::new();
+        for (index, destination) in Destination::all(self).iter().enumerate() {
+            if destination.name().trim().is_empty() {
+                bail!("config: pinboard[{index}].name must not be empty");
+            }
+            let slug = crate::backup::slug(Some(destination.name()));
+            if let Some(first) = first_with_slug.insert(slug, index) {
+                bail!(
+                    "config: pinboard[{first}] and pinboard[{index}] have the same name, or \
+                     names that make the same backup file name (an entry with no `name` is \
+                     `pinboard`); give one of them a distinct `name`"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Error if an account's dating settings, resolved through the tiers for any
+    /// destination, pair a zero age cap, under which every bookmark is stale, with
+    /// `cleanup_stale_to_now`, so cleanup would re-date every bookmark on every run. With
+    /// no accounts, the implicit CLI account is checked.
     fn check_stale_to_now_cap<T: Account>(&self, accounts: &[T]) -> Result<()> {
         let source = T::SOURCE;
+        let destinations = Destination::all(self);
         let check = |account: Option<&T>, scope: String| {
-            crate::settings::resolve_dates(&crate::cli::DateFlags::default(), account, self)
-                .check_redating(&format!("config: {scope}"), source)
+            let tiers = SourceTiers::new(WriteSettings::default(), account, self);
+            for (index, destination) in destinations.iter().enumerate() {
+                let scope = if destinations.len() > 1 {
+                    format!("config: {scope} on pinboard[{index}]")
+                } else {
+                    format!("config: {scope}")
+                };
+                tiers
+                    .on(&destination.tiers())
+                    .dates()
+                    .check_redating(&scope)?;
+            }
+            Ok(())
         };
         if accounts.is_empty() {
             return check(None, format!("{source} (implicit CLI account)"));
@@ -614,15 +721,12 @@ pub struct GitHubAccount {
     pub token_file: Option<String>,
     pub on_auth_failure: Option<String>,
     pub limit: Option<SyncLimit>,
-    /// Override `[pinboard].toread` for this account's new bookmarks.
+    /// Mark this account's new bookmarks to-read.
     pub toread: Option<bool>,
-    /// Override `[pinboard].public` for this account's new bookmarks.
+    /// Write this account's new bookmarks public.
     pub public: Option<bool>,
-    /// Override `use_post_date` for this account.
     pub use_post_date: Option<bool>,
-    /// Override `post_date_max_age_days` for this account.
     pub post_date_max_age_days: Option<u64>,
-    /// Override `cleanup_stale_to_now` for this account.
     pub cleanup_stale_to_now: Option<bool>,
     pub tag_lang_prefix: Option<String>,
     pub tag_author_prefix: Option<String>,
@@ -661,13 +765,10 @@ impl GitHubConfig {
                 |a| a.gist_tag_author_prefix.as_ref(),
                 inherited.author_prefix,
             ),
-            post_date: crate::settings::resolve_setting(
-                None,
-                account.and_then(|a| a.gist_post_date),
-                defaults.gist_post_date,
-                GistPostDate::default(),
-            )
-            .value,
+            post_date: account
+                .and_then(|a| a.gist_post_date)
+                .or(defaults.gist_post_date)
+                .unwrap_or_default(),
         };
         Self {
             tags,
@@ -687,15 +788,12 @@ pub struct HackerNewsAccount {
     pub username_env: Option<String>,
     pub username_file: Option<String>,
     pub limit: Option<SyncLimit>,
-    /// Override `[pinboard].toread` for this account's new bookmarks.
+    /// Mark this account's new bookmarks to-read.
     pub toread: Option<bool>,
-    /// Override `[pinboard].public` for this account's new bookmarks.
+    /// Write this account's new bookmarks public.
     pub public: Option<bool>,
-    /// Override `use_post_date` for this account.
     pub use_post_date: Option<bool>,
-    /// Override `post_date_max_age_days` for this account.
     pub post_date_max_age_days: Option<u64>,
-    /// Override `cleanup_stale_to_now` for this account.
     pub cleanup_stale_to_now: Option<bool>,
     pub tag_comment: Option<String>,
     pub tag_author_prefix: Option<String>,
@@ -722,10 +820,10 @@ impl From<&HackerNewsAccount> for HackerNewsConfig {
     }
 }
 
-impl PinboardConfig {
+impl PinboardAccount {
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: None,
+            account: self.name.as_deref(),
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -789,31 +887,35 @@ impl fmt::Debug for Redacted<'_> {
     }
 }
 
-impl fmt::Debug for PinboardConfig {
+impl fmt::Debug for PinboardAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
+            name,
             token,
             token_env,
             token_file,
+            rate_limit_secs,
             public,
             toread,
-            rate_limit_secs,
             limit,
             use_post_date,
             post_date_max_age_days,
             cleanup_stale_to_now,
+            overrides,
         } = self;
-        f.debug_struct("PinboardConfig")
+        f.debug_struct("PinboardAccount")
+            .field("name", name)
             .field("token", &Redacted(token.as_deref()))
             .field("token_env", &Redacted(token_env.as_deref()))
             .field("token_file", token_file)
+            .field("rate_limit_secs", rate_limit_secs)
             .field("public", public)
             .field("toread", toread)
-            .field("rate_limit_secs", rate_limit_secs)
             .field("limit", limit)
             .field("use_post_date", use_post_date)
             .field("post_date_max_age_days", post_date_max_age_days)
             .field("cleanup_stale_to_now", cleanup_stale_to_now)
+            .field("overrides", overrides)
             .finish()
     }
 }
@@ -920,9 +1022,48 @@ impl fmt::Debug for GitHubAccount {
     }
 }
 
+/// The [`WriteSettings`] among a table's own keys: `#[serde(flatten)]` can't be combined
+/// with `deny_unknown_fields`, so each table spells them out.
+macro_rules! shared_settings {
+    ($table:expr) => {
+        WriteSettings {
+            toread: $table.toread,
+            public: $table.public,
+            limit: $table.limit,
+            use_post_date: $table.use_post_date,
+            post_date_max_age_days: $table.post_date_max_age_days,
+            cleanup_stale_to_now: $table.cleanup_stale_to_now,
+        }
+    };
+}
+
+impl SourceDefaults {
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
+impl DestinationOverride {
+    /// The part that holds for every source.
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
+impl PinboardAccount {
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
+impl PinboardDefaults {
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
 /// One source's account type: where its accounts and defaults live, and the settings every
-/// source shares (`max_age_days` and `stale_to_now` for the `post_date_max_age_days` and
-/// `cleanup_stale_to_now` keys), each `None` to fall through to the next tier.
+/// source shares.
 pub trait Account: Sized {
     /// The source's name in messages, job labels, backup file stems and `doctor` lines.
     const SOURCE: &'static str;
@@ -937,12 +1078,11 @@ pub trait Account: Sized {
     /// The source's `[defaults.<source>]` tier.
     fn defaults(config: &Config) -> &SourceDefaults;
 
-    fn limit(&self) -> Option<SyncLimit>;
-    fn toread(&self) -> Option<bool>;
-    fn public(&self) -> Option<bool>;
-    fn use_post_date(&self) -> Option<bool>;
-    fn max_age_days(&self) -> Option<u64>;
-    fn stale_to_now(&self) -> Option<bool>;
+    /// The account's own tier of the shared settings.
+    fn settings(&self) -> WriteSettings;
+
+    /// The part of a destination's `override` for this source alone.
+    fn overridden_by(overrides: &DestinationOverride) -> WriteSettings;
 }
 
 impl Account for RedditAccount {
@@ -960,28 +1100,12 @@ impl Account for RedditAccount {
         &config.defaults.reddit
     }
 
-    fn limit(&self) -> Option<SyncLimit> {
-        self.limit
+    fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
     }
 
-    fn toread(&self) -> Option<bool> {
-        self.toread
-    }
-
-    fn public(&self) -> Option<bool> {
-        self.public
-    }
-
-    fn use_post_date(&self) -> Option<bool> {
-        self.use_post_date
-    }
-
-    fn max_age_days(&self) -> Option<u64> {
-        self.post_date_max_age_days
-    }
-
-    fn stale_to_now(&self) -> Option<bool> {
-        self.cleanup_stale_to_now
+    fn overridden_by(overrides: &DestinationOverride) -> WriteSettings {
+        overrides.reddit
     }
 }
 
@@ -1000,28 +1124,12 @@ impl Account for GitHubAccount {
         &config.defaults.github.common
     }
 
-    fn limit(&self) -> Option<SyncLimit> {
-        self.limit
+    fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
     }
 
-    fn toread(&self) -> Option<bool> {
-        self.toread
-    }
-
-    fn public(&self) -> Option<bool> {
-        self.public
-    }
-
-    fn use_post_date(&self) -> Option<bool> {
-        self.use_post_date
-    }
-
-    fn max_age_days(&self) -> Option<u64> {
-        self.post_date_max_age_days
-    }
-
-    fn stale_to_now(&self) -> Option<bool> {
-        self.cleanup_stale_to_now
+    fn overridden_by(overrides: &DestinationOverride) -> WriteSettings {
+        overrides.github
     }
 }
 
@@ -1040,28 +1148,12 @@ impl Account for HackerNewsAccount {
         &config.defaults.hackernews
     }
 
-    fn limit(&self) -> Option<SyncLimit> {
-        self.limit
+    fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
     }
 
-    fn toread(&self) -> Option<bool> {
-        self.toread
-    }
-
-    fn public(&self) -> Option<bool> {
-        self.public
-    }
-
-    fn use_post_date(&self) -> Option<bool> {
-        self.use_post_date
-    }
-
-    fn max_age_days(&self) -> Option<u64> {
-        self.post_date_max_age_days
-    }
-
-    fn stale_to_now(&self) -> Option<bool> {
-        self.cleanup_stale_to_now
+    fn overridden_by(overrides: &DestinationOverride) -> WriteSettings {
+        overrides.hackernews
     }
 }
 

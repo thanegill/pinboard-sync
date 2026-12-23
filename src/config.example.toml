@@ -13,8 +13,11 @@
 [hooks]
 # on_auth_failure = 'curl -fsS -d "pinboard-sync needs re-authentication: $PINBOARD_SYNC_AUTH_ERROR" https://ntfy.sh/YOUR-LONG-RANDOM-TOPIC'
 
-# The Pinboard account every source writes to.
-[pinboard]
+# A Pinboard account to write to. Repeat [[pinboard]] per account, each with its own token;
+# every command covers them all. `--destination <name>` picks one for `sync` and `cleanup`,
+# `backup pinboard <name>` for `backup`.
+[[pinboard]]
+# name = "main"                          # optional; "pinboard" if left out
 # token = "user:0123456789ABCDEF"        # or one of:
 # token_env = "PINBOARD_TOKEN"
 # token_file = "/run/secrets/pinboard-token"
@@ -25,14 +28,20 @@ rate_limit_secs = 3                      # seconds between posts/add writes
 use_post_date = false                    # date bookmarks by the source post date
 post_date_max_age_days = 30              # only backdate posts this recent; older use now
 cleanup_stale_to_now = false             # true: cleanup re-dates older posts to now
+# What this destination decides whatever a source asks for: public, toread, limit,
+# use_post_date, post_date_max_age_days and cleanup_stale_to_now, for every source or
+# inside `reddit`, `github` or `hackernews` for one, which wins.
+# override = { public = false, github = { public = true } }
 
 # Where `backup` writes `raw/` (API responses, every field kept), `normalized/` and
 # `manifest.json`. Each run overwrites the last snapshot. `--out` overrides this.
 [backup]
 # directory = "/var/lib/pinboard-sync/backup"
 
-# Per-source defaults: CLI > account > [defaults.<source>] > global. Takes toread,
-# public, limit, on_auth_failure, use_post_date, post_date_max_age_days and
+# Defaults for every account of a source, and for every [[pinboard]]. The first of these
+# that sets a value wins: CLI > the destination's override for the source > its override >
+# account > [defaults.<source>] > [[pinboard]] > [defaults.pinboard] > built-in. A source
+# takes toread, public, limit, on_auth_failure, use_post_date, post_date_max_age_days and
 # cleanup_stale_to_now. A github post date is the star date.
 [defaults.reddit]
 # use_post_date = true
@@ -41,6 +50,8 @@ cleanup_stale_to_now = false             # true: cleanup re-dates older posts to
 # gist_post_date = "now"                 # a gist's post date: "now", "created" or "updated"
 [defaults.hackernews]
 # use_post_date = true
+[defaults.pinboard]
+# rate_limit_secs = 3
 
 # A reddit account. Repeat [[reddit]] per account; pick one with `sync reddit <name>`,
 # or run all with `sync reddit --all`. The same goes for [[github]] and [[hackernews]].

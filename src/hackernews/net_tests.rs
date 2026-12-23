@@ -300,10 +300,11 @@ async fn incremental_fetch_stops_each_stream_at_a_synced_page() {
     })
     .collect();
 
-    let drafts = crate::http::recording_waits(client.fetch_incremental(&existing))
-        .await
-        .0
-        .unwrap();
+    let drafts =
+        crate::http::recording_waits(client.fetch_incremental(&client.synced_keys(&existing)))
+            .await
+            .0
+            .unwrap();
 
     let fetched: Vec<String> = drafts.iter().map(|d| d.bookmark.url.to_string()).collect();
     let permalink = |id| format!("https://news.ycombinator.com/item?id={id}");
@@ -327,7 +328,8 @@ async fn incremental_fetch_reads_every_page_when_nothing_is_synced() {
     two_page_favorites(&hn, &algolia, [1, 1, 1, 1]).await;
     let client = hackernews_client(hn.uri(), algolia.uri());
 
-    let (drafts, waits) = crate::http::recording_waits(client.fetch_incremental(&[])).await;
+    let (drafts, waits) =
+        crate::http::recording_waits(client.fetch_incremental(&HashSet::new())).await;
 
     assert_eq!(drafts.unwrap().len(), 6);
     assert_eq!(

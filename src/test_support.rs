@@ -14,7 +14,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    AccountView, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, Update, WriteMode,
+    AccountView, AddOutcome, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, UpdateOutcome,
+    WriteMode,
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
@@ -303,7 +304,10 @@ impl Source for FakeReddit {
     }
 
     /// The full fetch: the fake has no pages to stop at.
-    async fn fetch_incremental(&self, _: &[Bookmark]) -> Result<Vec<BookmarkDraft>, SourceError> {
+    async fn fetch_incremental(
+        &self,
+        _: &HashSet<DedupKey>,
+    ) -> Result<Vec<BookmarkDraft>, SourceError> {
         self.fetch().await
     }
 }
@@ -518,7 +522,7 @@ impl BookmarkStore for FakePinboard {
         self.trimming_client().can_write(b)
     }
 
-    async fn add(&self, b: &Bookmark) -> Result<()> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
         let b = &self.as_sent(b);
         if self.fail_add_urls.contains(b.url.as_str()) {
             return Err(anyhow!("simulated add failure for {}", b.url));
@@ -531,15 +535,15 @@ impl BookmarkStore for FakePinboard {
             dt: bookmark_dt(b),
         });
         self.ops.borrow_mut().push(Op::Write(b.clone()));
-        Ok(())
+        Ok(AddOutcome::Written)
     }
-    async fn update(&self, b: &Bookmark) -> Result<Update> {
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         let b = &self.as_sent(b);
         if self.fail_update_urls.contains(b.url.as_str()) {
             return Err(anyhow!("simulated update failure for {}", b.url));
         }
         if self.too_long_urls.contains(b.url.as_str()) || self.can_write(b).is_err() {
-            return Ok(Update::TooLong);
+            return Ok(UpdateOutcome::TooLong);
         }
         self.updated.borrow_mut().push(UpdateCall {
             url: b.url.to_string(),
@@ -551,7 +555,7 @@ impl BookmarkStore for FakePinboard {
             dt: bookmark_dt(b),
         });
         self.ops.borrow_mut().push(Op::Write(b.clone()));
-        Ok(Update::Written)
+        Ok(UpdateOutcome::Written)
     }
     async fn delete(&self, url: &Url) -> Result<()> {
         self.deleted.borrow_mut().push(url.to_string());
@@ -674,4 +678,21 @@ pub fn parse_cli<T: Into<std::ffi::OsString> + Clone>(
             .mut_subcommands(without_env)
     }
     crate::cli::parse_with(without_env(crate::cli::Cli::command()), argv)
+}
+
+/// A read destination holding `bookmarks`, as the implicit `pinboard` one; its client
+/// would write to the real Pinboard, so a test that writes sets its own.
+pub fn open_destination(bookmarks: &[Bookmark]) -> crate::destination::OpenDestination {
+    use crate::destination::{Destination, DestinationClient, OpenDestination};
+    let config = crate::config::Config::default();
+    let destination = Destination::all(&config)[0];
+    OpenDestination {
+        label: destination.label(),
+        tiers: destination.tiers(),
+        client: DestinationClient::Pinboard(
+            crate::pinboard::PinboardClient::new("user:tok".into(), std::time::Duration::ZERO)
+                .unwrap(),
+        ),
+        bookmarks: bookmarks.to_vec(),
+    }
 }

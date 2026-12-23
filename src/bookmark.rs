@@ -63,11 +63,12 @@ impl Bookmark {
 /// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
 /// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
-    /// Add a new bookmark; a `None` `timestamp` lets Pinboard date it now.
-    async fn add(&self, b: &Bookmark) -> Result<()>;
+    /// Add a new bookmark, leaving one already at its URL as it is; a `None` `timestamp`
+    /// lets Pinboard date it now.
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome>;
     /// Re-add an existing bookmark with normalized fields, as [`Self::fit`] keeps it, or
     /// write nothing when the store refuses it as too long.
-    async fn update(&self, b: &Bookmark) -> Result<Update>;
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
 
     /// `b` as a write would store it, its note cut to fit the request URL. The driver diffs
@@ -82,8 +83,8 @@ pub trait BookmarkStore {
     fn kept_of_cut<'n>(&self, note: &'n str) -> Option<&'n str>;
 
     /// Whether a write of `b` can be sent: [`TooLongToSend`] when too long even with no
-    /// note, which [`Self::update`] refuses as [`Update::TooLong`] and [`Self::add`] fails.
-    /// The driver asks before any write, to refuse such a plan up front.
+    /// note, which [`Self::update`] refuses as [`UpdateOutcome::TooLong`] and [`Self::add`]
+    /// fails. The driver asks before any write, to refuse such a plan up front.
     fn can_write(&self, b: &Bookmark) -> Result<(), TooLongToSend>;
 
     /// `update` the bookmark, then `delete` `old_url`, unless the write was refused
@@ -95,8 +96,8 @@ pub trait BookmarkStore {
             .with_context(|| format!("updating bookmark {}", update.url))
         {
             Err(e) => return WriteOutcome::failed(e),
-            Ok(Update::TooLong) => return WriteOutcome::too_long(),
-            Ok(Update::Written) => {}
+            Ok(UpdateOutcome::TooLong) => return WriteOutcome::too_long(),
+            Ok(UpdateOutcome::Written) => {}
         }
         let mut outcome = WriteOutcome::wrote();
         if let Some(old) = old_url {
@@ -120,8 +121,8 @@ pub trait BookmarkStore {
             .with_context(|| format!("updating merged bookmark {}", update.url))
         {
             Err(e) => WriteOutcome::failed(e),
-            Ok(Update::TooLong) => WriteOutcome::too_long(),
-            Ok(Update::Written) => self.apply_absorb(&update.url, old_urls).await,
+            Ok(UpdateOutcome::TooLong) => WriteOutcome::too_long(),
+            Ok(UpdateOutcome::Written) => self.apply_absorb(&update.url, old_urls).await,
         }
     }
 
@@ -182,10 +183,21 @@ pub fn warn_note_cut<S: BookmarkStore>(store: &S, url: &Url, from: &str, to: &st
     );
 }
 
+/// What a store did with a new bookmark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddOutcome {
+    Written,
+    /// The store already held its URL, saved since the run read it: nothing was written.
+    AlreadyExists,
+    /// The store held its URL when the write was retried: saved since the run read it, or by
+    /// an earlier attempt whose answer was lost.
+    Unconfirmed,
+}
+
 /// What a store did with a rewrite of a stored bookmark.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Update {
+pub enum UpdateOutcome {
     /// Stored, with the note as [`BookmarkStore::fit`] keeps it.
     Written,
     /// Refused as too long, by a 414 or by the client up front: nothing was written. A
@@ -200,7 +212,7 @@ pub enum Update {
 pub struct WriteOutcome {
     /// The record is at its URL: written there, or already there for an absorb.
     pub wrote: bool,
-    /// The store refused the write as too long ([`Update::TooLong`]), so nothing was
+    /// The store refused the write as too long ([`UpdateOutcome::TooLong`]), so nothing was
     /// written or deleted.
     pub too_long: bool,
     /// URLs the store confirmed it removed.
@@ -392,21 +404,25 @@ impl<P> AccountState for CleanupStore<'_, P> {
 }
 
 impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
-    async fn add(&self, b: &Bookmark) -> Result<()> {
-        if !self.mode.is_dry_run() {
-            self.inner.add(b).await?;
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+        let added = if self.mode.is_dry_run() {
+            AddOutcome::Written
+        } else {
+            self.inner.add(b).await?
+        };
+        if added == AddOutcome::Written {
+            self.view.borrow_mut().insert(b);
         }
-        self.view.borrow_mut().insert(b);
-        Ok(())
+        Ok(added)
     }
 
-    async fn update(&self, b: &Bookmark) -> Result<Update> {
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         let update = if self.mode.is_dry_run() {
-            Update::Written
+            UpdateOutcome::Written
         } else {
             self.inner.update(b).await?
         };
-        if update == Update::Written {
+        if update == UpdateOutcome::Written {
             self.view.borrow_mut().insert(b);
         }
         Ok(update)

@@ -135,7 +135,7 @@ async fn the_snapshot_reflects_this_runs_writes() {
         WriteMode::Live,
     );
     let stored = store.update(&at("https://a/", "written")).await.unwrap();
-    assert_eq!(stored, Update::Written);
+    assert_eq!(stored, UpdateOutcome::Written);
 
     let all = store.snapshot(|_| true);
 
@@ -156,7 +156,7 @@ async fn the_snapshot_keeps_what_a_refused_write_left() {
     );
     let stored = store.update(&at("https://a/", "written")).await.unwrap();
 
-    assert_eq!(stored, Update::TooLong);
+    assert_eq!(stored, UpdateOutcome::TooLong);
     assert_eq!(store.snapshot(|_| true)[0].note, "seed");
 }
 

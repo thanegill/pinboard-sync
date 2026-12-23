@@ -1,18 +1,6 @@
 use super::*;
+use crate::config::WriteSettings;
 use std::num::NonZeroUsize;
-
-#[test]
-fn the_pinboard_write_pause_is_rate_limit_secs_else_three_seconds() {
-    let pause = |rate_limit_secs| {
-        let mut config = Config::default();
-        config.pinboard.rate_limit_secs = rate_limit_secs;
-        pinboard_client_for_token("user:tok".into(), &config)
-            .unwrap()
-            .rate_limit()
-    };
-    assert_eq!(pause(Some(7)), Duration::from_secs(7));
-    assert_eq!(pause(None), Duration::from_secs(3));
-}
 
 /// Each value differs from the others and from the `Config::default()` globals, so a flag
 /// wired into the wrong `SyncJob` field fails.
@@ -31,7 +19,10 @@ fn wiring_overrides() -> SyncOverrides {
 }
 
 fn assert_wired(job: &SyncJob) {
-    let settings = &job.settings;
+    let settings = job
+        .settings
+        .on(&crate::test_support::open_destination(&[]).tiers)
+        .job_settings();
     assert_eq!(
         settings.limit,
         SyncLimit::Max(NonZeroUsize::new(7).unwrap()),
@@ -43,14 +34,13 @@ fn assert_wired(job: &SyncJob) {
     assert_eq!(settings.dates.max_age_days, 99, "max_age_days");
 }
 
-/// The write settings of a job a test only fetches through: everything off but `limit`.
-pub(super) fn fetch_only(limit: SyncLimit) -> JobSettings {
-    JobSettings {
+/// The settings of a job a test only fetches through: none but `limit`.
+pub(super) fn fetch_only(limit: Option<SyncLimit>) -> SourceTiers {
+    let flags = WriteSettings {
         limit,
-        read_later: false,
-        public: false,
-        dates: crate::test_support::NO_DATING,
-    }
+        ..WriteSettings::default()
+    };
+    SourceTiers::new::<RedditAccount>(flags, None, &Config::default())
 }
 
 #[test]
@@ -156,7 +146,9 @@ fn a_save_on_another_reddit_accounts_mirror_is_not_re_added() {
         &alices.client,
         vec![alices_save],
         &stored,
-        &fetch_only(SyncLimit::All),
+        &fetch_only(Some(SyncLimit::All))
+            .on(&crate::test_support::open_destination(&[]).tiers)
+            .job_settings(),
         time::OffsetDateTime::UNIX_EPOCH,
     );
     assert!(new.is_empty(), "re-added: {:?}", new[0].bookmark.url);
@@ -321,15 +313,5 @@ fn a_missing_secret_names_every_setting_it_can_come_from() {
         error(build_job::<GitHubAccount>(None, &overrides, &config)),
         "missing GitHub token (set --github-token, or the config's `token`, `token_env` \
          or `token_file`)"
-    );
-    assert_eq!(
-        format!(
-            "{:#}",
-            build_pinboard_client(None, &config)
-                .err()
-                .expect("no token")
-        ),
-        "missing Pinboard token (set --pinboard-token, or `[pinboard]`'s `token`, \
-         `token_env` or `token_file`)"
     );
 }

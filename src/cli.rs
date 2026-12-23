@@ -166,7 +166,7 @@ pub enum Command {
     Sync(SyncCmd),
     /// Normalize existing bookmarks for a source.
     Cleanup(CleanupCmd),
-    /// Check the Pinboard token and every configured account's credentials.
+    /// Check every destination's and every configured account's credentials.
     Doctor,
     /// Snapshot every service to a directory: verbatim API responses plus normalized items.
     Backup(BackupCmd),
@@ -209,7 +209,7 @@ pub enum ConfigAction {
 
 #[derive(Args)]
 pub struct BackupCmd {
-    /// Back up the Pinboard account and every configured account across every source.
+    /// Back up every Pinboard account and every configured account across every source.
     #[arg(long)]
     pub all: bool,
     /// Show what would be written without touching the filesystem.
@@ -230,6 +230,15 @@ pub struct OutFlag {
     pub out: Option<String>,
 }
 
+/// The destination to write to, flattened into `sync` and `cleanup` *and* every source, so
+/// it is accepted on either side of the subcommand, though not both.
+#[derive(Args, Clone, Default)]
+pub struct DestinationFlag {
+    /// Write only to the destination with this name (default: every configured one).
+    #[arg(long, value_name = "NAME")]
+    pub destination: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum BackupTarget {
     /// Back up saved Reddit posts and comments.
@@ -238,7 +247,7 @@ pub enum BackupTarget {
     Github(GitHubBackupArgs),
     /// Back up favorited HackerNews stories and comments.
     Hackernews(HackerNewsBackupArgs),
-    /// Back up the Pinboard account itself (raw `posts/all`, verbatim).
+    /// Back up the Pinboard accounts themselves (raw `posts/all`, verbatim).
     Pinboard(PinboardBackupArgs),
 }
 
@@ -305,10 +314,10 @@ pub struct HackerNewsBackupArgs {
     pub dry_run: bool,
 }
 
-/// Pinboard has no `account`/`--all`: `[pinboard]` is a single destination table, not an
-/// array of accounts like the sources.
 #[derive(Args)]
 pub struct PinboardBackupArgs {
+    /// Name of the `[[pinboard]]` entry to back up (default: every one).
+    pub account: Option<String>,
     /// Pinboard API token, "user:TOKEN".
     #[arg(long)]
     pub pinboard_token: Option<String>,
@@ -331,6 +340,8 @@ pub struct SyncCmd {
     /// `PINBOARD_SYNC_ON_AUTH_FAILURE`).
     #[arg(long)]
     pub on_auth_failure: Option<String>,
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     #[command(subcommand)]
     pub source: Option<SyncSource>,
 }
@@ -410,6 +421,8 @@ pub struct HackerNewsSyncArgs {
 /// the declarations live in one place.
 #[derive(Args, Default)]
 pub struct SyncFlags {
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     /// Pinboard API token, "user:TOKEN".
     #[arg(long)]
     pub pinboard_token: Option<String>,
@@ -442,6 +455,8 @@ pub struct CleanupCmd {
     pub dry_run: bool,
     #[command(flatten)]
     pub dates: DateFlags,
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     #[command(subcommand)]
     pub source: Option<CleanupSource>,
 }
@@ -458,8 +473,8 @@ pub enum CleanupSource {
 
 /// The date-setting flags shared by every cleanup command (and `cleanup --all`), flattened
 /// into each so the declarations live in one place. They are the top tier of the date
-/// settings (flag -> account -> per-source default -> `[pinboard]` global), and all-`None`
-/// means "no flag given", so resolution falls through to the other tiers.
+/// settings ([`crate::settings`]), and all-`None` means "no flag given", so resolution falls
+/// through to the other tiers.
 #[derive(Args, Clone, Copy, Default)]
 pub struct DateFlags {
     /// Only backdate posts newer than N days; older use "now" (overrides config).
@@ -499,6 +514,8 @@ pub struct GitHubCleanupArgs {
     /// GitHub personal access token.
     #[arg(long)]
     pub github_token: Option<String>,
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
@@ -513,6 +530,8 @@ pub struct GitHubCleanupArgs {
 pub struct HackerNewsCleanupArgs {
     /// Account name whose tag config to use (default: the first hackernews account).
     pub account: Option<String>,
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
@@ -538,6 +557,8 @@ pub struct RedditCleanupArgs {
     /// `/api/info` lookups; not required with --no-nsfw --no-titles.
     #[arg(long)]
     pub reddit_cookie: Option<String>,
+    #[command(flatten)]
+    pub destination: DestinationFlag,
     /// Pinboard API token.
     #[arg(long)]
     pub pinboard_token: Option<String>,
@@ -552,17 +573,6 @@ pub struct RedditCleanupArgs {
     /// Show what would change without writing to Pinboard.
     #[arg(long)]
     pub dry_run: bool,
-}
-
-/// A sync's date flags; `stale_to_now` is cleanup-only.
-impl From<&SyncFlags> for DateFlags {
-    fn from(flags: &SyncFlags) -> Self {
-        Self {
-            use_post_date: flags.use_post_date,
-            max_age_days: flags.max_age_days,
-            stale_to_now: None,
-        }
-    }
 }
 
 // `backup` reuses the sync job builders, supplying only credentials and the hook: every
@@ -671,6 +681,16 @@ mod tests {
             &["--on-auth-failure", "b"],
         ),
         (&["cleanup", "--dry-run"], "github", &["--dry-run"]),
+        (
+            &["sync", "--destination", "a"],
+            "reddit",
+            &["--destination", "b"],
+        ),
+        (
+            &["cleanup", "--destination", "a"],
+            "hackernews",
+            &["--destination", "b"],
+        ),
         (
             &["cleanup", "--post-date-max-age-days", "3"],
             "reddit",

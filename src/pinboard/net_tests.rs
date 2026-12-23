@@ -145,8 +145,8 @@ async fn add_succeeds_on_done() {
 }
 
 /// `posts/add` names the fields after delicious: the title is `description` and the
-/// notes are `extended`. Every write replaces the record at its URL, and the two flags
-/// go out as `yes`/`no`.
+/// notes are `extended`. Only an update replaces the record at its URL, and the flags go
+/// out as `yes`/`no`.
 #[tokio::test]
 async fn add_sends_each_field_under_its_pinboard_name() {
     let server = MockServer::start().await;
@@ -158,11 +158,11 @@ async fn add_sends_each_field_under_its_pinboard_name() {
             .and(query_param("description", "Title"))
             .and(query_param("extended", "Some notes"))
             .and(query_param("tags", "reddit subreddit:rust"))
-            .and(query_param("replace", "yes"))
             .and(query_param("auth_token", "user:tok"))
             .and(query_param("format", "json"))
     };
     common("https://example.com/public")
+        .and(query_param("replace", "no"))
         .and(query_param("shared", "yes"))
         .and(query_param("toread", "no"))
         .respond_with(done())
@@ -170,6 +170,7 @@ async fn add_sends_each_field_under_its_pinboard_name() {
         .mount(&server)
         .await;
     common("https://example.com/read-later")
+        .and(query_param("replace", "yes"))
         .and(query_param("shared", "no"))
         .and(query_param("toread", "yes"))
         .respond_with(done())
@@ -194,7 +195,68 @@ async fn add_sends_each_field_under_its_pinboard_name() {
         .update(&bookmark("https://example.com/read-later", false, true))
         .await
         .unwrap();
-    assert_eq!(stored, Update::Written);
+    assert_eq!(stored, UpdateOutcome::Written);
+}
+
+/// A bookmark saved by hand since the run read the account is neither written over nor a
+/// failure. An update asks to replace, so the same answer to one is an error.
+#[tokio::test]
+async fn an_add_leaves_a_bookmark_already_stored() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/posts/add"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"result_code": "item already exists"})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let draft = crate::source::BookmarkDraft {
+        dedup_key: post().url.as_str().into(),
+        bookmark: post(),
+    };
+
+    let tally =
+        crate::sync::write_drafts(&client, &[draft], crate::bookmark::WriteMode::Live).await;
+
+    assert_eq!(tally, crate::sync::WriteTally::default());
+    assert!(client.update(&post()).await.is_err());
+}
+
+/// The refusal may be of the write's own first attempt, whose cut note must not go unsaid.
+#[tokio::test]
+async fn an_add_refused_on_a_retry_may_have_written_its_cut_note() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/posts/add"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/posts/add"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"result_code": "item already exists"})),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let long = Bookmark {
+        note: "long notes ".repeat(2000),
+        ..post()
+    };
+
+    let ((added, logs), _waits) =
+        crate::http::recording_waits(capturing_logs(client.add(&long))).await;
+
+    assert_eq!(added.unwrap(), crate::bookmark::AddOutcome::Unconfirmed);
+    assert!(
+        crate::test_support::warnings(&logs)
+            .iter()
+            .any(|log| log.starts_with("WARN note trimmed to fit the request URL")),
+        "{logs:?}"
+    );
 }
 
 /// The tag set, as cleanup's `diff` compares it and `fit` measures it.
@@ -352,7 +414,7 @@ async fn update_refuses_a_414_without_retrying_and_add_still_halves() {
         ..stored_at("https://example.com/long")
     });
 
-    assert_eq!(client.update(&long).await.unwrap(), Update::TooLong);
+    assert_eq!(client.update(&long).await.unwrap(), UpdateOutcome::TooLong);
     assert_eq!(sent_notes(&server).await.len(), 1, "no retry");
 
     client.add(&long).await.unwrap();
@@ -522,12 +584,13 @@ async fn update_refuses_without_sending_when_even_no_note_is_over_pinboards_limi
     let client = client(&server);
     let over = sent_at(&client, PINBOARD_URL_LIMIT + 1, dated());
 
-    assert_eq!(client.update(&over).await.unwrap(), Update::TooLong);
+    assert_eq!(client.update(&over).await.unwrap(), UpdateOutcome::TooLong);
 }
 
 /// A write whose URL with no note is exactly Pinboard's limit goes out with no note, dated
 /// or not: an undated one measures 28 bytes over the limit with the `dt` `fit` counts, yet
-/// is sent, since what goes on the wire fits.
+/// is sent, since what goes on the wire fits. An add's `replace=no` is a byte shorter than
+/// the `yes` both are measured with.
 #[tokio::test]
 async fn a_write_with_room_for_no_note_at_all_is_sent_without_one() {
     let server = MockServer::start().await;
@@ -544,11 +607,18 @@ async fn a_write_with_room_for_no_note_at_all_is_sent_without_one() {
     client.add(&dated_at_limit).await.unwrap();
     assert_eq!(
         client.update(&dated_at_limit).await.unwrap(),
-        Update::Written
+        UpdateOutcome::Written
     );
 
     assert_eq!(sent_notes(&server).await, ["", "", ""]);
-    assert_eq!(sent_lengths(&server).await, [PINBOARD_URL_LIMIT; 3]);
+    assert_eq!(
+        sent_lengths(&server).await,
+        [
+            PINBOARD_URL_LIMIT - 1,
+            PINBOARD_URL_LIMIT - 1,
+            PINBOARD_URL_LIMIT
+        ]
+    );
     assert_eq!(client.fit(dated_at_limit).note, "");
 }
 

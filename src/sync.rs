@@ -4,10 +4,10 @@
 
 use std::collections::HashSet;
 
-use log::{debug, error};
+use log::{debug, error, info};
 use time::OffsetDateTime;
 
-use crate::bookmark::{Bookmark, BookmarkStore, WriteMode};
+use crate::bookmark::{AddOutcome, Bookmark, BookmarkStore, WriteMode};
 use crate::config::SyncLimit;
 use crate::preview::{self, INDENT};
 use crate::source::{BookmarkDraft, UrlKey};
@@ -95,7 +95,7 @@ pub struct WriteTally {
 /// Write `drafts` in turn (the store paces its own calls), or in [`WriteMode::DryRun`] only
 /// print them. One that fails is logged and counted, and the rest still go.
 pub async fn write_drafts<P: BookmarkStore>(
-    pinboard: &P,
+    store: &P,
     drafts: &[BookmarkDraft],
     mode: WriteMode,
 ) -> WriteTally {
@@ -115,10 +115,20 @@ pub async fn write_drafts<P: BookmarkStore>(
             continue;
         }
 
-        match pinboard.add(bm).await {
-            Ok(()) => {
+        match store.add(bm).await {
+            Ok(AddOutcome::Written) => {
                 outcome.written += 1;
                 debug!("added {}  [{}]", bm.url, bm.tags.joined());
+            }
+            Ok(AddOutcome::AlreadyExists) => {
+                info!("{} is already saved; left as it is", bm.url);
+            }
+            Ok(AddOutcome::Unconfirmed) => {
+                info!(
+                    "{} is saved, by an earlier attempt at this write or since the run began; \
+                     left as it is",
+                    bm.url
+                );
             }
             Err(e) => {
                 outcome.failed += 1;

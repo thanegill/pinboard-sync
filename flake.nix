@@ -95,7 +95,20 @@
                         onAuthFailure = "printf %s-alert";
                         environmentFile = "/run/secrets/pinboard%-env";
                         settings = {
-                          pinboard.token_file = "/run/secrets/pinboard%-token";
+                          pinboard = [
+                            {
+                              override.github.public = true;
+                              token_file = "/run/secrets/pinboard%-token";
+                            }
+                            {
+                              name = "second";
+                              token_env = "SECOND_TOKEN";
+                            }
+                            {
+                              enable = false;
+                              name = "disabled";
+                            }
+                          ];
                           reddit = [
                             {
                               enable = false;

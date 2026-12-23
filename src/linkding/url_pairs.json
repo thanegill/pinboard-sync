@@ -1,0 +1,38 @@
+{
+  "same": [
+    ["https://example.com/a", "https://EXAMPLE.com/a", "HTTPS://example.com/a"],
+    ["https://example.com", "https://example.com/", "https://example.com//"],
+    ["https://example.com/a", "https://example.com/a/", "https://example.com/a//"],
+    ["https://example.com/a/?q=1", "https://example.com/a?q=1"],
+    ["https://example.com/a", "https://example.com/a?", "https://example.com/a#"],
+    ["https://example.com/a?b=2&a=1", "https://example.com/a?a=1&b=2", "https://example.com/a?a=1&&b=2&"],
+    ["https://example.com/a?k=2&k=1", "https://example.com/a?k=1&k=2"],
+    ["https://example.com/a?a", "https://example.com/a?a="],
+    ["https://example.com/a?q=a+b", "https://example.com/a?q=a%20b"],
+    ["https://example.com/a?q=%41%2f", "https://example.com/a?q=A%2F", "https://example.com/a?q=A/"],
+    ["https://example.com/a?q=%C3%A9", "https://example.com/a?q=é"],
+    ["https://example.com/a;x", "https://example.com/a/;x", "https://example.com/a//;x"],
+    ["https://example.com:8443/;x", "https://EXAMPLE.com:8443//;x"],
+    ["https://example.com/a", "https://example.com/a;", "https://example.com/a/;"],
+    ["https://example.com/", "https://example.com/;"],
+    ["https://example.com/a/..", "https://example.com/a/..;"],
+    ["https://example.com/a/..;x", "https://example.com/a/../;x"],
+    ["https://example.com/a /", "https://example.com/a #"],
+    ["https://user@example.com/a", "https://user:@example.com/a"],
+    ["https://example.com/a", "https://:word@example.com/a"],
+    ["https://example.com/a", "https://example.com:0/a"]
+  ],
+  "apart": [
+    ["https://example.com/a", "http://example.com/a"],
+    ["https://example.com/a", "https://example.com/a#part"],
+    ["https://example.com/a", "https://example.com/A"],
+    ["https://example.com/a", "https://example.com/a/b"],
+    ["https://example.com/a", "https://www.example.com/a"],
+    ["https://example.com/a", "https://example.com:8443/a"],
+    ["https://example.com/a", "https://user@example.com/a"],
+    ["https://example.com/a?q=1", "https://example.com/a?q=2"],
+    ["https://example.com/a?q=a", "https://example.com/a?q=A"],
+    ["https://example.com/a;x", "https://example.com/a;y"],
+    ["https://example.com/~u", "https://example.com/%7Eu"]
+  ]
+}

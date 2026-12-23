@@ -688,6 +688,16 @@ fn example_config_documents_every_field() {
         token,
         token_env,
         token_file,
+        note_field,
+        quote_style,
+        page_copies,
+        public,
+        toread,
+        limit,
+        use_post_date,
+        post_date_max_age_days,
+        cleanup_stale_to_now,
+        overrides,
     });
     // `Config` itself isn't destructured, so a new top-level table must be added by hand.
     let backup = documented_fields!(BackupConfig { directory });
@@ -1243,6 +1253,20 @@ fn a_linkding_entry_debug_prints_no_secret() {
     };
     let printed = format!("{entry:?}");
     assert!(!printed.contains("SECRET"), "{printed}");
+    assert!(
+        printed.starts_with("LinkdingAccount { name: None, url: Some(<redacted>), token: Some("),
+        "{printed}"
+    );
+}
+
+/// `cleanup` leaves linkding alone, so nothing there is re-dated.
+#[test]
+fn a_zero_cap_with_stale_to_now_is_allowed_on_linkding() {
+    let linkding = "[[linkding]]\nurl = \"https://links.example.com\"\n\
+                    post_date_max_age_days = 0\ncleanup_stale_to_now = true\n";
+    for pinboard in ["", "[[pinboard]]\n"] {
+        Config::parse(&format!("{pinboard}{linkding}")).unwrap();
+    }
 }
 
 #[test]

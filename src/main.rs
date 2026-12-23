@@ -1,4 +1,5 @@
-//! pinboard-sync: sync saved/favorited items from multiple services to Pinboard.
+//! pinboard-sync: sync saved/favorited items from multiple services to Pinboard and
+//! linkding.
 
 mod backup;
 mod bookmark;

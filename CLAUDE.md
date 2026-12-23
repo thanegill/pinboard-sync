@@ -1,8 +1,9 @@
 # CLAUDE.md
 
 `pinboard-sync` is a Rust CLI that syncs saved and favorited items from Reddit, GitHub and
-HackerNews to Pinboard; its `cleanup` subcommand normalizes existing bookmarks. Don't
-duplicate [README.md](README.md), which covers what it does, authentication and usage.
+HackerNews to Pinboard and linkding; its `cleanup` subcommand normalizes the bookmarks on
+Pinboard. Don't duplicate [README.md](README.md), which covers what it does,
+authentication and usage.
 
 The rules below are the ones no test or lint catches for a new change. Each names the hazard
 and where the full reason lives; the module docs (`//!`) describe everything else.
@@ -92,6 +93,12 @@ root may be another source's bookmark, like an HN story, or one a rename merged 
 **To add a source**, implement `Source` ([`src/source.rs`](src/source.rs)), add its account
 array and `config::Account` impl to `config.rs`, and implement `SourceAccount`
 ([`src/jobs.rs`](src/jobs.rs)), the one trait `sync`, `backup` and `doctor` use.
+
+**linkding overwrites on a POST whose URL it holds**, by its own idea of the same URL, with
+no way to ask it not to. Every new bookmark goes through `LinkdingClient::add`, which
+checks `url_identity` first; that must match at least whatever linkding's `normalize_url`
+does. [`src/linkding/url_pairs.json`](src/linkding/url_pairs.json) holds both to that, the
+VM test reading linkding's, so a spelling found to differ goes there.
 
 ## Secrets, errors and the hook
 

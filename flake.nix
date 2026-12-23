@@ -1,5 +1,5 @@
 {
-  description = "Sync saved/favorited items from multiple services to a Pinboard account";
+  description = "Sync saved/favorited items from multiple services to Pinboard and linkding";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";

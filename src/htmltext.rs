@@ -59,11 +59,58 @@ pub fn blockquote(s: &str) -> String {
     format!("<blockquote>{s}</blockquote>")
 }
 
+/// `note` with its [`blockquote`] as a Markdown quote instead: in an HTML element Markdown
+/// is left as it is, so a renderer of it shows the quoted text's own unrendered. No source
+/// puts more than one in a note, so it ends at the last closing tag, and any before that is
+/// the quoted text's own.
+pub fn quotes_to_markdown(note: &str) -> String {
+    let Some((before, quoted_onward)) = note.split_once("<blockquote>") else {
+        return note.to_owned();
+    };
+    let Some((quoted, after)) = quoted_onward.rsplit_once("</blockquote>") else {
+        return note.to_owned();
+    };
+    let lines: Vec<String> = quoted
+        .lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect();
+    format!("{before}{}{after}", lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn quotes_become_markdown_and_the_rest_stays() {
+        for (note, wanted) in [
+            ("plain <b>text</b>", "plain <b>text</b>"),
+            ("<blockquote>one</blockquote>", "> one"),
+            (
+                "<blockquote>one\n\ntwo</blockquote>\n\nProject homepage: https://h",
+                "> one\n>\n> two\n\nProject homepage: https://h",
+            ),
+            (
+                "Thread: x\n\n<blockquote>line  \nbreak\n  \nend</blockquote>",
+                "Thread: x\n\n> line  \n> break\n>\n> end",
+            ),
+            (
+                "<blockquote>use </blockquote>\nto <blockquote>end</blockquote>\n\nFiles: a",
+                "> use </blockquote>\n> to <blockquote>end\n\nFiles: a",
+            ),
+            ("a <blockquote>cut sho", "a <blockquote>cut sho"),
+        ] {
+            assert_eq!(quotes_to_markdown(note), wanted);
+        }
+    }
 
     #[test]
     fn plain_text_passes_through() {

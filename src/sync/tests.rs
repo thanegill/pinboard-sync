@@ -489,13 +489,14 @@ async fn write_drafts_logs_and_skips_a_failing_bookmark() {
 }
 
 /// Writes a draft per letter of `names` to a store that answers each write in turn as
-/// `answers` say: `y` takes it, `h` already holds it, `n` refuses it, `x` isn't working.
-/// Returns the store, the tally and the logs.
+/// `answers` say: `y` takes it, `h` already holds it, `n` refuses it, `f` does for now,
+/// `x` isn't working. Returns the store, the tally and the logs.
 async fn write_answered(names: &str, answers: &str) -> (FakePinboard, WriteTally, Vec<String>) {
     let answers = answers.chars().map(|answer| match answer {
         'y' => Ok(AddOutcome::Written),
         'h' => Ok(AddOutcome::AlreadyExists),
         'n' => Err(AddError::Refused(anyhow::anyhow!("no"))),
+        'f' => Err(AddError::RefusedForNow(anyhow::anyhow!("not now"))),
         _ => Err(AddError::Service(anyhow::anyhow!("down"))),
     });
     let drafts: Vec<_> = names
@@ -622,6 +623,21 @@ async fn a_refused_bookmark_is_not_tried_again_and_stops_nothing() {
             ..WriteTally::default()
         }
     );
+}
+
+#[tokio::test]
+async fn only_a_refusal_that_may_pass_says_how_to_reach_the_bookmark_again() {
+    for (answers, is_hinted) in [
+        ("nyy", false),
+        ("fyy", true),
+        ("xyny", false),
+        ("xyfy", true),
+    ] {
+        let (tally, written, logs) = write_through("abc", answers).await;
+        assert_eq!((written.as_str(), tally.failed), ("bc", 1), "{answers}");
+        let hint = "WARN later runs may not reach https://a.test/, but one with `--limit all` will";
+        assert_eq!(logs.iter().any(|line| line == hint), is_hinted, "{logs:?}");
+    }
 }
 
 #[tokio::test]

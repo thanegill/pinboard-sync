@@ -495,59 +495,116 @@ struct FlakyStore {
 }
 
 impl FlakyStore {
-    /// Whether it took `url`.
-    fn take(&mut self, url: &str) -> bool {
+    fn is_down(&mut self) -> bool {
         let held = self.held.len();
         let outage = self
             .outages
             .iter_mut()
             .find(|(starts_at, failures_left)| *starts_at == held && *failures_left > 0);
-        if let Some((_, failures_left)) = outage {
+        outage.is_some_and(|(_, failures_left)| {
             *failures_left -= 1;
-            return false;
-        }
+            true
+        })
+    }
+
+    /// Whether it took `url`.
+    fn take(&mut self, url: &str) -> bool {
+        assert!(!self.held.iter().any(|held| held == url), "{url} again");
         let is_taken = !self.broken.iter().any(|broken| broken == url);
         if is_taken {
             self.held.push(url.to_owned());
         }
         is_taken
     }
+
+    /// The page of linkding's listing that `request` asks for.
+    fn page(&self, request: &wiremock::Request) -> serde_json::Value {
+        let number = |key: &str| -> usize {
+            let mut query = request.url.query_pairs();
+            query.find(|(k, _)| k == key).unwrap().1.parse().unwrap()
+        };
+        let results: Vec<_> = self
+            .held
+            .iter()
+            .enumerate()
+            .skip(number("offset"))
+            .take(number("limit"))
+            .map(|(id, url)| serde_json::json!({ "id": id, "url": url }))
+            .collect();
+        serde_json::json!({ "count": self.held.len(), "results": results })
+    }
 }
 
-/// A Pinboard writing to `store`.
-async fn flaky_pinboard(store: Arc<Mutex<FlakyStore>>) -> MockServer {
+/// Pinboard and linkding in one server, keeping what they are sent in `store`.
+async fn flaky_server(store: &Arc<Mutex<FlakyStore>>) -> MockServer {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/posts/add"))
-        .respond_with(move |request: &wiremock::Request| {
-            let mut query = request.url.query_pairs();
-            let url = query.find(|(key, _)| key == "url").unwrap().1;
-            if store.lock().unwrap().take(&url) {
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "result_code": "done" }))
-            } else {
-                ResponseTemplate::new(500)
+    let store = Arc::clone(store);
+    let answer = move |request: &wiremock::Request| {
+        let mut store = store.lock().unwrap();
+        if store.is_down() {
+            return ResponseTemplate::new(500);
+        }
+        let body = match (request.method.as_str(), request.url.path()) {
+            (_, "/posts/add") => {
+                let mut query = request.url.query_pairs();
+                if !store.take(&query.find(|(key, _)| key == "url").unwrap().1) {
+                    return ResponseTemplate::new(500);
+                }
+                serde_json::json!({ "result_code": "done" })
             }
-        })
+            ("POST", _) => {
+                let sent: serde_json::Value = request.body_json().unwrap();
+                if !store.take(sent["url"].as_str().unwrap()) {
+                    return ResponseTemplate::new(500);
+                }
+                sent
+            }
+            (_, "/api/bookmarks/") => store.page(request),
+            _ => serde_json::json!({ "count": 0, "results": [] }),
+        };
+        ResponseTemplate::new(200).set_body_json(body)
+    };
+    Mock::given(wiremock::matchers::any())
+        .respond_with(answer)
         .mount(&server)
         .await;
     server
 }
 
-/// A run of the stars in `numbers` to a Pinboard writing to `store`.
+/// A linkding holding `bookmarks` whose requests go to `server`.
+fn linkding_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
+    let account = crate::config::LinkdingAccount {
+        url: server.uri(),
+        token: Some("t".into()),
+        ..Default::default()
+    };
+    let client =
+        crate::linkding::LinkdingClient::new(&account, &crate::config::LinkdingDefaults::default())
+            .unwrap();
+    OpenDestination {
+        client: DestinationClient::Linkding(client),
+        ..open_destination(bookmarks)
+    }
+}
+
+type Open = fn(&MockServer, &[Bookmark]) -> OpenDestination;
+const OPENS: [Open; 2] = [destination_at, linkding_at];
+
+/// A run of the stars in `numbers`, to the destination `open` makes of `store`'s server.
 async fn sync_stars(
     numbers: std::ops::RangeInclusive<usize>,
     store: &Arc<Mutex<FlakyStore>>,
     config: &Config,
+    open: Open,
 ) -> (String, Vec<String>) {
     let github = github_with_stars(numbers).await;
-    let server = flaky_pinboard(Arc::clone(store)).await;
+    let server = flaky_server(store).await;
     let held: Vec<_> = {
         let store = store.lock().unwrap();
         store.held.iter().map(|url| stored_at(url)).collect()
     };
     let job = stars_job(&github, config);
-    let destination = [destination_at(&server, &held)];
+    let destination = [open(&server, &held)];
     let run = run_sync_jobs(vec![job], AllRun::default(), &destination, WriteMode::Live);
     let run = Box::pin(crate::http::recording_waits(run));
     let ((result, _), logs) = crate::test_support::capturing_logs(run).await;
@@ -580,18 +637,20 @@ async fn no_star_is_left_out_for_good_by_a_store_that_fails_for_a_while() {
             "4 bookmark(s) failed to write; 1 more bookmark(s) not written",
         ),
     ] {
-        let store = Arc::new(Mutex::new(FlakyStore {
-            outages: outages.clone(),
-            ..Default::default()
-        }));
-        let (first, _) = sync_stars(1..=25, &store, &Config::default()).await;
-        assert_eq!(first, verdict);
-        assert_eq!(store.lock().unwrap().held.len(), held_after_first);
+        for open in OPENS {
+            let store = Arc::new(Mutex::new(FlakyStore {
+                outages: outages.clone(),
+                ..Default::default()
+            }));
+            let (first, _) = sync_stars(1..=25, &store, &Config::default(), open).await;
+            assert_eq!(first, verdict);
+            assert_eq!(store.lock().unwrap().held.len(), held_after_first);
 
-        let (second, _) = sync_stars(1..=25, &store, &Config::default()).await;
-        assert_eq!(second, "ok");
-        let held = distinct_held(&store);
-        assert_eq!(held.len(), 25, "after {outages:?}");
+            let (second, _) = sync_stars(1..=25, &store, &Config::default(), open).await;
+            assert_eq!(second, "ok");
+            let held = distinct_held(&store);
+            assert_eq!(held.len(), 25, "after {outages:?}");
+        }
     }
 }
 
@@ -607,23 +666,26 @@ async fn stars_a_store_never_takes_hold_up_no_others() {
         vec![25, 17, 10],
         vec![25, 24, 17, 16, 10, 9],
     ] {
-        let url = |number: usize| format!("https://github.com/o/{number}");
-        let broken: Vec<_> = broken.iter().map(|&number| url(number)).collect();
-        let store = Arc::new(Mutex::new(FlakyStore {
-            broken: broken.clone(),
-            ..Default::default()
-        }));
-        for newest in [7, 4, 1] {
-            let (verdict, logs) = sync_stars(newest..=25, &store, &Config::default()).await;
-            let failed = broken.len();
-            assert_eq!(verdict, format!("{failed} bookmark(s) failed to write"));
-            let mut wanted: HashSet<_> = (newest..=25).map(url).collect();
-            for url in &broken {
-                wanted.remove(url);
-                let named = format!("ERROR adding bookmark {url}:");
-                assert!(logs.iter().any(|line| line.starts_with(&named)), "{url}");
+        for open in OPENS {
+            let url = |number: usize| format!("https://github.com/o/{number}");
+            let broken: Vec<_> = broken.iter().map(|&number| url(number)).collect();
+            let store = Arc::new(Mutex::new(FlakyStore {
+                broken: broken.clone(),
+                ..Default::default()
+            }));
+            for newest in [7, 4, 1] {
+                let (verdict, logs) =
+                    sync_stars(newest..=25, &store, &Config::default(), open).await;
+                let failed = broken.len();
+                assert_eq!(verdict, format!("{failed} bookmark(s) failed to write"));
+                let mut wanted: HashSet<_> = (newest..=25).map(url).collect();
+                for url in &broken {
+                    wanted.remove(url);
+                    let named = format!("ERROR adding bookmark {url}:");
+                    assert!(logs.iter().any(|line| line.starts_with(&named)), "{url}");
+                }
+                assert_eq!(distinct_held(&store), wanted);
             }
-            assert_eq!(distinct_held(&store), wanted);
         }
     }
 }
@@ -642,13 +704,89 @@ async fn a_stopped_run_says_which_limit_to_repeat_it_with_unless_it_was_ordinary
             outages: vec![(0, usize::MAX)],
             ..Default::default()
         }));
-        let (verdict, _) = sync_stars(1..=20, &store, &config).await;
+        let (verdict, _) = sync_stars(1..=20, &store, &config, destination_at).await;
         let stopped = "4 bookmark(s) failed to write; 16 more bookmark(s) not written";
         assert_eq!(verdict, format!("{stopped}{advice}"));
 
         store.lock().unwrap().outages.clear();
-        let (verdict, _) = sync_stars(1..=20, &store, &config).await;
+        let (verdict, _) = sync_stars(1..=20, &store, &config, destination_at).await;
         assert_eq!(verdict, "ok");
+    }
+}
+
+/// What makes one of the two destinations fail in
+/// [`pinboard_and_linkding_are_written_though_the_other_fails`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Down {
+    PinboardRead,
+    LinkdingRead,
+    LinkdingWrite,
+}
+
+#[tokio::test]
+async fn pinboard_and_linkding_are_written_though_the_other_fails() {
+    for (down, wanted) in [
+        (Down::PinboardRead, "couldn't read pinboard"),
+        (Down::LinkdingRead, "couldn't read linkding"),
+        (Down::LinkdingWrite, "1 bookmark(s) failed to write"),
+    ] {
+        let (github, linkding) = (github_with_stars(1..=1).await, MockServer::start().await);
+        let pinboard = accepting_pinboard().await;
+        let read = if down == Down::LinkdingRead {
+            ResponseTemplate::new(503)
+        } else {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "count": 0, "results": [] }))
+        };
+        Mock::given(method("GET"))
+            .respond_with(read)
+            .mount(&linkding)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                if down == Down::LinkdingWrite {
+                    return ResponseTemplate::new(400);
+                }
+                let sent: serde_json::Value = request.body_json().unwrap();
+                ResponseTemplate::new(201).set_body_json(sent)
+            })
+            .mount(&linkding)
+            .await;
+        let config = Config::parse(&format!(
+            "[[linkding]]\nurl = \"{}\"\ntoken = \"t\"\n[[pinboard]]\n",
+            linkding.uri()
+        ))
+        .unwrap();
+        let open = async |destination: &Destination| match destination {
+            Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
+            Destination::Pinboard { .. } if down == Down::PinboardRead => bail!("down"),
+            Destination::Pinboard { .. } => Ok(destination_at(&pinboard, &[])),
+        };
+
+        let (result, _) = crate::http::recording_waits(sync_to(
+            &Destination::all(&config),
+            open,
+            vec![stars_job(&github, &config)],
+            AllRun::default(),
+            WriteMode::Live,
+        ))
+        .await;
+
+        assert_eq!(result.unwrap_err().to_string(), wanted, "{down:?}");
+        let to_pinboard = urls_sent(&pinboard, "/posts/add").await.len();
+        let requests = linkding.received_requests().await.unwrap();
+        let to_linkding = requests
+            .iter()
+            .filter(|request| request.method == wiremock::http::Method::POST)
+            .count();
+        assert_eq!(
+            (to_pinboard, to_linkding),
+            (
+                usize::from(down != Down::PinboardRead),
+                usize::from(down != Down::LinkdingRead)
+            ),
+            "{down:?}"
+        );
     }
 }
 

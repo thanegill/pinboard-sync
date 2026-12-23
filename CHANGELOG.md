@@ -11,10 +11,11 @@ All notable changes to this project are documented here. The format is based on
 - Several Pinboard accounts, one `[[pinboard]]` entry each. `sync`, `cleanup`, `backup`
   and `doctor` cover them all; `--destination NAME` narrows `sync` and `cleanup` to one,
   and `backup pinboard NAME` a backup.
-- `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user, with its `url` and
-  token. `sync` and `cleanup` don't write to it yet.
-- `[defaults.pinboard]`, for settings every `[[pinboard]]` entry shares.
-- A `[[pinboard]]` entry's `override` beats the sources' own settings, for every source or
+- `sync`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user, with its
+  `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
+  `cleanup` leaves it alone so far.
+- `[defaults.pinboard]` and `[defaults.linkding]`, for settings every entry of one shares.
+- A destination entry's `override` beats the sources' own settings, for every source or
   for one: `override = { public = false, github = { public = true } }`.
 - `token_env`, `cookie_env` and `username_env` name the environment variable an account's
   secret is in, and `username_file` a file holding the username.

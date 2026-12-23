@@ -1,6 +1,35 @@
 # Checks what linkding's API does, then runs pinboard-sync against it.
 self:
 { pkgs, lib, ... }:
+let
+  # Stands in for api.github.com, so that `sync` has something to write.
+  githubCertificate =
+    pkgs.runCommand "github-certificate" { nativeBuildInputs = [ pkgs.openssl ]; }
+      ''
+        mkdir "$out"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj /CN=api.github.com \
+          -addext subjectAltName=DNS:api.github.com -keyout "$out/key.pem" -out "$out/cert.pem"
+      '';
+  star = name: fields: {
+    starred_at = "2015-06-07T08:09:10Z";
+    repo = {
+      full_name = "o/${name}";
+      html_url = "https://github.com/o/${name}";
+    }
+    // fields;
+  };
+  stars = [
+    (star "new" {
+      description = "A thing";
+      homepage = "https://example.com/home";
+      language = "Rust";
+    })
+    (star "plain" { })
+    (star "held" { description = "not this"; })
+    (star "archived" { description = "not this"; })
+  ];
+  jsonFile = name: value: pkgs.writeTextDir name (builtins.toJSON value);
+in
 {
   name = "linkding";
 
@@ -14,6 +43,20 @@ self:
         LD_DISABLE_BACKGROUND_TASKS = "True";
       };
     };
+
+    networking.hosts."127.0.0.1" = [ "api.github.com" ];
+    security.pki.certificateFiles = [ "${githubCertificate}/cert.pem" ];
+    services.nginx = {
+      enable = true;
+      virtualHosts."api.github.com" = {
+        onlySSL = true;
+        sslCertificate = "${githubCertificate}/cert.pem";
+        sslCertificateKey = "${githubCertificate}/key.pem";
+        extraConfig = "default_type application/json;";
+        locations."= /user/starred".alias = "${jsonFile "stars" stars}/stars";
+        locations."= /gists/starred".alias = "${jsonFile "gists" [ ]}/gists";
+      };
+    };
   };
 
   testScript =
@@ -24,6 +67,8 @@ self:
       from typing import Any
       from urllib.parse import quote
 
+      TOOL = "${lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.default}"
+      TOOL += " --config /tmp/config.toml"
       PORT = ${toString nodes.machine.services.linkding.port}
       SERVER = f"http://127.0.0.1:{PORT}"
       BASE = f"{SERVER}/api/bookmarks/"
@@ -56,6 +101,12 @@ self:
 
       def same(actual: Any, wanted: Any) -> None:
           assert actual == wanted, f"{actual!r}, not {wanted!r}"
+
+
+      def held() -> Any:
+          """Every bookmark by its URL, archived ones included."""
+          listings = [expect(200, "GET", f"{path}?limit=10000") for path in ["", "archived/"]]
+          return {b["url"]: b for listing in listings for b in listing["results"]}
 
 
       machine.wait_for_unit("linkding.service")
@@ -110,6 +161,22 @@ self:
           same(stored["title"], "title")
           same((stored["notes"], stored["description"], stored["tag_names"]), ("", "", []))
           same((stored["unread"], stored["shared"]), (False, False))
+
+      with subtest("linkding tells URLs apart as the pairs our own comparison is tested on say"):
+          normalize = (
+              "import json; from bookmarks.utils import normalize_url; "
+              "pairs = json.load(open('${../../src/linkding/url_pairs.json}')); "
+              "counts = {kind: [[urls, len({normalize_url(url) for url in urls})] "
+              "for urls in groups] for kind, groups in pairs.items()}; "
+              "open('/var/lib/linkding/counts.json', 'w').write(json.dumps(counts))"
+          )
+          machine.succeed(shlex.join(["linkding-manage", "shell", "-c", normalize]))
+          counts = json.loads(machine.succeed("cat /var/lib/linkding/counts.json"))
+          assert counts["same"] and counts["apart"], counts
+          for urls, distinct in counts["same"]:
+              assert distinct == 1, f"linkding tells {urls} apart"
+          for urls, distinct in counts["apart"]:
+              assert distinct == len(urls), f"linkding reads {urls} as one"
 
       with subtest("scheme and fragment tell bookmarks apart"):
           ids = {
@@ -185,6 +252,39 @@ self:
               seen += [b["id"] for b in page]
           same(len(set(seen)), count)
 
+      with subtest("pinboard-sync adds what linkding lacks and changes nothing it holds"):
+          mine = {"notes": "mine", "tag_names": ["mine"], "unread": True}
+          create("https://GitHub.com/o/held/", **mine)
+          create("https://github.com/o/archived", is_archived=True, **mine)
+          before = held()
+          config = (
+              f'[[linkding]]\nurl = "{SERVER}"\ntoken = "{TOKEN}"\npublic = true\n'
+              '[[github]]\ntoken = "synthetic"\n'
+              "use_post_date = true\npost_date_max_age_days = 100000\n"
+          )
+          machine.succeed(f"echo {shlex.quote(config)} > /tmp/config.toml")
+          machine.wait_for_unit("nginx.service")
+
+          preview = machine.succeed(f"{TOOL} sync --all --dry-run")
+          assert "notes: > A thing" in preview, preview
+          same(held(), before)
+
+          machine.succeed(f"{TOOL} sync --all")
+          after = held()
+          same({url: after[url] for url in before}, before)
+          new, plain = "https://github.com/o/new", "https://github.com/o/plain"
+          same(after.keys() - before.keys(), {new, plain})
+          stored = after[new]
+          same(stored["title"], "o/new")
+          same(stored["notes"], "> A thing\n\nProject homepage: https://example.com/home")
+          same(stored["description"], "")
+          same(stored["tag_names"], ["author:github:o", "github-star", "lang:rust"])
+          same(stored["date_added"], "2015-06-07T08:09:10Z")
+          same((stored["unread"], stored["shared"], stored["is_archived"]), (False, True, False))
+
+          machine.succeed(f"{TOOL} sync --all")
+          same(held(), after)
+
       with subtest("pinboard-sync backs up every bookmark, archived ones too"):
           # One date for all, so linkding's sort by date leaves the order across pages open.
           same_date = (
@@ -197,18 +297,16 @@ self:
           machine.succeed(shlex.join(["linkding-manage", "shell", "-c", same_date]))
           config = f'[[linkding]]\nurl = "{SERVER}"\ntoken = "{TOKEN}"\n'
           machine.succeed(f"echo {shlex.quote(config)} > /tmp/config.toml")
-          tool = "${lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.default}"
-          tool += " --config /tmp/config.toml"
 
           stored = []
           for listing in ["", "archived/"]:
               stored.append(expect(200, "GET", f"{listing}?limit=10000")["results"])
           active, apart = stored
           assert len(active) > 600 and apart, "too little to back up"
-          report = machine.succeed(f"{tool} doctor")
+          report = machine.succeed(f"{TOOL} doctor")
           assert f"✓ linkding — {len(active)} bookmark(s), {len(apart)} archived" in report, report
 
-          machine.succeed(f"{tool} backup --all --out /tmp/backup")
+          machine.succeed(f"{TOOL} backup --all --out /tmp/backup")
 
 
           def saved(path: str) -> Any:
@@ -228,7 +326,7 @@ self:
           )
           wrong = config.replace(TOKEN, "wrong")
           machine.succeed(f"echo {shlex.quote(wrong)} > /tmp/config.toml")
-          assert "so check the token" in machine.fail(f"{tool} doctor")
+          assert "so check the token" in machine.fail(f"{TOOL} doctor")
 
       with subtest("delete removes the bookmark, and again is a 404"):
           expect(204, "DELETE", f"{moved['id']}/")

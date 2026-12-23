@@ -55,6 +55,8 @@ pub struct Defaults {
     pub hackernews: SourceDefaults,
     #[serde(default)]
     pub pinboard: PinboardDefaults,
+    #[serde(default)]
+    pub linkding: LinkdingDefaults,
 }
 
 /// The settings a source and a destination can both set, as one tier holds them; `None`
@@ -197,7 +199,8 @@ pub struct PinboardAccount {
     pub overrides: DestinationOverride,
 }
 
-/// One user of a linkding server, which `backup` and `doctor` read.
+/// One user of a linkding server to write to: its token, how to write, and what sources
+/// leave unset.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkdingAccount {
@@ -207,6 +210,61 @@ pub struct LinkdingAccount {
     pub token: Option<String>,
     pub token_env: Option<String>,
     pub token_file: Option<String>,
+    pub note_field: Option<NoteField>,
+    pub quote_style: Option<QuoteStyle>,
+    /// Let linkding save a copy of each new bookmark's page, if the user's own settings
+    /// have it do so (default false).
+    pub page_copies: Option<bool>,
+    /// Write bookmarks shared with the server's other users (default false).
+    pub public: Option<bool>,
+    /// Mark new bookmarks unread (default false).
+    pub toread: Option<bool>,
+    /// The [`SyncLimit`]; unset is `auto`.
+    pub limit: Option<SyncLimit>,
+    /// Date a bookmark by the source post date (default false).
+    pub use_post_date: Option<bool>,
+    pub post_date_max_age_days: Option<u64>,
+    /// Unused until `cleanup` covers linkding.
+    pub cleanup_stale_to_now: Option<bool>,
+    #[serde(default, rename = "override")]
+    pub overrides: DestinationOverride,
+}
+
+/// `[defaults.linkding]`: what every `[[linkding]]` entry falls back to.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkdingDefaults {
+    pub note_field: Option<NoteField>,
+    pub quote_style: Option<QuoteStyle>,
+    pub page_copies: Option<bool>,
+    pub public: Option<bool>,
+    pub toread: Option<bool>,
+    pub limit: Option<SyncLimit>,
+    pub use_post_date: Option<bool>,
+    pub post_date_max_age_days: Option<u64>,
+    pub cleanup_stale_to_now: Option<bool>,
+}
+
+/// The linkding field a bookmark's note goes in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteField {
+    /// Rendered as Markdown.
+    #[default]
+    Notes,
+    /// Shown as plain text under the title.
+    Description,
+}
+
+/// How a note marks quoted text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuoteStyle {
+    /// `> ` before each line.
+    #[default]
+    Markdown,
+    /// A `<blockquote>`, as on Pinboard.
+    Html,
 }
 
 /// `[defaults.pinboard]`: what every `[[pinboard]]` entry, or the implicit CLI one,
@@ -508,27 +566,28 @@ impl Config {
         Ok(())
     }
 
+    /// Every destination with where the config sets it, such as `pinboard[0]`.
+    fn destinations_by_path(&self) -> Vec<(String, Destination<'_>)> {
+        let mut seen = HashMap::new();
+        Destination::all(self)
+            .into_iter()
+            .map(|destination| {
+                let kind = destination.kind();
+                let index = seen.entry(kind).or_insert(0);
+                let at = format!("{kind}[{index}]");
+                *index += 1;
+                (at, destination)
+            })
+            .collect()
+    }
+
     /// Error if two destinations answer to one name or would back up to the same files. An
     /// entry with no `name` goes by its kind, so only one of each can do without. Names are
     /// unique across the kinds, since one `--destination` picks from them all.
     fn check_destination_names(&self) -> Result<()> {
-        let pinboard = if self.means_pinboard() {
-            Destination::all(self)
-        } else {
-            Vec::new()
-        };
-        let names = pinboard
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (format!("pinboard[{index}]"), entry.name()))
-            .chain(
-                self.linkding
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (format!("linkding[{index}]"), entry.name())),
-            );
         let mut first_with_slug = HashMap::new();
-        for (at, name) in names {
+        for (at, destination) in self.destinations_by_path() {
+            let name = destination.name();
             if name.trim().is_empty() {
                 bail!("config: {at}.name must not be empty");
             }
@@ -558,18 +617,20 @@ impl Config {
         Ok(())
     }
 
-    /// Error if an account's dating settings, resolved through the tiers for any
-    /// destination, pair a zero age cap, under which every bookmark is stale, with
-    /// `cleanup_stale_to_now`, so cleanup would re-date every bookmark on every run. With
-    /// no accounts, the implicit CLI account is checked.
+    /// Error if an account's dating settings, resolved through the tiers for any Pinboard
+    /// account, pair a zero age cap, under which every bookmark is stale, with
+    /// `cleanup_stale_to_now`, so cleanup would re-date every bookmark on every run.
+    /// `cleanup` leaves linkding alone. With no accounts, the implicit CLI account is
+    /// checked.
     fn check_stale_to_now_cap<T: Account>(&self, accounts: &[T]) -> Result<()> {
         let source = T::SOURCE;
-        let destinations = Destination::all(self);
+        let mut destinations = self.destinations_by_path();
+        destinations.retain(|(_, destination)| matches!(destination, Destination::Pinboard { .. }));
         let check = |account: Option<&T>, scope: String| {
             let tiers = SourceTiers::new(WriteSettings::default(), account, self);
-            for (index, destination) in destinations.iter().enumerate() {
+            for (at, destination) in &destinations {
                 let scope = if destinations.len() > 1 {
-                    format!("config: {scope} on pinboard[{index}]")
+                    format!("config: {scope} on {at}")
                 } else {
                     format!("config: {scope}")
                 };
@@ -893,7 +954,7 @@ impl Config {
 
 impl LinkdingAccount {
     /// The name of an entry that has none of its own.
-    const KIND: &'static str = "linkding";
+    pub const KIND: &'static str = "linkding";
 
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
@@ -989,6 +1050,16 @@ impl fmt::Debug for LinkdingAccount {
             token,
             token_env,
             token_file,
+            note_field,
+            quote_style,
+            page_copies,
+            public,
+            toread,
+            limit,
+            use_post_date,
+            post_date_max_age_days,
+            cleanup_stale_to_now,
+            overrides,
         } = self;
         f.debug_struct("LinkdingAccount")
             .field("name", name)
@@ -996,6 +1067,16 @@ impl fmt::Debug for LinkdingAccount {
             .field("token", &Redacted(token.as_deref()))
             .field("token_env", &Redacted(token_env.as_deref()))
             .field("token_file", token_file)
+            .field("note_field", note_field)
+            .field("quote_style", quote_style)
+            .field("page_copies", page_copies)
+            .field("public", public)
+            .field("toread", toread)
+            .field("limit", limit)
+            .field("use_post_date", use_post_date)
+            .field("post_date_max_age_days", post_date_max_age_days)
+            .field("cleanup_stale_to_now", cleanup_stale_to_now)
+            .field("overrides", overrides)
             .finish()
     }
 }
@@ -1164,6 +1245,18 @@ impl DestinationOverride {
 }
 
 impl PinboardAccount {
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
+impl LinkdingAccount {
+    pub const fn settings(&self) -> WriteSettings {
+        shared_settings!(self)
+    }
+}
+
+impl LinkdingDefaults {
     pub const fn settings(&self) -> WriteSettings {
         shared_settings!(self)
     }

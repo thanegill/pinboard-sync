@@ -4,7 +4,7 @@ version = "0.7.0"
 edition = "2021"
 # str::floor_char_boundary
 rust-version = "1.91"
-description = "Sync saved/favorited items from multiple services to a Pinboard account"
+description = "Sync saved/favorited items from multiple services to Pinboard and linkding"
 license = "MIT"
 
 [lints.clippy]

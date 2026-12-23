@@ -202,6 +202,9 @@ pub enum AddError {
     /// The store won't take this bookmark, though it may take the next.
     #[error(transparent)]
     Refused(anyhow::Error),
+    /// The same, for a reason that may pass.
+    #[error(transparent)]
+    RefusedForNow(anyhow::Error),
     /// The store isn't working, so the next bookmark may fail as well.
     #[error(transparent)]
     Service(#[from] anyhow::Error),

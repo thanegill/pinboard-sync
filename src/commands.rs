@@ -335,13 +335,15 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
     match (cmd.all, cmd.source) {
         (true, Some(_)) => bail!("--all cannot be combined with a source subcommand"),
         (true, None) => {
-            let destinations = Destination::select(config, top_destination.as_deref(), None)?;
+            let destinations =
+                Destination::select_pinboard(config, top_destination.as_deref(), None)?;
             run_cleanup_all(&destinations, mode, &cmd.dates, config).await
         }
         (false, Some(CleanupSource::Reddit(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations =
+                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<RedditAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),
@@ -361,7 +363,8 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
         (false, Some(CleanupSource::Github(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations =
+                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<GitHubAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),
@@ -380,7 +383,8 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
         (false, Some(CleanupSource::Hackernews(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations =
+                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<HackerNewsAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),

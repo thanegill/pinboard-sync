@@ -143,6 +143,9 @@
                   ${unitFile "pinboard-sync.service"}
                 echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
               '';
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            linkding = pkgs.testers.runNixOSTest ./nix/tests/linkding.nix;
           };
         };
 

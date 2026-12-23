@@ -1,6 +1,6 @@
 //! `backup` jobs, one per target: a client that can [`dump`](BackupSource::dump) and the
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
-//! account selection and the secret ladder match, with Pinboard as one more target.
+//! account selection and the secret ladder match, with Pinboard and linkding as more targets.
 
 use anyhow::{bail, Result};
 use log::warn;
@@ -12,9 +12,12 @@ use super::{
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
 use crate::cli::{BackupCmd, BackupTarget};
-use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount};
+use crate::config::{
+    self, Config, GitHubAccount, HackerNewsAccount, LinkdingAccount, RedditAccount,
+};
 use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
+use crate::linkding::LinkdingClient;
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -31,6 +34,7 @@ pub enum BackupClient {
     /// Boxed: a `SourceClient` is several times a `DestinationClient`'s size.
     Source(Box<SourceClient>),
     Destination(DestinationClient),
+    Linkding(LinkdingClient),
 }
 
 impl BackupSource for BackupClient {
@@ -38,6 +42,7 @@ impl BackupSource for BackupClient {
         match self {
             Self::Source(c) => c.dump().await,
             Self::Destination(c) => c.dump().await,
+            Self::Linkding(c) => c.dump().await,
         }
     }
 }
@@ -117,6 +122,29 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
                 mode: args.dry_run.into(),
             })
         }
+        (false, Some(BackupTarget::Linkding(args))) => {
+            let entries: Vec<&LinkdingAccount> = config
+                .linkding
+                .iter()
+                .filter(|entry| {
+                    args.account
+                        .as_deref()
+                        .is_none_or(|name| entry.name() == name)
+                })
+                .collect();
+            let Built { targets, skipped } = match (entries.as_slice(), args.account) {
+                ([], Some(name)) => bail!("no linkding account named '{name}' configured"),
+                ([], None) => bail!("no `[[linkding]]` entry is configured"),
+                ([only], _) => Built::one(build_linkding_backup_job(only)?),
+                (several, _) => build_linkding_backup_jobs(several),
+            };
+            Ok(BackupPlan {
+                jobs: targets,
+                skipped,
+                out: args.out.out,
+                mode: args.dry_run.into(),
+            })
+        }
         (false, None) => bail!("specify a target (e.g. `backup pinboard`) or pass --all"),
     }
 }
@@ -145,22 +173,29 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
         out: None,
         mode: WriteMode::Live,
     };
-    let destinations = Destination::select(config, None, None).unwrap_or_else(|reason| {
-        plan.skipped.push(SkippedTarget {
-            label: "pinboard".into(),
-            reason,
-        });
+    let destinations = if config.means_pinboard() {
+        Destination::select(config, None, None).unwrap_or_else(|reason| {
+            plan.skipped.push(SkippedTarget {
+                label: "pinboard".into(),
+                reason,
+            });
+            Vec::new()
+        })
+    } else {
         Vec::new()
-    });
+    };
+    let linkding: Vec<&LinkdingAccount> = config.linkding.iter().collect();
     let built =
-        build_destination_backup_jobs(&destinations, |each| each.client(TokenFlag::NotTaken));
-    if config.pinboard.is_empty() && plan.jobs.is_empty() && plan.skipped.is_empty() {
+        build_destination_backup_jobs(&destinations, |each| each.client(TokenFlag::NotTaken))
+            .and(build_linkding_backup_jobs(&linkding));
+    let nothing_configured = config.pinboard.is_empty() && config.linkding.is_empty();
+    if nothing_configured && plan.jobs.is_empty() && plan.skipped.is_empty() {
         if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
             bail!("backup --all found nothing to back up: no account is configured, and {reason}");
         }
     }
-    // Never silent: an unprovisioned sops secret would quietly drop Pinboard from a nightly
-    // run that still exits 0. A failed target makes the manifest incomplete.
+    // Never silent: an unprovisioned sops secret would quietly drop an account from a
+    // nightly run that still exits 0. A failed target makes the manifest incomplete.
     for target in &built.skipped {
         warn!("backup --all: {} is NOT in this snapshot", target.label);
     }
@@ -228,6 +263,30 @@ fn build_destination_backup_jobs(
         }
     }
     built
+}
+
+/// A backup job per linkding entry; one with no token is skipped, so the rest still run.
+fn build_linkding_backup_jobs(entries: &[&LinkdingAccount]) -> Built<BackupJob> {
+    let mut built = Built::none();
+    for entry in entries {
+        match build_linkding_backup_job(entry) {
+            Ok(job) => built.targets.push(job),
+            Err(reason) => built.skipped.push(SkippedTarget {
+                label: entry.label(),
+                reason,
+            }),
+        }
+    }
+    built
+}
+
+fn build_linkding_backup_job(entry: &LinkdingAccount) -> Result<BackupJob> {
+    Ok(BackupJob {
+        client: BackupClient::Linkding(LinkdingClient::new(entry)?),
+        stem: entry.backup_stem(),
+        label: entry.label(),
+        hook: None,
+    })
 }
 
 fn build_destination_backup_job(

@@ -22,7 +22,7 @@ nix develop --command cargo machete          # fails on an unused dependency
 nix develop --command cargo deny --locked check  # advisories, licenses, duplicates, sources (deny.toml)
 nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
 nix flake check                              # builds the package (runs tests) + evaluates the NixOS module and config-checks its TOML + lints the Nix files
-nix build .#checks.aarch64-linux.linkding -L  # runs the linkding API VM test (nix/tests/linkding.nix), which `nix flake check` skips on macOS
+nix build .#checks.aarch64-linux.linkding -L  # runs the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
 nix build .#checks.aarch64-linux.module -L  # likewise the VM test of the NixOS module's secrets (nix/tests/module.nix)
 nix fmt                                      # formats the Nix files (nixfmt, via nixfmt-tree)
 RUSTDOCFLAGS='-D warnings' nix develop --command cargo doc --document-private-items --no-deps  # fails on a rustdoc warning

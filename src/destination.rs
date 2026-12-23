@@ -68,6 +68,12 @@ impl<'a> Destination<'a> {
         let mut selected = Self::all(config);
         if let Some(name) = name {
             selected.retain(|destination| destination.name() == name);
+            if config.linkding.iter().any(|entry| entry.name() == name) {
+                bail!(
+                    "'{name}' is a `[[linkding]]` entry, which only `backup linkding` and \
+                     `doctor` use so far"
+                );
+            }
             if selected.is_empty() {
                 bail!("no destination named '{name}' configured");
             }

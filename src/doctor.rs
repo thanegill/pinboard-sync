@@ -9,6 +9,7 @@ use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::{Destination, TokenFlag};
 use crate::jobs::{build_job, SourceAccount, SyncOverrides};
+use crate::linkding::{Counts, LinkdingClient};
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
 
@@ -17,22 +18,23 @@ use crate::stdout::outln;
 pub async fn run_doctor(config: &Config) -> Result<()> {
     let mut failed = 0usize;
 
-    match Destination::select(config, None, None) {
-        Ok(destinations) => {
-            for destination in destinations {
-                let label = destination.label();
-                match destination.open(TokenFlag::NotTaken).await {
-                    Ok(open) => outln!("✓ {label} — {} bookmark(s)", open.bookmarks.len()),
-                    Err(e) => {
-                        outln!("✗ {label} — {e:#}");
-                        failed += 1;
-                    }
-                }
+    if config.means_pinboard() {
+        failed += check_pinboard(config).await;
+    }
+    for entry in &config.linkding {
+        let label = entry.label();
+        let counts = match LinkdingClient::new(entry) {
+            Ok(client) => client.counts().await,
+            Err(e) => Err(e),
+        };
+        match counts {
+            Ok(Counts { active, archived }) => {
+                outln!("✓ {label} — {active} bookmark(s), {archived} archived");
             }
-        }
-        Err(e) => {
-            outln!("✗ pinboard — {e:#}");
-            failed += 1;
+            Err(e) => {
+                outln!("✗ {label} — {e:#}");
+                failed += 1;
+            }
         }
     }
 
@@ -64,6 +66,29 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Read every Pinboard account, returning how many checks failed.
+async fn check_pinboard(config: &Config) -> usize {
+    let destinations = match Destination::select(config, None, None) {
+        Ok(destinations) => destinations,
+        Err(e) => {
+            outln!("✗ pinboard — {e:#}");
+            return 1;
+        }
+    };
+    let mut failed = 0;
+    for destination in destinations {
+        let label = destination.label();
+        match destination.open(TokenFlag::NotTaken).await {
+            Ok(open) => outln!("✓ {label} — {} bookmark(s)", open.bookmarks.len()),
+            Err(e) => {
+                outln!("✗ {label} — {e:#}");
+                failed += 1;
+            }
+        }
+    }
+    failed
+}
+
 /// Fetch each configured account through the real job builders, returning how many failed.
 async fn check_accounts<A: SourceAccount>(overrides: &SyncOverrides, config: &Config) -> usize {
     let source = A::SOURCE;
@@ -93,6 +118,7 @@ async fn check_accounts<A: SourceAccount>(overrides: &SyncOverrides, config: &Co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::capturing_stdout;
 
     #[tokio::test]
     async fn doctor_counts_each_destination_it_cannot_check() {
@@ -112,5 +138,18 @@ mod tests {
         .unwrap();
         let error = run_doctor(&one_account).await.unwrap_err();
         assert_eq!(error.to_string(), "1 check(s) failed", "refused unread");
+    }
+
+    /// Only linkding is configured, so the missing Pinboard token is no failure.
+    #[tokio::test]
+    async fn doctor_checks_linkding_entries() {
+        let config = Config::parse("[[linkding]]\nurl = \"http://127.0.0.1:1\"\n").unwrap();
+        let (result, printed) = capturing_stdout(run_doctor(&config)).await;
+        assert_eq!(result.unwrap_err().to_string(), "1 check(s) failed");
+        assert!(
+            printed.contains("✗ linkding — missing linkding token (set a `[[linkding]]` entry's"),
+            "{printed}"
+        );
+        assert!(!printed.contains("pinboard"), "{printed}");
     }
 }

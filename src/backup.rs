@@ -121,7 +121,10 @@ pub struct ExportBookmark {
     pub timestamp: Option<String>,
     pub public: bool,
     pub read_later: bool,
-    /// The key sync dedups on; absent for Pinboard's dump.
+    /// Only from linkding, the one service that archives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    /// The key sync dedups on; absent for a destination's dump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dedup_key: Option<String>,
 }
@@ -136,6 +139,7 @@ impl From<&Bookmark> for ExportBookmark {
             timestamp: b.timestamp.and_then(crate::timefmt::to_rfc3339),
             public: b.public,
             read_later: b.read_later,
+            archived: None,
             dedup_key: None,
         }
     }
@@ -168,7 +172,7 @@ impl BackupDump {
     }
 }
 
-/// A service that can dump what it holds: every source, and Pinboard.
+/// A service that can dump what it holds: every source and destination.
 pub trait BackupSource {
     async fn dump(&self) -> Result<BackupDump, SourceError>;
 }

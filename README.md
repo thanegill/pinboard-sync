@@ -16,6 +16,9 @@ account, then tidies those bookmarks. It reads:
 Each run reads a source, skips what's already on Pinboard, and writes the rest. Pinboard
 is the only state, with no local database, so runs are idempotent and safe to schedule.
 
+It can also back up a [linkding](https://linkding.link) server's bookmarks, but doesn't
+write to one yet.
+
 ## Install
 
 With Nix, which also installs bash/zsh/fish completions, the man page and the example
@@ -48,6 +51,9 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
   account permission **Starring: read**.
 - **HackerNews** needs only your **username**; favorites are public.
 
+Backing up **linkding** needs the server's address and an **API token**, from its Settings
+→ Integrations. The token can also write, though this tool only reads with it.
+
 ### Where secrets come from
 
 A token, cookie or username is set in the [config](#config-file), in one of three ways:
@@ -68,6 +74,7 @@ cookie_file = "/run/secrets/reddit-cookie"
 | Table | Key, each also as `<key>_env` and `<key>_file` | Secret |
 | --- | --- | --- |
 | `[[pinboard]]` | `token`: Pinboard API token (`user:TOKEN`), one per account | yes |
+| `[[linkding]]` | `token`: linkding API token, one per user | yes |
 | `[[reddit]]` | `username`: Reddit user whose saved items to read | no |
 | `[[reddit]]` | `cookie`: `reddit_session` cookie, bare or as `reddit_session=…` | yes |
 | `[[github]]` | `token`: GitHub personal access token | yes |
@@ -109,10 +116,11 @@ pinboard-sync cleanup reddit                  # URLs → configured domain, tags
 pinboard-sync cleanup github                  # canonicalize repo + gist URLs, follow renames
 pinboard-sync cleanup hackernews              # rewrite HN item URLs to the linked article
 
-pinboard-sync doctor                          # check every Pinboard and source account
+pinboard-sync doctor                          # check every account in the config
 
 pinboard-sync backup --all --out ~/snapshots/pinboard-sync
 pinboard-sync backup pinboard --out DIR       # just the Pinboard accounts
+pinboard-sync backup linkding --out DIR       # just the linkding accounts
 pinboard-sync backup reddit main --out DIR    # just one source account
 ```
 
@@ -290,6 +298,8 @@ notes Pinboard stores cut.
 ```
 <dir>/raw/pinboard.json                      # posts/all with meta=yes, every field
 <dir>/raw/pinboard-work.json                 # the same for a `[[pinboard]]` named "work"
+<dir>/raw/linkding.json                      # every bookmark that isn't archived
+<dir>/raw/linkding-archived.json             # every archived one
 <dir>/raw/reddit-main.json                   # every saved.json page envelope
 <dir>/raw/github-personal.json               # every /user/starred entry
 <dir>/raw/github-personal-gists.json         # every /gists/starred entry
@@ -301,11 +311,17 @@ notes Pinboard stores cut.
 
 - `raw/` and `normalized/` come from one read, so they describe the same moment. `raw/`
   keeps every field but isn't byte-for-byte: a service's pages are merged into one file,
-  which sorts object keys. A JSON-array response flattens into one array (GitHub,
-  Pinboard); anything else is one element per page (Reddit, Algolia). HackerNews
+  which sorts object keys. Pages of items flatten into one array (GitHub, Pinboard,
+  linkding); anything else is one element per page (Reddit, Algolia). HackerNews
   favorites are HTML pages joined behind marker comments.
+- linkding's saved page copies, favicons and preview images aren't in the snapshot, only
+  the bookmarks. They are read until two reads in a row find the same ones, up to five
+  times, after which the backup fails and the last snapshot stays. From the third read
+  on, each request asks for a whole list, which the server must start answering within a
+  minute.
 - `normalized/` has one shape for every service: `url`, `title`, `note`, `tags`,
-  `timestamp`, `public`, `read_later` and the source's `dedup_key`.
+  `timestamp`, `public`, `read_later` and the source's `dedup_key`, plus `archived` for
+  linkding, whose `note` is its notes, or its description when it has none.
 - Each run replaces the last snapshot in place, with no history or pruning; point a
   backup tool (git, borg, Time Machine) at the directory for that. Files are written
   atomically at mode 0600, and a body that doesn't parse never overwrites a good file.
@@ -318,22 +334,25 @@ notes Pinboard stores cut.
   rather than overwriting a full snapshot with part of one.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an
   empty one is an error. `backup <target>` runs one service or account, and `--all` every
-  Pinboard account plus every configured account. Backing up a source needs no Pinboard
+  Pinboard account plus every configured account. With `[[linkding]]` entries and no
+  `[[pinboard]]` one, `--all` leaves Pinboard out. Backing up a source needs no Pinboard
   token. `--dry-run` prints the file plan but still fetches everything.
 
 ## What `doctor` does
 
-`doctor` checks every Pinboard account, the backup directory (when one is configured) and
-every configured account, by fetching each source. It prints a ✓ or ✗ line per check and
-exits non-zero if any failed. It checks only the accounts in the config, so an account
-given only by flags isn't checked.
+`doctor` checks every Pinboard account, every `[[linkding]]` entry, the backup directory
+(when one is configured) and every configured account, by fetching each source. It
+prints a ✓ or ✗ line per check and exits non-zero if any failed. It checks only the
+accounts in the config, so an account given only by flags isn't checked. With
+`[[linkding]]` entries and no `[[pinboard]]` one, it leaves Pinboard out.
 
 ## Config file
 
 A TOML file passed with `--config` (or `$PINBOARD_SYNC_CONFIG`) holds an array of
-accounts per source, a `[[pinboard]]` entry per destination, and optional `[hooks]`,
-`[backup]` and `[defaults.<source or destination>]` tables. `pinboard-sync config example`
-prints every key with its default and a note on it, so start from it. Its source is
+accounts per source, a `[[pinboard]]` entry per destination, a `[[linkding]]` entry per
+linkding user to back up, and optional `[hooks]`, `[backup]` and
+`[defaults.<source or destination>]` tables. `pinboard-sync config example` prints every
+key with its default and a note on it, so start from it. Its source is
 [`src/config.example.toml`](src/config.example.toml).
 
 ```sh
@@ -366,8 +385,8 @@ token_file = "/run/secrets/github-token"
 username = "you"
 ```
 
-Every key is optional, and an unknown key is an error. The first of these that sets a
-value wins:
+Every key is optional but a `[[linkding]]` entry's `url`, and an unknown key is an
+error. The first of these that sets a value wins:
 
 1. the flag
 2. the destination's `override` for the source (`github = { … }` above)
@@ -502,8 +521,8 @@ needs a package providing `bin/sh` on each unit's `path`.
 
 ## Troubleshooting
 
-- **Start with `doctor`**, which checks every Pinboard and source account in the
-  config, and `config check` for the config. Add `-v` to see response bodies.
+- **Start with `doctor`**, which checks every account in the config, and `config check`
+  for the config. Add `-v` to see response bodies.
 - **Reddit cookie expired**: the run exits non-zero and the hook fires. Copy a fresh
   `reddit_session` (see [Authentication](#authentication)).
 - **"blocked by network security"**: Reddit's edge refuses some requests even with a

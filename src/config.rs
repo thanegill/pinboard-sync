@@ -28,6 +28,8 @@ pub struct Config {
     #[serde(default, deserialize_with = "pinboard_entries")]
     pub pinboard: Vec<PinboardAccount>,
     #[serde(default)]
+    pub linkding: Vec<LinkdingAccount>,
+    #[serde(default)]
     pub backup: BackupConfig,
     /// What every account of one source, or every entry of one destination, falls back to.
     #[serde(default)]
@@ -193,6 +195,18 @@ pub struct PinboardAccount {
     pub cleanup_stale_to_now: Option<bool>,
     #[serde(default, rename = "override")]
     pub overrides: DestinationOverride,
+}
+
+/// One user of a linkding server, which `backup` and `doctor` read.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkdingAccount {
+    pub name: Option<String>,
+    /// The server's address, such as `https://links.example.com`.
+    pub url: String,
+    pub token: Option<String>,
+    pub token_env: Option<String>,
+    pub token_file: Option<String>,
 }
 
 /// `[defaults.pinboard]`: what every `[[pinboard]]` entry, or the implicit CLI one,
@@ -408,6 +422,10 @@ impl Config {
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
         self.check_secret_settings()?;
         self.check_destination_names()?;
+        for (index, entry) in self.linkding.iter().enumerate() {
+            crate::linkding::parse_server_url(&entry.url)
+                .map_err(|problem| anyhow!("config: `linkding[{index}].url` {problem}"))?;
+        }
         self.check_stale_to_now_cap(&self.reddit)?;
         self.check_stale_to_now_cap(&self.github)?;
         self.check_stale_to_now_cap(&self.hackernews)?;
@@ -470,6 +488,10 @@ impl Config {
             let at = format!("pinboard[{index}]");
             SecretSpec::PINBOARD_TOKEN.check(&at, entry.token_setting())?;
         }
+        for (index, entry) in self.linkding.iter().enumerate() {
+            let at = format!("linkding[{index}]");
+            SecretSpec::LINKDING_TOKEN.check(&at, entry.token_setting())?;
+        }
         for (index, account) in self.reddit.iter().enumerate() {
             let at = format!("{}[{index}]", RedditAccount::SOURCE);
             SecretSpec::REDDIT_USERNAME.check(&at, account.username_setting())?;
@@ -486,20 +508,50 @@ impl Config {
         Ok(())
     }
 
-    /// Error if two destinations answer to one `--destination` name or would back up to the
-    /// same files: an entry with no `name` is `pinboard`, so only one can go without.
+    /// Error if two destinations answer to one name or would back up to the same files. An
+    /// entry with no `name` goes by its kind, so only one of each can do without. Names are
+    /// unique across the kinds, since one `--destination` picks from them all.
     fn check_destination_names(&self) -> Result<()> {
+        let pinboard = if self.means_pinboard() {
+            Destination::all(self)
+        } else {
+            Vec::new()
+        };
+        let names = pinboard
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (format!("pinboard[{index}]"), entry.name()))
+            .chain(
+                self.linkding
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| (format!("linkding[{index}]"), entry.name())),
+            );
         let mut first_with_slug = HashMap::new();
-        for (index, destination) in Destination::all(self).iter().enumerate() {
-            if destination.name().trim().is_empty() {
-                bail!("config: pinboard[{index}].name must not be empty");
+        for (at, name) in names {
+            if name.trim().is_empty() {
+                bail!("config: {at}.name must not be empty");
             }
-            let slug = crate::backup::slug(Some(destination.name()));
-            if let Some(first) = first_with_slug.insert(slug, index) {
+            let slug = crate::backup::slug(Some(name));
+            if let Some(first) = first_with_slug.insert(slug, at.clone()) {
                 bail!(
-                    "config: pinboard[{first}] and pinboard[{index}] have the same name, or \
-                     names that make the same backup file name (an entry with no `name` is \
-                     `pinboard`); give one of them a distinct `name`"
+                    "config: {first} and {at} have the same name, or names that make the same \
+                     backup file name (an entry with no `name` is `pinboard` or `linkding`); \
+                     give one of them a distinct `name`"
+                );
+            }
+        }
+        let stems: Vec<String> = self
+            .linkding
+            .iter()
+            .map(LinkdingAccount::backup_stem)
+            .collect();
+        for (index, stem) in stems.iter().enumerate() {
+            let archived = format!("{stem}-{}", crate::linkding::ARCHIVED_STREAM);
+            if let Some(clash) = stems.iter().position(|other| *other == archived) {
+                bail!(
+                    "config: linkding[{index}]'s archived bookmarks and linkding[{clash}] would \
+                     both back up as `{archived}`; give one of them a distinct `name`"
                 );
             }
         }
@@ -831,6 +883,48 @@ impl PinboardAccount {
     }
 }
 
+impl Config {
+    /// Whether a run means a Pinboard account: with no `[[pinboard]]` entry, the implicit
+    /// one is meant unless linkding is configured instead.
+    pub const fn means_pinboard(&self) -> bool {
+        !self.pinboard.is_empty() || self.linkding.is_empty()
+    }
+}
+
+impl LinkdingAccount {
+    /// The name of an entry that has none of its own.
+    const KIND: &'static str = "linkding";
+
+    pub fn token_setting(&self) -> SecretSetting<'_> {
+        SecretSetting {
+            account: self.name.as_deref(),
+            inline: self.token.as_deref(),
+            env: self.token_env.as_deref(),
+            file: self.token_file.as_deref(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(Self::KIND)
+    }
+
+    /// The label in logs: `linkding[home]`, or `linkding` with no name.
+    pub fn label(&self) -> String {
+        self.name.as_ref().map_or_else(
+            || Self::KIND.to_owned(),
+            |name| format!("{}[{name}]", Self::KIND),
+        )
+    }
+
+    /// The backup file name stem: `linkding-home`, or `linkding` with no name.
+    pub fn backup_stem(&self) -> String {
+        self.name.as_ref().map_or_else(
+            || Self::KIND.to_owned(),
+            |name| format!("{}-{}", Self::KIND, crate::backup::slug(Some(name))),
+        )
+    }
+}
+
 impl RedditAccount {
     pub fn username_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
@@ -884,6 +978,25 @@ impl fmt::Debug for Redacted<'_> {
             Some(_) => f.write_str("Some(<redacted>)"),
             None => f.write_str("None"),
         }
+    }
+}
+
+impl fmt::Debug for LinkdingAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            name,
+            url,
+            token,
+            token_env,
+            token_file,
+        } = self;
+        f.debug_struct("LinkdingAccount")
+            .field("name", name)
+            .field("url", &Redacted(Some(url)))
+            .field("token", &Redacted(token.as_deref()))
+            .field("token_env", &Redacted(token_env.as_deref()))
+            .field("token_file", token_file)
+            .finish()
     }
 }
 

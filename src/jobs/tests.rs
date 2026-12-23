@@ -273,6 +273,15 @@ fn all_run_reports_failed_accounts_and_failed_writes() {
     run.record_write_failures(2);
     let error = run.finish().expect_err("failed writes alone fail the run");
     assert_eq!(error.to_string(), "2 bookmark(s) failed to write");
+
+    let mut run = AllRun::default();
+    run.record_write_failures(3);
+    run.record_left_unwritten(40);
+    let error = run.finish().expect_err("so does stopping early");
+    assert_eq!(
+        error.to_string(),
+        "3 bookmark(s) failed to write; 40 more bookmark(s) not written"
+    );
 }
 
 /// An `--all` run reports each account's failure through the logger, as a single-account

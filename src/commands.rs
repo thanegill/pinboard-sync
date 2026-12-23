@@ -8,7 +8,7 @@ use log::{info, warn};
 
 use crate::bookmark::{AccountState, AccountView, BookmarkStore, CleanupStore, WriteMode};
 use crate::cli::{BackupCmd, CleanupCmd, CleanupSource, DateFlags, SyncCmd, SyncSource};
-use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
+use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
 use crate::destination::{Destination, OpenDestination, TokenFlag};
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
@@ -16,8 +16,8 @@ use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
 use crate::jobs::backup_jobs::{build_backup_plan, BackupJob};
 use crate::jobs::{
-    build_all_jobs, build_jobs, AllRun, Selection, SkippedTarget, SourceAccount, SyncJob,
-    SyncOverrides,
+    build_all_jobs, build_jobs, AllRun, RepeatWith, Selection, SkippedTarget, SourceAccount,
+    SyncJob, SyncOverrides,
 };
 use crate::reddit::cleanup::RedditCleanupOverrides;
 use crate::reddit::model::RedditConfig;
@@ -204,6 +204,20 @@ async fn run_sync_jobs(
             );
         }
         run.record_write_failures(outcome.failed);
+        run.record_left_unwritten(outcome.left);
+        if outcome.tried_once + outcome.left > 0 {
+            let repeat_with = |job: &SyncJob| {
+                let settings = job.settings.on(&destination.tiers).job_settings();
+                match settings.limit {
+                    SyncLimit::Auto => None,
+                    SyncLimit::All => Some(RepeatWith::LimitAll),
+                    SyncLimit::Max(_) => Some(RepeatWith::SameLimit),
+                }
+            };
+            run.repeat_with = run
+                .repeat_with
+                .max(jobs.iter().filter_map(repeat_with).max());
+        }
     }
     run.finish()
 }

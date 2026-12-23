@@ -4,10 +4,10 @@
 
 use std::collections::HashSet;
 
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use time::OffsetDateTime;
 
-use crate::bookmark::{AddOutcome, Bookmark, BookmarkStore, WriteMode};
+use crate::bookmark::{AddError, AddOutcome, Bookmark, BookmarkStore, WriteMode};
 use crate::config::SyncLimit;
 use crate::preview::{self, INDENT};
 use crate::source::{BookmarkDraft, UrlKey};
@@ -90,53 +90,191 @@ pub fn merge_deduped(per_job: Vec<Vec<BookmarkDraft>>) -> Vec<BookmarkDraft> {
 pub struct WriteTally {
     pub written: usize,
     pub failed: usize,
+    /// Those of `failed` that no later success gave a second try.
+    pub tried_once: usize,
+    /// Drafts not tried, once the store was taken to be down.
+    pub left: usize,
 }
 
+/// How many [`AddError::Service`] failures with no success between them it takes to doubt the
+/// store. Going on while it is down would wait out the retries of every draft, and write
+/// newer ones above the failed ones, where a later incremental read never gets to them.
+const MAX_FAILURES_IN_A_ROW: usize = 3;
+
 /// Write `drafts` in turn (the store paces its own calls), or in [`WriteMode::DryRun`] only
-/// print them. One that fails is logged and counted, and the rest still go.
+/// print them.
+///
+/// One the store refuses is logged and counted, and the rest still go. One that fails
+/// because the store isn't working waits until the store takes another, and is then tried a
+/// second and last time, before newer drafts bury it.
+///
+/// [`MAX_FAILURES_IN_A_ROW`] can be a store that is down, or that many bookmarks it never
+/// takes, which every run meets first. The newest draft tells which: if the store takes it,
+/// the writing goes on, else it stops. The newest, since the drafts next in line may be ones
+/// it never takes too, and since its page stays unfinished, so a later read still gets past
+/// it to the ones left.
 pub async fn write_drafts<P: BookmarkStore>(
     store: &P,
     drafts: &[BookmarkDraft],
     mode: WriteMode,
 ) -> WriteTally {
-    let mut outcome = WriteTally::default();
-    for draft in drafts {
-        let bm = &draft.bookmark;
-        if mode.is_dry_run() {
-            outln!("{}", preview::header(&bm.url));
-            outln!("{INDENT}title: {}", bm.title);
-            if !bm.note.is_empty() {
-                outln!("{INDENT}notes: {}", preview::excerpt(&bm.note));
+    let mut tally = WriteTally::default();
+    if mode.is_dry_run() {
+        for draft in drafts {
+            preview_draft(&draft.bookmark);
+        }
+        return tally;
+    }
+
+    let mut untried = drafts.iter().map(|draft| &draft.bookmark);
+    let mut waiting = Vec::new();
+    let mut failures_in_a_row = 0;
+    while let Some(bookmark) = untried.next() {
+        match tally.try_first(store, bookmark, &mut waiting).await {
+            Attempt::Written => {
+                failures_in_a_row = tally.try_again(store, &mut waiting).await;
             }
-            outln!("{INDENT}tags:  {}", preview::tags(&bm.tags));
-            if let Some(dt) = bm.timestamp.and_then(crate::timefmt::to_pinboard_dt) {
-                outln!("{INDENT}date:  {dt}");
-            }
+            Attempt::Failed => failures_in_a_row += 1,
+            Attempt::Settled => {}
+        }
+        if failures_in_a_row < MAX_FAILURES_IN_A_ROW {
             continue;
         }
+        if !tally.takes_newest(store, &mut untried, &mut waiting).await {
+            break;
+        }
+        tally.try_again(store, &mut waiting).await;
+        failures_in_a_row = 0;
+    }
 
-        match store.add(bm).await {
-            Ok(AddOutcome::Written) => {
-                outcome.written += 1;
-                debug!("added {}  [{}]", bm.url, bm.tags.joined());
+    tally.left = untried.len();
+    if tally.left > 0 {
+        error!(
+            "{MAX_FAILURES_IN_A_ROW} writes failed in a row, and then the newest bookmark's, so \
+             {} more were not written",
+            tally.left
+        );
+    }
+    for bookmark in waiting {
+        tally.failed += 1;
+        tally.tried_once += 1;
+        error!("{} was not written", bookmark.url);
+    }
+    tally
+}
+
+/// How a draft's write went, once it is logged and counted.
+enum Attempt {
+    Written,
+    /// Refused or already saved, which says nothing of whether the store can write: the
+    /// linkding client answers the latter from its own read.
+    Settled,
+    /// The store isn't working, or not for this bookmark.
+    Failed,
+}
+
+impl WriteTally {
+    /// Write `bookmark`, adding it to `waiting` if the store isn't working.
+    async fn try_first<'b, P: BookmarkStore>(
+        &mut self,
+        store: &P,
+        bookmark: &'b Bookmark,
+        waiting: &mut Vec<&'b Bookmark>,
+    ) -> Attempt {
+        match store.add(bookmark).await {
+            Ok(outcome) => self.record(bookmark, outcome),
+            Err(AddError::Refused(e)) => {
+                self.record_failure(bookmark, &e);
+                Attempt::Settled
             }
-            Ok(AddOutcome::AlreadyExists) => {
-                info!("{} is already saved; left as it is", bm.url);
-            }
-            Ok(AddOutcome::Unconfirmed) => {
-                info!(
-                    "{} is saved, by an earlier attempt at this write or since the run began; \
-                     left as it is",
-                    bm.url
-                );
-            }
-            Err(e) => {
-                outcome.failed += 1;
-                error!("adding bookmark {}: {e:#}", bm.url);
+            Err(AddError::Service(e)) => {
+                warn!("adding bookmark {}: {e:#}", bookmark.url);
+                waiting.push(bookmark);
+                Attempt::Failed
             }
         }
     }
-    outcome
+
+    /// Give each of `waiting` its last try, oldest first. Returns how many failed since the
+    /// last one written.
+    async fn try_again<P: BookmarkStore>(
+        &mut self,
+        store: &P,
+        waiting: &mut Vec<&Bookmark>,
+    ) -> usize {
+        let mut failures_in_a_row = 0;
+        for bookmark in waiting.drain(..) {
+            match store.add(bookmark).await {
+                Ok(outcome) => {
+                    if let Attempt::Written = self.record(bookmark, outcome) {
+                        failures_in_a_row = 0;
+                    }
+                }
+                Err(AddError::Refused(e)) => self.record_failure(bookmark, &e),
+                Err(AddError::Service(e)) => {
+                    self.record_failure(bookmark, &e);
+                    warn!(
+                        "later runs may not reach {}, but one with `--limit all` will",
+                        bookmark.url
+                    );
+                    failures_in_a_row += 1;
+                }
+            }
+        }
+        failures_in_a_row
+    }
+
+    /// Whether the store takes the newest of `untried`, going on to the next newest while the
+    /// answer doesn't tell.
+    async fn takes_newest<'b, P: BookmarkStore>(
+        &mut self,
+        store: &P,
+        untried: &mut impl DoubleEndedIterator<Item = &'b Bookmark>,
+        waiting: &mut Vec<&'b Bookmark>,
+    ) -> bool {
+        while let Some(bookmark) = untried.next_back() {
+            match self.try_first(store, bookmark, waiting).await {
+                Attempt::Written => return true,
+                Attempt::Failed => return false,
+                Attempt::Settled => {}
+            }
+        }
+        false
+    }
+
+    fn record(&mut self, bookmark: &Bookmark, outcome: AddOutcome) -> Attempt {
+        let url = &bookmark.url;
+        match outcome {
+            AddOutcome::Written => {
+                self.written += 1;
+                debug!("added {url}  [{}]", bookmark.tags.joined());
+                return Attempt::Written;
+            }
+            AddOutcome::AlreadyExists => info!("{url} is already saved; left as it is"),
+            AddOutcome::Unconfirmed => info!(
+                "{url} is saved, by an earlier attempt at this write or since the run began; \
+                 left as it is"
+            ),
+        }
+        Attempt::Settled
+    }
+
+    fn record_failure(&mut self, bookmark: &Bookmark, error: &anyhow::Error) {
+        self.failed += 1;
+        error!("adding bookmark {}: {error:#}", bookmark.url);
+    }
+}
+
+fn preview_draft(bookmark: &Bookmark) {
+    outln!("{}", preview::header(&bookmark.url));
+    outln!("{INDENT}title: {}", bookmark.title);
+    if !bookmark.note.is_empty() {
+        outln!("{INDENT}notes: {}", preview::excerpt(&bookmark.note));
+    }
+    outln!("{INDENT}tags:  {}", preview::tags(&bookmark.tags));
+    if let Some(dt) = bookmark.timestamp.and_then(crate::timefmt::to_pinboard_dt) {
+        outln!("{INDENT}date:  {dt}");
+    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,9 @@ use log::{debug, info};
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
-use crate::bookmark::{AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome};
+use crate::bookmark::{
+    AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+};
 use crate::config::{Config, PinboardAccount, PinboardDefaults};
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
@@ -228,7 +230,7 @@ impl BackupSource for DestinationClient {
 }
 
 impl BookmarkStore for DestinationClient {
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         match self {
             Self::Pinboard(c) => c.add(b).await,
         }

@@ -41,6 +41,9 @@ All notable changes to this project are documented here. The format is based on
 ### Fixed
 
 - `sync` no longer overwrites a bookmark saved by hand while it was running.
+- `sync` no longer loses the bookmarks a failing Pinboard didn't take: it retries a
+  failure right after the next success, and after three in a row goes on only if Pinboard
+  takes the newest one.
 
 ## [0.7.0] - 2026-11-11
 

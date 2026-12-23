@@ -391,6 +391,17 @@ pub struct AllRun {
     /// The labels of the destinations that couldn't be read.
     pub unreachable: Vec<String>,
     pub write_failed: usize,
+    pub left_unwritten: usize,
+    /// The limit to repeat the run with, if it left bookmarks that an `auto` one may not
+    /// get to.
+    pub repeat_with: Option<RepeatWith>,
+}
+
+/// The greater covers the lesser, for a run whose sources had different limits.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RepeatWith {
+    SameLimit,
+    LimitAll,
 }
 
 impl AllRun {
@@ -426,6 +437,11 @@ impl AllRun {
         self.write_failed += count;
     }
 
+    /// Count new bookmarks not tried, for a destination that kept failing, already logged.
+    pub const fn record_left_unwritten(&mut self, count: usize) {
+        self.left_unwritten += count;
+    }
+
     /// The run's verdict, naming every kind of failure it had.
     pub fn finish(self) -> Result<()> {
         let mut failures = Vec::new();
@@ -438,8 +454,23 @@ impl AllRun {
         if self.write_failed > 0 {
             failures.push(format!("{} bookmark(s) failed to write", self.write_failed));
         }
+        if self.left_unwritten > 0 {
+            failures.push(format!(
+                "{} more bookmark(s) not written",
+                self.left_unwritten
+            ));
+        }
         if failures.is_empty() {
             return Ok(());
+        }
+        match self.repeat_with {
+            None => {}
+            Some(RepeatWith::SameLimit) => {
+                failures.push("run again with the same limit".to_owned());
+            }
+            Some(RepeatWith::LimitAll) => {
+                failures.push("run again with `--limit all`".to_owned());
+            }
         }
         bail!("{}", failures.join("; "))
     }

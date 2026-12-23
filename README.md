@@ -178,13 +178,20 @@ Reddit caps any listing at about 1000 items.
 default, stops reading a source at the first page with nothing new, so a caught-up run
 reads one page per source (one each for HN stories and comments, and for GitHub stars
 and gists). `all` reads every page. A number `N` caps the run at N new bookmarks and
-reads every page; `0` is rejected. New items are written oldest first, so the next run
-finishes one that was interrupted. `auto` has known limits, all fixed by one
-`sync <source> --limit all`:
+reads every page; `0` is rejected. New items are written oldest first, so an interrupted
+`auto` run is finished by the next one. When three writes in a row fail because the
+destination isn't working, `sync` tries the newest item. If that is written, it goes on
+with the rest; if not, it writes no more to that destination and the run fails. `auto` has
+known limits, and `sync <source> --limit all` reads past them:
 
 - An older item you deleted from Pinboard is not added back.
-- If a write fails and a page's worth of newer items in the same run succeed, later runs
-  don't reach the failed item.
+- `sync` retries a failed write once, right after the next one that succeeds. If that fails
+  too, later runs don't reach the item once a page's worth of newer ones is written. The
+  log names it.
+- A run that adds items older than a page already on Pinboard, such as a first
+  `--limit all`, isn't finished by the next `auto` run if it is cut short, since that one
+  can stop at the page. Its error says to use `--limit all` again. With a number, run it
+  again with the same one.
 - A page whose items are all on Pinboard already stops the read, even when older items
   below it are missing. That happens on a first sync whose newest items you saved by
   hand or with another tool, or when such items move above an unwritten one.

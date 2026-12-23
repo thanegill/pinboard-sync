@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use log::warn;
+use reqwest::StatusCode;
 use time::OffsetDateTime;
 use url::Url;
 
@@ -65,7 +66,7 @@ impl Bookmark {
 pub trait BookmarkStore {
     /// Add a new bookmark, leaving one already at its URL as it is; a `None` `timestamp`
     /// lets Pinboard date it now.
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome>;
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError>;
     /// Re-add an existing bookmark with normalized fields, as [`Self::fit`] keeps it, or
     /// write nothing when the store refuses it as too long.
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
@@ -192,6 +193,31 @@ pub enum AddOutcome {
     /// The store held its URL when the write was retried: saved since the run read it, or by
     /// an earlier attempt whose answer was lost.
     Unconfirmed,
+}
+
+/// Why a store could not add a bookmark. An error no one classified is a [`Self::Service`]
+/// one, which `sync` tries again.
+#[derive(Debug, thiserror::Error)]
+pub enum AddError {
+    /// The store won't take this bookmark, though it may take the next.
+    #[error(transparent)]
+    Refused(anyhow::Error),
+    /// The store isn't working, so the next bookmark may fail as well.
+    #[error(transparent)]
+    Service(#[from] anyhow::Error),
+}
+
+impl AddError {
+    /// `error`, for a write answered `status`: a refusal when that is about what was sent.
+    pub fn for_status(status: StatusCode, error: anyhow::Error) -> Self {
+        match status {
+            StatusCode::BAD_REQUEST
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::URI_TOO_LONG
+            | StatusCode::UNPROCESSABLE_ENTITY => Self::Refused(error),
+            _ => Self::Service(error),
+        }
+    }
 }
 
 /// What a store did with a rewrite of a stored bookmark.
@@ -404,7 +430,7 @@ impl<P> AccountState for CleanupStore<'_, P> {
 }
 
 impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         let added = if self.mode.is_dry_run() {
             AddOutcome::Written
         } else {

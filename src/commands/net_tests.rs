@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use crate::bookmark::Bookmark;
 use crate::config::WriteSettings;
@@ -262,7 +265,7 @@ async fn a_sync_writes_each_destination_what_it_lacks_with_its_own_settings() {
         server
     };
     let (first, second) = (
-        server_answering("something went wrong").await,
+        server_answering("must provide title").await,
         server_answering("done").await,
     );
     let mut public = destination_at(&second, &[]);
@@ -428,6 +431,224 @@ async fn a_sync_still_writes_the_destinations_it_could_read() {
             urls_sent(server, "/posts/add").await,
             ["https://github.com/o/r"]
         );
+    }
+}
+
+/// A sync of the stars `github` lists.
+fn stars_job(github: &MockServer, config: &Config) -> SyncJob {
+    SyncJob {
+        client: crate::jobs::SourceClient::GitHub(GitHubClient::with_base_url(
+            "tok".into(),
+            GitHubConfig::stars_only(),
+            github.uri(),
+        )),
+        label: "github".into(),
+        hook: None,
+        settings: SourceTiers::new::<GitHubAccount>(WriteSettings::default(), None, config),
+    }
+}
+
+/// A star `o/N` for each of `numbers`, newest first, 10 to a page.
+async fn github_with_stars(numbers: std::ops::RangeInclusive<usize>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(move |request: &wiremock::Request| {
+            let mut query = request.url.query_pairs();
+            let page: usize = query
+                .find(|(key, _)| key == "page")
+                .map_or(1, |(_, page)| page.parse().unwrap());
+            let stars: Vec<_> = numbers
+                .clone()
+                .skip((page - 1) * 10)
+                .take(10)
+                .map(|number| {
+                    serde_json::json!({
+                        "starred_at": "2024-01-01T00:00:00Z",
+                        "repo": {
+                            "full_name": format!("o/{number}"),
+                            "html_url": format!("https://github.com/o/{number}"),
+                        }
+                    })
+                })
+                .collect();
+            let answer = ResponseTemplate::new(200).set_body_json(stars);
+            if page * 10 >= numbers.clone().count() {
+                return answer;
+            }
+            let next = format!("<https://api.github.com/user/starred?page={}>", page + 1);
+            answer.insert_header("Link", format!("{next}; rel=\"next\""))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// What a server holds, and when it answers 500.
+#[derive(Default)]
+struct FlakyStore {
+    held: Vec<String>,
+    /// Each starts once this many bookmarks are held, and ends after this many requests.
+    outages: Vec<(usize, usize)>,
+    /// The URLs it never takes.
+    broken: Vec<String>,
+}
+
+impl FlakyStore {
+    /// Whether it took `url`.
+    fn take(&mut self, url: &str) -> bool {
+        let held = self.held.len();
+        let outage = self
+            .outages
+            .iter_mut()
+            .find(|(starts_at, failures_left)| *starts_at == held && *failures_left > 0);
+        if let Some((_, failures_left)) = outage {
+            *failures_left -= 1;
+            return false;
+        }
+        let is_taken = !self.broken.iter().any(|broken| broken == url);
+        if is_taken {
+            self.held.push(url.to_owned());
+        }
+        is_taken
+    }
+}
+
+/// A Pinboard writing to `store`.
+async fn flaky_pinboard(store: Arc<Mutex<FlakyStore>>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/posts/add"))
+        .respond_with(move |request: &wiremock::Request| {
+            let mut query = request.url.query_pairs();
+            let url = query.find(|(key, _)| key == "url").unwrap().1;
+            if store.lock().unwrap().take(&url) {
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "result_code": "done" }))
+            } else {
+                ResponseTemplate::new(500)
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A run of the stars in `numbers` to a Pinboard writing to `store`.
+async fn sync_stars(
+    numbers: std::ops::RangeInclusive<usize>,
+    store: &Arc<Mutex<FlakyStore>>,
+    config: &Config,
+) -> (String, Vec<String>) {
+    let github = github_with_stars(numbers).await;
+    let server = flaky_pinboard(Arc::clone(store)).await;
+    let held: Vec<_> = {
+        let store = store.lock().unwrap();
+        store.held.iter().map(|url| stored_at(url)).collect()
+    };
+    let job = stars_job(&github, config);
+    let destination = [destination_at(&server, &held)];
+    let run = run_sync_jobs(vec![job], AllRun::default(), &destination, WriteMode::Live);
+    let run = Box::pin(crate::http::recording_waits(run));
+    let ((result, _), logs) = crate::test_support::capturing_logs(run).await;
+    let verdict = result.map_or_else(|e| e.to_string(), |()| "ok".into());
+    (verdict, logs)
+}
+
+/// Each write takes 5 failed attempts to give up on. The store works again after each
+/// outage, so a run that went on would write whole pages above what failed, and later runs
+/// stop there.
+#[tokio::test]
+async fn no_star_is_left_out_for_good_by_a_store_that_fails_for_a_while() {
+    const ATTEMPTS: usize = 5;
+    for (outages, held_after_first, verdict) in [
+        (vec![(3, 2 * ATTEMPTS)], 25, "ok"),
+        (vec![(3, 3 * ATTEMPTS)], 25, "ok"),
+        (
+            vec![(3, 4 * ATTEMPTS)],
+            3,
+            "4 bookmark(s) failed to write; 18 more bookmark(s) not written",
+        ),
+        (
+            vec![(3, ATTEMPTS), (4, 4 * ATTEMPTS)],
+            4,
+            "4 bookmark(s) failed to write; 17 more bookmark(s) not written",
+        ),
+        (
+            vec![(3, ATTEMPTS), (20, 4 * ATTEMPTS)],
+            20,
+            "4 bookmark(s) failed to write; 1 more bookmark(s) not written",
+        ),
+    ] {
+        let store = Arc::new(Mutex::new(FlakyStore {
+            outages: outages.clone(),
+            ..Default::default()
+        }));
+        let (first, _) = sync_stars(1..=25, &store, &Config::default()).await;
+        assert_eq!(first, verdict);
+        assert_eq!(store.lock().unwrap().held.len(), held_after_first);
+
+        let (second, _) = sync_stars(1..=25, &store, &Config::default()).await;
+        assert_eq!(second, "ok");
+        let held = distinct_held(&store);
+        assert_eq!(held.len(), 25, "after {outages:?}");
+    }
+}
+
+fn distinct_held(store: &Mutex<FlakyStore>) -> HashSet<String> {
+    store.lock().unwrap().held.iter().cloned().collect()
+}
+
+/// 3 stars arrive before each run but the first.
+#[tokio::test]
+async fn stars_a_store_never_takes_hold_up_no_others() {
+    for broken in [
+        vec![10, 9, 8],
+        vec![25, 17, 10],
+        vec![25, 24, 17, 16, 10, 9],
+    ] {
+        let url = |number: usize| format!("https://github.com/o/{number}");
+        let broken: Vec<_> = broken.iter().map(|&number| url(number)).collect();
+        let store = Arc::new(Mutex::new(FlakyStore {
+            broken: broken.clone(),
+            ..Default::default()
+        }));
+        for newest in [7, 4, 1] {
+            let (verdict, logs) = sync_stars(newest..=25, &store, &Config::default()).await;
+            let failed = broken.len();
+            assert_eq!(verdict, format!("{failed} bookmark(s) failed to write"));
+            let mut wanted: HashSet<_> = (newest..=25).map(url).collect();
+            for url in &broken {
+                wanted.remove(url);
+                let named = format!("ERROR adding bookmark {url}:");
+                assert!(logs.iter().any(|line| line.starts_with(&named)), "{url}");
+            }
+            assert_eq!(distinct_held(&store), wanted);
+        }
+    }
+}
+
+/// An `all` run repeated as `auto` could stop at a page that was there before it. A number
+/// reads every page each time.
+#[tokio::test]
+async fn a_stopped_run_says_which_limit_to_repeat_it_with_unless_it_was_ordinary() {
+    for (limit, advice) in [
+        ("\"auto\"", ""),
+        ("\"all\"", "; run again with `--limit all`"),
+        ("20", "; run again with the same limit"),
+    ] {
+        let config = Config::parse(&format!("[defaults.github]\nlimit = {limit}")).unwrap();
+        let store = Arc::new(Mutex::new(FlakyStore {
+            outages: vec![(0, usize::MAX)],
+            ..Default::default()
+        }));
+        let (verdict, _) = sync_stars(1..=20, &store, &config).await;
+        let stopped = "4 bookmark(s) failed to write; 16 more bookmark(s) not written";
+        assert_eq!(verdict, format!("{stopped}{advice}"));
+
+        store.lock().unwrap().outages.clear();
+        let (verdict, _) = sync_stars(1..=20, &store, &config).await;
+        assert_eq!(verdict, "ok");
     }
 }
 

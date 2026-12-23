@@ -65,7 +65,7 @@ async fn add_error_body_does_not_leak_the_token() {
         .await;
 
     let err = leak_client(&server).add(&post()).await.unwrap_err();
-    assert_error_hides_secret(&err, "posts/add", "400 Bad Request");
+    assert_error_hides_secret(&err.into(), "posts/add", "400 Bad Request");
 }
 
 #[tokio::test]
@@ -1304,4 +1304,42 @@ mod under_a_lower_limit {
 
         assert_refused_once(&server, "https://c.example/", "https://c.example/").await;
     }
+}
+
+/// `sync` stops for a Pinboard that isn't working, and goes on past a refused bookmark.
+#[tokio::test]
+async fn an_add_tells_a_refused_bookmark_from_a_failing_pinboard() {
+    use crate::bookmark::AddError;
+
+    let code = |code: &str| ResponseTemplate::new(200).set_body_json(json!({"result_code": code}));
+    for (response, is_refusal) in [
+        (code("must provide title"), true),
+        (ResponseTemplate::new(400), true),
+        (ResponseTemplate::new(414), true),
+        (code("something went wrong"), false),
+        (ResponseTemplate::new(401), false),
+        (ResponseTemplate::new(403), false),
+        (ResponseTemplate::new(404), false),
+        (ResponseTemplate::new(429), false),
+        (ResponseTemplate::new(500), false),
+        (ResponseTemplate::new(200).set_body_string("<p>Down"), false),
+    ] {
+        let case = format!("{response:?}");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let (added, _) = crate::http::recording_waits(client.add(&post())).await;
+        let error = added.unwrap_err();
+        assert_eq!(matches!(error, AddError::Refused(_)), is_refusal, "{case}");
+    }
+
+    let unsendable = Bookmark {
+        title: "t".repeat(9000),
+        ..post()
+    };
+    let error = client(&MockServer::start().await).add(&unsendable).await;
+    assert!(matches!(error, Err(AddError::Refused(_))), "{error:?}");
 }

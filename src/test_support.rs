@@ -14,7 +14,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    AccountView, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, UpdateOutcome, WriteMode,
+    AccountView, AddOutcome, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, UpdateOutcome,
+    WriteMode,
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
@@ -521,7 +522,7 @@ impl BookmarkStore for FakePinboard {
         self.trimming_client().can_write(b)
     }
 
-    async fn add(&self, b: &Bookmark) -> Result<()> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
         let b = &self.as_sent(b);
         if self.fail_add_urls.contains(b.url.as_str()) {
             return Err(anyhow!("simulated add failure for {}", b.url));
@@ -534,7 +535,7 @@ impl BookmarkStore for FakePinboard {
             dt: bookmark_dt(b),
         });
         self.ops.borrow_mut().push(Op::Write(b.clone()));
-        Ok(())
+        Ok(AddOutcome::Written)
     }
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         let b = &self.as_sent(b);

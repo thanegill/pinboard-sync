@@ -63,8 +63,9 @@ impl Bookmark {
 /// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
 /// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
-    /// Add a new bookmark; a `None` `timestamp` lets Pinboard date it now.
-    async fn add(&self, b: &Bookmark) -> Result<()>;
+    /// Add a new bookmark, leaving one already at its URL as it is; a `None` `timestamp`
+    /// lets Pinboard date it now.
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome>;
     /// Re-add an existing bookmark with normalized fields, as [`Self::fit`] keeps it, or
     /// write nothing when the store refuses it as too long.
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
@@ -180,6 +181,17 @@ pub fn warn_note_cut<S: BookmarkStore>(store: &S, url: &Url, from: &str, to: &st
         from.len(),
         to.len()
     );
+}
+
+/// What a store did with a new bookmark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddOutcome {
+    Written,
+    /// The store already held its URL, saved since the run read it: nothing was written.
+    AlreadyExists,
+    /// The store held its URL when the write was retried: saved since the run read it, or by
+    /// an earlier attempt whose answer was lost.
+    Unconfirmed,
 }
 
 /// What a store did with a rewrite of a stored bookmark.
@@ -392,12 +404,16 @@ impl<P> AccountState for CleanupStore<'_, P> {
 }
 
 impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
-    async fn add(&self, b: &Bookmark) -> Result<()> {
-        if !self.mode.is_dry_run() {
-            self.inner.add(b).await?;
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+        let added = if self.mode.is_dry_run() {
+            AddOutcome::Written
+        } else {
+            self.inner.add(b).await?
+        };
+        if added == AddOutcome::Written {
+            self.view.borrow_mut().insert(b);
         }
-        self.view.borrow_mut().insert(b);
-        Ok(())
+        Ok(added)
     }
 
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {

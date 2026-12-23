@@ -3,13 +3,15 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
 use serde::Deserialize;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
-use crate::bookmark::{warn_note_cut, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome};
+use crate::bookmark::{
+    warn_note_cut, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+};
 use crate::http::{
     answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
     REDACTED, USER_AGENT,
@@ -27,7 +29,7 @@ const BACKOFF: LinearBackoff = LinearBackoff::new(5, RATE_LIMIT);
 /// The budget `extended` (the notes) is trimmed to: `posts/add` is a GET, so this is the
 /// whole encoded URL, scheme and host included. Other fields are never trimmed; when they
 /// alone are over it, see [`PinboardClient::fit_extended`]. The margin under
-/// [`PINBOARD_URL_LIMIT`] absorbs a small change on Pinboard's side, and [`OnTooLong`]
+/// [`PINBOARD_URL_LIMIT`] absorbs a small change on Pinboard's side, and [`Purpose`]
 /// decides a 414 anyway.
 const MAX_URL_BYTES: usize = 8100;
 /// The longest `posts/add` URL Pinboard takes, encoded, scheme and host included: its nginx
@@ -38,15 +40,31 @@ const MIN_URL_BYTES: usize = 500;
 /// Ends a trimmed `extended`, so the cut shows in the bookmark.
 pub const TRUNCATION_MARKER: &str = "… [truncated]";
 
-/// What `posts/add` does on a 414 anyway.
-#[derive(Clone, Copy)]
-enum OnTooLong {
-    /// Halve the budget and retry ([`halved`]): a new bookmark has nothing stored to lose.
-    Halve,
-    /// Write nothing: a note shorter than `fit` keeps would cut text the store accepted,
-    /// and a merge judged against the longer note would then delete what it absorbed.
-    Refuse,
+/// What a `posts/add` is for, which decides its `replace` and what it does on a 414 anyway.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A new bookmark: one saved at its URL since the run read the account is kept
+    /// (`replace=no`). On a 414, halve the budget and retry ([`halved`]), since nothing
+    /// stored can be lost.
+    Add,
+    /// A rewrite of a stored one (`replace=yes`). On a 414, write nothing: a note shorter
+    /// than `fit` keeps would cut text the store accepted, and a merge judged against the
+    /// longer note would then delete what it absorbed.
+    Update,
 }
+
+/// What came of a `posts/add`.
+enum PostOutcome {
+    Written,
+    TooLong,
+    /// Refused by `replace=no`.
+    AlreadyExists,
+    /// Refused by `replace=no` on a retry, so an earlier attempt may have written it.
+    Unconfirmed,
+}
+
+/// The `result_code` of a `replace=no` for a URL the account holds.
+const ALREADY_EXISTS: &str = "item already exists";
 
 /// Half of `budget`, or `None` below [`MIN_URL_BYTES`].
 fn halved(budget: usize) -> Option<usize> {
@@ -55,13 +73,13 @@ fn halved(budget: usize) -> Option<usize> {
 }
 
 /// `post_add` giving up the write to `url`, unsent, for `why`.
-fn unfittable(url: &Url, why: &str, too_long: OnTooLong) -> Result<UpdateOutcome> {
-    match too_long {
-        OnTooLong::Refuse => {
+fn unfittable(url: &Url, why: &str, purpose: Purpose) -> Result<PostOutcome> {
+    match purpose {
+        Purpose::Update => {
             debug!("{url}: {why}; nothing written");
-            Ok(UpdateOutcome::TooLong)
+            Ok(PostOutcome::TooLong)
         }
-        OnTooLong::Halve => Err(anyhow!("{why}")),
+        Purpose::Add => Err(anyhow!("{why}")),
     }
 }
 
@@ -215,18 +233,18 @@ impl PinboardClient {
         Ok(wire_to_bookmarks(wire))
     }
 
-    /// `posts/add` with `replace=yes`, `public`/`read_later` as `shared`/`toread` and
-    /// `timestamp` as `dt`, and `extended` trimmed to fit ([`Self::fitted_note`]); a 414 is
-    /// `too_long`'s call. Nothing is sent ([`unfittable`]) when the URL is over the limit
+    /// `posts/add` with `public`/`read_later` as `shared`/`toread`, `timestamp` as `dt`, and
+    /// `extended` trimmed to fit ([`Self::fitted_note`]); `replace` and what a 414 does are
+    /// `purpose`'s call. Nothing is sent ([`unfittable`]) when the URL is over the limit
     /// even with no note.
-    async fn post_add(&self, b: &Bookmark, too_long: OnTooLong) -> Result<UpdateOutcome> {
+    async fn post_add(&self, b: &Bookmark, purpose: Purpose) -> Result<PostOutcome> {
         if let Err(too_long_to_send) = self.can_write(b) {
             let why = format!(
                 "the posts/add URL without the note is {} bytes, over Pinboard's {}-byte \
                  limit, so cutting the note can't fit it",
                 too_long_to_send.without_note, too_long_to_send.limit
             );
-            return unfittable(&b.url, &why, too_long);
+            return unfittable(&b.url, &why, purpose);
         }
         let tags = b.tags.joined();
         let dt = b.timestamp.and_then(crate::timefmt::to_pinboard_dt);
@@ -240,6 +258,8 @@ impl PinboardClient {
             let extended = self.fitted_note(b, budget);
             let mut params = fixed.clone();
             params.push(("extended", extended.as_str()));
+            let replace = if purpose == Purpose::Add { "no" } else { "yes" };
+            params.push(("replace", replace));
 
             let resp = self
                 .http
@@ -247,45 +267,53 @@ impl PinboardClient {
                 .await?;
 
             if resp.status() == reqwest::StatusCode::URI_TOO_LONG {
-                match (too_long, halved(budget)) {
-                    (OnTooLong::Refuse, _) => {
+                match (purpose, halved(budget)) {
+                    (Purpose::Update, _) => {
                         debug!("posts/add for {} was too long; nothing written", b.url);
-                        return Ok(UpdateOutcome::TooLong);
+                        return Ok(PostOutcome::TooLong);
                     }
-                    (OnTooLong::Halve, Some(half)) if measured_without_note > half => {
+                    (Purpose::Add, Some(half)) if measured_without_note > half => {
                         let why = format!(
                             "the posts/add fields other than the note measure \
                              {measured_without_note} bytes, over the next {half}-byte budget, \
                              so a smaller budget can't shorten the URL"
                         );
-                        return unfittable(&b.url, &why, too_long).with_context(|| {
+                        return unfittable(&b.url, &why, purpose).with_context(|| {
                             format!("Pinboard answered 414 at a {budget}-byte budget")
                         });
                     }
-                    (OnTooLong::Halve, Some(half)) => {
+                    (Purpose::Add, Some(half)) => {
                         budget = half;
                         continue;
                     }
-                    (OnTooLong::Halve, None) => {}
+                    (Purpose::Add, None) => {}
                 }
             }
             if !resp.status().is_success() {
                 return Err(self.status_error(&endpoint, resp).await);
             }
+            let retried = answered_a_retry(&resp);
             let parsed: AddResponse = resp
                 .json()
                 .await
                 .context("parsing Pinboard posts/add response")?;
-            parsed.into_result("Pinboard posts/add failed", &self.auth_token)?;
+            let posted = if parsed.result_code != ALREADY_EXISTS {
+                parsed.into_result("Pinboard posts/add failed", &self.auth_token)?;
+                PostOutcome::Written
+            } else if retried {
+                PostOutcome::Unconfirmed
+            } else {
+                return Ok(PostOutcome::AlreadyExists);
+            };
             // Once the trim is final: a warning per halved budget would read like several
             // notes were cut. `cleanup` warns itself of notes `fit` already cut.
             warn_note_cut(self, &b.url, &b.note, &extended);
-            return Ok(UpdateOutcome::Written);
+            return Ok(posted);
         }
     }
 
-    /// Every `posts/add` param except `extended`, none of them trimmed. `tags` and `dt` are
-    /// `b`'s, rendered; with no `dt` the param is left out.
+    /// Every `posts/add` param except `extended` and `replace`, none of them trimmed. `tags`
+    /// and `dt` are `b`'s, rendered; with no `dt` the param is left out.
     fn add_params<'a>(
         &'a self,
         b: &'a Bookmark,
@@ -296,7 +324,6 @@ impl PinboardClient {
             ("url", b.url.as_str()),
             ("description", b.title.as_str()),
             ("tags", tags),
-            ("replace", "yes"),
             ("shared", if b.public { "yes" } else { "no" }),
             ("toread", if b.read_later { "yes" } else { "no" }),
             ("auth_token", self.auth_token.as_str()),
@@ -337,6 +364,8 @@ impl PinboardClient {
     fn add_url_len(&self, fixed: &[(&str, &str)], extended: &str) -> usize {
         let mut params = fixed.to_vec();
         params.push(("extended", extended));
+        // `yes` for either purpose, so `sync` cuts a note where `cleanup` would.
+        params.push(("replace", "yes"));
         self.http
             .get(self.url("posts/add"))
             .query(&params)
@@ -509,12 +538,23 @@ impl BookmarkStore for PinboardClient {
         parsed.into_result("Pinboard posts/delete failed", &self.auth_token)
     }
 
-    async fn add(&self, b: &Bookmark) -> Result<()> {
-        self.post_add(b, OnTooLong::Halve).await.map(drop)
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+        match self.post_add(b, Purpose::Add).await? {
+            PostOutcome::Written => Ok(AddOutcome::Written),
+            PostOutcome::AlreadyExists => Ok(AddOutcome::AlreadyExists),
+            PostOutcome::Unconfirmed => Ok(AddOutcome::Unconfirmed),
+            PostOutcome::TooLong => bail!("too long to send"),
+        }
     }
 
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
-        self.post_add(b, OnTooLong::Refuse).await
+        match self.post_add(b, Purpose::Update).await? {
+            PostOutcome::Written => Ok(UpdateOutcome::Written),
+            PostOutcome::TooLong => Ok(UpdateOutcome::TooLong),
+            PostOutcome::AlreadyExists | PostOutcome::Unconfirmed => {
+                bail!("Pinboard would not replace {}", b.url)
+            }
+        }
     }
 
     fn fit(&self, mut b: Bookmark) -> Bookmark {
@@ -706,7 +746,6 @@ mod tests {
         ),
         ("description", "A representative post title"),
         ("tags", "reddit subreddit:autisticwithadhd"),
-        ("replace", "yes"),
         ("shared", "no"),
         ("toread", "no"),
         ("auth_token", "user:tok"),
@@ -717,6 +756,7 @@ mod tests {
     fn url_len(c: &PinboardClient, extended: &str) -> usize {
         let mut params = FIXED.to_vec();
         params.push(("extended", extended));
+        params.push(("replace", "yes"));
         c.http
             .get(c.url("posts/add"))
             .query(&params)

@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format is based on
   `redditCookieFile`, `githubTokenFile` and `hnUsernameFile`: set the `*_file` key in
   `settings`.
 
+### Fixed
+
+- `sync` no longer overwrites a bookmark saved by hand while it was running.
+
 ## [0.7.0] - 2026-11-11
 
 ### Added

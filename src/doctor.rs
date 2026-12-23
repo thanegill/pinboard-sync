@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::jobs::{
-    build_job, open_pinboard, warn_shared_env_secrets, SourceAccount, SyncOverrides,
+    build_job, open_destination, warn_shared_env_secrets, SourceAccount, SyncOverrides,
 };
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
@@ -18,7 +18,7 @@ use crate::stdout::outln;
 pub async fn run_doctor(config: &Config) -> Result<()> {
     let mut failed = 0usize;
 
-    match open_pinboard(None, config).await {
+    match open_destination(None, config).await {
         Ok((_, bms)) => outln!("✓ pinboard — {} bookmark(s)", bms.len()),
         Err(e) => {
             outln!("✗ pinboard — {e:#}");

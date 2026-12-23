@@ -60,8 +60,8 @@ impl Bookmark {
     }
 }
 
-/// The writes the sync and cleanup loops make. Reading is not part of it: a run reads
-/// `posts/all` once, through `PinboardClient::all`, before any loop starts.
+/// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
+/// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
     /// Add a new bookmark; a `None` `timestamp` lets Pinboard date it now.
     async fn add(&self, b: &Bookmark) -> Result<()>;

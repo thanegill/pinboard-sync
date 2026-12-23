@@ -6,6 +6,7 @@ mod cleanup_pass;
 mod cli;
 mod commands;
 mod config;
+mod destination;
 mod doctor;
 mod domains;
 mod dotenv;

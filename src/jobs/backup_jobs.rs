@@ -13,8 +13,8 @@ use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
 use crate::cli::{BackupCmd, BackupTarget};
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount};
+use crate::destination::DestinationClient;
 use crate::hook::on_auth_failure_from_env;
-use crate::pinboard::PinboardClient;
 use crate::secrets::{resolve_pinboard_token, SecretSpec};
 use crate::source::SourceError;
 
@@ -27,18 +27,18 @@ pub struct BackupJob {
     pub hook: Option<String>,
 }
 
-/// A backup target's client: Pinboard is no `Source`, so it can't join `SourceClient`.
+/// A backup target's client: a destination is no `Source`, so it can't join `SourceClient`.
 pub enum BackupClient {
-    /// Boxed: a `SourceClient` is several times a `PinboardClient`'s size.
+    /// Boxed: a `SourceClient` is several times a `DestinationClient`'s size.
     Source(Box<SourceClient>),
-    Pinboard(PinboardClient),
+    Destination(DestinationClient),
 }
 
 impl BackupSource for BackupClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
         match self {
             Self::Source(c) => c.dump().await,
-            Self::Pinboard(c) => c.dump().await,
+            Self::Destination(c) => c.dump().await,
         }
     }
 }
@@ -212,7 +212,9 @@ fn build_pinboard_backup_job(flag: Option<String>, config: &Config) -> Result<Op
         return Ok(None);
     };
     Ok(Some(BackupJob {
-        client: BackupClient::Pinboard(pinboard_client_for_token(token, config)?),
+        client: BackupClient::Destination(DestinationClient::Pinboard(pinboard_client_for_token(
+            token, config,
+        )?)),
         stem: "pinboard".to_owned(),
         label: "pinboard".to_owned(),
         hook: None,

@@ -10,7 +10,7 @@ use log::{debug, info};
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
-use crate::bookmark::{Bookmark, BookmarkStore, TooLongToSend, Update};
+use crate::bookmark::{Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome};
 use crate::config::{Config, PinboardAccount, PinboardDefaults};
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
@@ -228,7 +228,7 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    async fn update(&self, b: &Bookmark) -> Result<Update> {
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         match self {
             Self::Pinboard(c) => c.update(b).await,
         }
@@ -462,7 +462,10 @@ mod net_tests {
         assert_eq!(destination.all().await.unwrap().len(), 1);
         assert_eq!(destination.dump().await.unwrap().raw[0].body, posts);
         destination.add(&stored).await.unwrap();
-        assert_eq!(destination.update(&stored).await.unwrap(), Update::Written);
+        assert_eq!(
+            destination.update(&stored).await.unwrap(),
+            UpdateOutcome::Written
+        );
         destination.delete(&stored.url).await.unwrap();
 
         let long = Bookmark {
@@ -478,7 +481,7 @@ mod net_tests {
         assert!(destination.add(&unsendable).await.is_err());
         assert_eq!(
             destination.update(&unsendable).await.unwrap(),
-            Update::TooLong
+            UpdateOutcome::TooLong
         );
     }
 }

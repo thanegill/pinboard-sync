@@ -9,7 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
-use crate::bookmark::{warn_note_cut, Bookmark, BookmarkStore, TooLongToSend, Update};
+use crate::bookmark::{warn_note_cut, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome};
 use crate::http::{
     answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
     REDACTED, USER_AGENT,
@@ -55,11 +55,11 @@ fn halved(budget: usize) -> Option<usize> {
 }
 
 /// `post_add` giving up the write to `url`, unsent, for `why`.
-fn unfittable(url: &Url, why: &str, too_long: OnTooLong) -> Result<Update> {
+fn unfittable(url: &Url, why: &str, too_long: OnTooLong) -> Result<UpdateOutcome> {
     match too_long {
         OnTooLong::Refuse => {
             debug!("{url}: {why}; nothing written");
-            Ok(Update::TooLong)
+            Ok(UpdateOutcome::TooLong)
         }
         OnTooLong::Halve => Err(anyhow!("{why}")),
     }
@@ -219,7 +219,7 @@ impl PinboardClient {
     /// `timestamp` as `dt`, and `extended` trimmed to fit ([`Self::fitted_note`]); a 414 is
     /// `too_long`'s call. Nothing is sent ([`unfittable`]) when the URL is over the limit
     /// even with no note.
-    async fn post_add(&self, b: &Bookmark, too_long: OnTooLong) -> Result<Update> {
+    async fn post_add(&self, b: &Bookmark, too_long: OnTooLong) -> Result<UpdateOutcome> {
         if let Err(too_long_to_send) = self.can_write(b) {
             let why = format!(
                 "the posts/add URL without the note is {} bytes, over Pinboard's {}-byte \
@@ -250,7 +250,7 @@ impl PinboardClient {
                 match (too_long, halved(budget)) {
                     (OnTooLong::Refuse, _) => {
                         debug!("posts/add for {} was too long; nothing written", b.url);
-                        return Ok(Update::TooLong);
+                        return Ok(UpdateOutcome::TooLong);
                     }
                     (OnTooLong::Halve, Some(half)) if measured_without_note > half => {
                         let why = format!(
@@ -280,7 +280,7 @@ impl PinboardClient {
             // Once the trim is final: a warning per halved budget would read like several
             // notes were cut. `cleanup` warns itself of notes `fit` already cut.
             warn_note_cut(self, &b.url, &b.note, &extended);
-            return Ok(Update::Written);
+            return Ok(UpdateOutcome::Written);
         }
     }
 
@@ -513,7 +513,7 @@ impl BookmarkStore for PinboardClient {
         self.post_add(b, OnTooLong::Halve).await.map(drop)
     }
 
-    async fn update(&self, b: &Bookmark) -> Result<Update> {
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         self.post_add(b, OnTooLong::Refuse).await
     }
 

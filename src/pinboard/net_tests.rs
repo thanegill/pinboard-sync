@@ -194,7 +194,7 @@ async fn add_sends_each_field_under_its_pinboard_name() {
         .update(&bookmark("https://example.com/read-later", false, true))
         .await
         .unwrap();
-    assert_eq!(stored, Update::Written);
+    assert_eq!(stored, UpdateOutcome::Written);
 }
 
 /// The tag set, as cleanup's `diff` compares it and `fit` measures it.
@@ -352,7 +352,7 @@ async fn update_refuses_a_414_without_retrying_and_add_still_halves() {
         ..stored_at("https://example.com/long")
     });
 
-    assert_eq!(client.update(&long).await.unwrap(), Update::TooLong);
+    assert_eq!(client.update(&long).await.unwrap(), UpdateOutcome::TooLong);
     assert_eq!(sent_notes(&server).await.len(), 1, "no retry");
 
     client.add(&long).await.unwrap();
@@ -522,7 +522,7 @@ async fn update_refuses_without_sending_when_even_no_note_is_over_pinboards_limi
     let client = client(&server);
     let over = sent_at(&client, PINBOARD_URL_LIMIT + 1, dated());
 
-    assert_eq!(client.update(&over).await.unwrap(), Update::TooLong);
+    assert_eq!(client.update(&over).await.unwrap(), UpdateOutcome::TooLong);
 }
 
 /// A write whose URL with no note is exactly Pinboard's limit goes out with no note, dated
@@ -544,7 +544,7 @@ async fn a_write_with_room_for_no_note_at_all_is_sent_without_one() {
     client.add(&dated_at_limit).await.unwrap();
     assert_eq!(
         client.update(&dated_at_limit).await.unwrap(),
-        Update::Written
+        UpdateOutcome::Written
     );
 
     assert_eq!(sent_notes(&server).await, ["", "", ""]);

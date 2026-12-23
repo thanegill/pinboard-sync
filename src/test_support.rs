@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    AccountView, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, Update, WriteMode,
+    AccountView, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, UpdateOutcome, WriteMode,
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
@@ -536,13 +536,13 @@ impl BookmarkStore for FakePinboard {
         self.ops.borrow_mut().push(Op::Write(b.clone()));
         Ok(())
     }
-    async fn update(&self, b: &Bookmark) -> Result<Update> {
+    async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         let b = &self.as_sent(b);
         if self.fail_update_urls.contains(b.url.as_str()) {
             return Err(anyhow!("simulated update failure for {}", b.url));
         }
         if self.too_long_urls.contains(b.url.as_str()) || self.can_write(b).is_err() {
-            return Ok(Update::TooLong);
+            return Ok(UpdateOutcome::TooLong);
         }
         self.updated.borrow_mut().push(UpdateCall {
             url: b.url.to_string(),
@@ -554,7 +554,7 @@ impl BookmarkStore for FakePinboard {
             dt: bookmark_dt(b),
         });
         self.ops.borrow_mut().push(Op::Write(b.clone()));
-        Ok(Update::Written)
+        Ok(UpdateOutcome::Written)
     }
     async fn delete(&self, url: &Url) -> Result<()> {
         self.deleted.borrow_mut().push(url.to_string());

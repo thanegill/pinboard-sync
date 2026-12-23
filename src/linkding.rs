@@ -156,6 +156,9 @@ impl LinkdingClient {
         let http = client_builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
+            // linkding's own web server closes each connection after one answer unannounced,
+            // so a second request on it fails and waits out a retry.
+            .pool_max_idle_per_host(0)
             .build()
             .context("building HTTP client")?;
         Ok(Self {

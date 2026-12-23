@@ -117,6 +117,45 @@ async fn a_dump_pages_through_both_listings() {
     );
 }
 
+/// Unlike linkding's web server, this one would answer again on a connection, so that one
+/// used twice always shows.
+#[tokio::test]
+async fn each_request_has_its_own_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let account = LinkdingAccount {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        token: Some("SECRET".into()),
+        ..LinkdingAccount::default()
+    };
+    let connections = std::sync::Arc::new(AtomicUsize::new(0));
+    let accepted = std::sync::Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                const PAGE: &str = "{\"count\":0,\"results\":[]}";
+                let mut request = [0; 4096];
+                while stream.read(&mut request).await.is_ok_and(|read| read > 0) {
+                    let length = PAGE.len();
+                    let answer =
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{PAGE}");
+                    stream.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+        }
+    });
+
+    LinkdingClient::new(&account)
+        .unwrap()
+        .counts()
+        .await
+        .unwrap();
+
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+}
+
 #[tokio::test]
 async fn an_account_with_no_bookmarks_still_gives_both_files() {
     let server = MockServer::start().await;

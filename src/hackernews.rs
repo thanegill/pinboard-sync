@@ -298,9 +298,9 @@ impl Source for HackerNewsClient {
     /// would give `sync` nothing to write.
     async fn fetch_incremental(
         &self,
-        existing: &[Bookmark],
+        synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
-        self.fetch_capturing(Some(&self.synced_keys(existing)), &mut RawSink::disabled())
+        self.fetch_capturing(Some(synced_keys), &mut RawSink::disabled())
             .await
     }
 }

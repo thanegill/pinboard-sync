@@ -134,12 +134,12 @@ pub trait Source: UrlKey {
     /// All saveable items as drafts, newest first.
     async fn fetch(&self) -> Result<Vec<BookmarkDraft>, SourceError>;
 
-    /// [`Source::fetch`] for `sync`, which already holds the destination's bookmarks: a
-    /// source uses `existing` to stop paging once it reaches items already synced. What
-    /// it returns still goes through the caller's dedup, so it may include some of them.
+    /// [`Source::fetch`] for `sync`, which knows the `synced_keys` of the items already
+    /// written: a source stops paging once it reaches only those. What it returns still
+    /// goes through the caller's dedup, so it may include some of them.
     async fn fetch_incremental(
         &self,
-        existing: &[Bookmark],
+        synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError>;
 }
 

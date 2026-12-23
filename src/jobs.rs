@@ -4,6 +4,7 @@
 
 pub mod backup_jobs;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -181,12 +182,15 @@ pub struct SyncJob {
 }
 
 impl SyncJob {
-    /// The source's drafts, read incrementally against `existing` under
+    /// The source's drafts, read incrementally against `synced_keys` under
     /// [`SyncLimit::Auto`], else in full: a capped run leaves older drafts behind pages
     /// that already look synced, which an incremental read never gets past.
-    pub async fn fetch(&self, existing: &[Bookmark]) -> Result<Vec<BookmarkDraft>, SourceError> {
+    pub async fn fetch(
+        &self,
+        synced_keys: &HashSet<DedupKey>,
+    ) -> Result<Vec<BookmarkDraft>, SourceError> {
         match self.settings.limit {
-            SyncLimit::Auto => self.client.fetch_incremental(existing).await,
+            SyncLimit::Auto => self.client.fetch_incremental(synced_keys).await,
             SyncLimit::All | SyncLimit::Max(_) => self.client.fetch().await,
         }
     }
@@ -220,12 +224,12 @@ impl Source for SourceClient {
 
     async fn fetch_incremental(
         &self,
-        existing: &[Bookmark],
+        synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
         match self {
-            Self::Reddit(c) => c.fetch_incremental(existing).await,
-            Self::GitHub(c) => c.fetch_incremental(existing).await,
-            Self::HackerNews(c) => c.fetch_incremental(existing).await,
+            Self::Reddit(c) => c.fetch_incremental(synced_keys).await,
+            Self::GitHub(c) => c.fetch_incremental(synced_keys).await,
+            Self::HackerNews(c) => c.fetch_incremental(synced_keys).await,
         }
     }
 }
@@ -246,6 +250,14 @@ impl UrlKey for SourceClient {
             Self::Reddit(c) => c.dedup_key(url),
             Self::GitHub(c) => c.dedup_key(url),
             Self::HackerNews(c) => c.dedup_key(url),
+        }
+    }
+
+    fn synced_keys(&self, existing: &[Bookmark]) -> HashSet<DedupKey> {
+        match self {
+            Self::Reddit(c) => c.synced_keys(existing),
+            Self::GitHub(c) => c.synced_keys(existing),
+            Self::HackerNews(c) => c.synced_keys(existing),
         }
     }
 }

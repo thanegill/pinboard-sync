@@ -303,7 +303,10 @@ impl Source for FakeReddit {
     }
 
     /// The full fetch: the fake has no pages to stop at.
-    async fn fetch_incremental(&self, _: &[Bookmark]) -> Result<Vec<BookmarkDraft>, SourceError> {
+    async fn fetch_incremental(
+        &self,
+        _: &HashSet<DedupKey>,
+    ) -> Result<Vec<BookmarkDraft>, SourceError> {
         self.fetch().await
     }
 }

@@ -56,7 +56,7 @@ async fn fetch_hackernews_job(limit: SyncLimit, second_page_hits: u64) {
         "https://news.ycombinator.com/item?id=1",
     )];
 
-    crate::http::recording_waits(job.fetch(&existing))
+    crate::http::recording_waits(job.fetch(&job.client.synced_keys(&existing)))
         .await
         .0
         .unwrap();
@@ -101,7 +101,7 @@ async fn assert_second_page_reads(
             settings: fetch_only(limit),
         };
 
-        crate::http::recording_waits(job.fetch(existing))
+        crate::http::recording_waits(job.fetch(&job.client.synced_keys(existing)))
             .await
             .0
             .unwrap();

@@ -194,7 +194,7 @@ async fn fetch_errors_when_a_non_empty_listing_yields_no_drafts() {
     let client = reddit_client(&server);
     let result = client.fetch().await;
     assert!(matches!(result, Err(SourceError::Other(_))), "{result:?}");
-    let result = client.fetch_incremental(&[]).await;
+    let result = client.fetch_incremental(&HashSet::new()).await;
     assert!(matches!(result, Err(SourceError::Other(_))), "{result:?}");
 }
 
@@ -471,8 +471,10 @@ async fn incremental_fetch_stops_at_the_first_page_with_nothing_new() {
     three_saved_pages(&server, [1, 1, 0]).await;
 
     let client = reddit_client(&server);
-    let (drafts, waits) =
-        crate::http::recording_waits(client.fetch_incremental(&second_page_synced())).await;
+    let (drafts, waits) = crate::http::recording_waits(
+        client.fetch_incremental(&client.synced_keys(&second_page_synced())),
+    )
+    .await;
     assert_eq!(titles(&drafts.unwrap()), ["n", "o"]);
     assert_eq!(waits, [REQUEST_PAUSE], "one pause, between the two pages");
 }
@@ -483,7 +485,8 @@ async fn incremental_fetch_reads_on_while_every_page_has_something_new() {
     three_saved_pages(&server, [1, 1, 1]).await;
 
     let client = reddit_client(&server);
-    let (drafts, waits) = crate::http::recording_waits(client.fetch_incremental(&[])).await;
+    let (drafts, waits) =
+        crate::http::recording_waits(client.fetch_incremental(&HashSet::new())).await;
     assert_eq!(titles(&drafts.unwrap()), ["n", "o", "p"]);
     assert_eq!(
         waits, [REQUEST_PAUSE; 2],

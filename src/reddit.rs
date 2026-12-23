@@ -348,9 +348,8 @@ impl Source for RedditClient {
     /// would give `sync` nothing to write.
     async fn fetch_incremental(
         &self,
-        existing: &[Bookmark],
+        synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
-        let synced_keys = self.synced_keys(existing);
         let mut entry_count = 0;
         let mut drafts = Vec::new();
         self.session
@@ -358,7 +357,7 @@ impl Source for RedditClient {
                 let page_len = page.len();
                 entry_count += page_len;
                 let page_drafts = self.shape(page);
-                let caught_up = page_is_caught_up(page_len, &page_drafts, &synced_keys);
+                let caught_up = page_is_caught_up(page_len, &page_drafts, synced_keys);
                 drafts.extend(page_drafts);
                 if caught_up {
                     ControlFlow::Break(())

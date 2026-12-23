@@ -31,7 +31,7 @@ use crate::secrets::{
     first_nonempty, missing_reddit_cookie, require_github_token, resolve_reddit_cookie, SecretSpec,
 };
 use crate::settings::resolve_cleanup_dates;
-use crate::source::{BookmarkDraft, SourceError};
+use crate::source::{BookmarkDraft, SourceError, UrlKey};
 use crate::stdout::outln;
 use crate::timefmt::DateOpts;
 use crate::{backup, config, github, hackernews, reddit, sync, timefmt};
@@ -122,7 +122,7 @@ async fn run_sync_jobs(
     );
     let now = time::OffsetDateTime::now_utc();
     let fetched = futures::future::join_all(jobs.iter().map(|job| async move {
-        let drafts = job.fetch(bookmarks).await?;
+        let drafts = job.fetch(&job.client.synced_keys(bookmarks)).await?;
         let fetched = drafts.len();
         let new = sync::prepare_new_drafts(&job.client, drafts, bookmarks, &job.settings, now);
         info!(

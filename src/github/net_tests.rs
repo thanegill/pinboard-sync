@@ -509,8 +509,9 @@ async fn incremental_fetch_stops_at_the_first_page_with_nothing_new() {
     three_star_pages(&server, [1, 1, 0]).await;
 
     let existing = [crate::test_support::stored_at("https://github.com/s/o")];
-    let drafts = github_client(&server)
-        .fetch_incremental(&existing)
+    let client = github_client(&server);
+    let drafts = client
+        .fetch_incremental(&client.synced_keys(&existing))
         .await
         .unwrap();
     assert_eq!(titles(&drafts), ["s/n", "s/o"]);
@@ -521,7 +522,10 @@ async fn incremental_fetch_reads_on_while_every_page_has_something_new() {
     let server = MockServer::start().await;
     three_star_pages(&server, [1, 1, 1]).await;
 
-    let drafts = github_client(&server).fetch_incremental(&[]).await.unwrap();
+    let drafts = github_client(&server)
+        .fetch_incremental(&HashSet::new())
+        .await
+        .unwrap();
     assert_eq!(titles(&drafts), ["s/n", "s/o", "s/p"]);
 }
 
@@ -688,7 +692,10 @@ async fn incremental_fetch_stops_each_stream_at_its_own_caught_up_page() {
         crate::test_support::stored_at(&format!("https://gist.github.com/{}", gist_id(2))),
     ];
     let client = client_with_gists(&server);
-    let drafts = client.fetch_incremental(&existing).await.unwrap();
+    let drafts = client
+        .fetch_incremental(&client.synced_keys(&existing))
+        .await
+        .unwrap();
     assert_eq!(titles(&drafts), ["s/n", "s/o", "gist 1", "gist 2"]);
 
     let new = crate::sync::filter_new(&client, drafts, &existing);
@@ -709,8 +716,9 @@ async fn the_gist_stream_stops_once_caught_up_even_when_the_stars_are_not() {
         "https://gist.github.com/someone/{}",
         gist_id(1)
     ))];
-    let drafts = client_with_gists(&server)
-        .fetch_incremental(&existing)
+    let client = client_with_gists(&server);
+    let drafts = client
+        .fetch_incremental(&client.synced_keys(&existing))
         .await
         .unwrap();
     assert_eq!(titles(&drafts), ["s/n", "s/o", "s/p", "gist 1"]);

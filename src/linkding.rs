@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -172,14 +173,29 @@ impl LinkdingClient {
         })
     }
 
-    async fn page(&self, listing: Listing, offset: usize, limit: usize) -> Result<Page> {
-        let endpoint = self
-            .server
+    fn endpoint(&self, listing: Listing) -> Result<Url> {
+        self.server
             .join(listing.path())
-            .context("building the linkding URL")?;
+            .context("building the linkding URL")
+    }
+
+    fn authorization(&self) -> Result<HeaderValue> {
         let mut authorization = HeaderValue::try_from(format!("Token {}", self.token))
             .context("the linkding token holds characters a header can't")?;
         authorization.set_sensitive(true);
+        Ok(authorization)
+    }
+
+    fn parse(&self, id: i64, stored: Value) -> Result<LinkdingBookmark> {
+        serde_json::from_value(stored).map_err(|e| {
+            let problem = redact(&e.to_string(), &[&self.token]);
+            anyhow!("parsing linkding bookmark {id}: {problem}")
+        })
+    }
+
+    async fn page(&self, listing: Listing, offset: usize, limit: usize) -> Result<Page> {
+        let endpoint = self.endpoint(listing)?;
+        let authorization = self.authorization()?;
         let query = [
             ("limit", limit.to_string()),
             ("offset", offset.to_string()),
@@ -194,6 +210,15 @@ impl LinkdingClient {
                     .query(&query)
             })
             .await?;
+        self.answer(&endpoint, resp).await
+    }
+
+    /// The JSON `endpoint` answered, else an error saying what to check.
+    async fn answer<T: DeserializeOwned>(
+        &self,
+        endpoint: &Url,
+        resp: reqwest::Response,
+    ) -> Result<T> {
         let status = resp.status();
         let what = format!("linkding {endpoint} returned {status}");
         if status.is_redirection() {
@@ -305,14 +330,7 @@ impl BackupSource for LinkdingClient {
             sink.push(listing.stream(), RawKind::Json, &body);
             let parsed = bookmarks
                 .into_iter()
-                .map(|(id, bookmark)| {
-                    serde_json::from_value::<LinkdingBookmark>(bookmark)
-                        .map(ExportBookmark::from)
-                        .map_err(|e| {
-                            let problem = redact(&e.to_string(), &[&self.token]);
-                            anyhow!("parsing linkding bookmark {id}: {problem}")
-                        })
-                })
+                .map(|(id, bookmark)| self.parse(id, bookmark).map(ExportBookmark::from))
                 .collect::<Result<Vec<_>>>();
             records = records.and_then(|mut all: Vec<ExportBookmark>| {
                 all.extend(parsed?);

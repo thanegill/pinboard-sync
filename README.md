@@ -53,7 +53,7 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
 A token, cookie or username is set in the [config](#config-file), in one of three ways:
 
 ```toml
-[pinboard]
+[[pinboard]]
 token_file = "/run/secrets/pinboard-token"   # the path of a file holding it
 
 [[github]]
@@ -67,7 +67,7 @@ cookie_file = "/run/secrets/reddit-cookie"
 
 | Table | Key, each also as `<key>_env` and `<key>_file` | Secret |
 | --- | --- | --- |
-| `[pinboard]` | `token`: Pinboard API token (`user:TOKEN`), shared by every source | yes |
+| `[[pinboard]]` | `token`: Pinboard API token (`user:TOKEN`), one per account | yes |
 | `[[reddit]]` | `username`: Reddit user whose saved items to read | no |
 | `[[reddit]]` | `cookie`: `reddit_session` cookie, bare or as `reddit_session=…` | yes |
 | `[[github]]` | `token`: GitHub personal access token | yes |
@@ -109,18 +109,17 @@ pinboard-sync cleanup reddit                  # URLs → configured domain, tags
 pinboard-sync cleanup github                  # canonicalize repo + gist URLs, follow renames
 pinboard-sync cleanup hackernews              # rewrite HN item URLs to the linked article
 
-pinboard-sync doctor                          # check the token and every account
+pinboard-sync doctor                          # check every Pinboard and source account
 
 pinboard-sync backup --all --out ~/snapshots/pinboard-sync
-pinboard-sync backup pinboard --out DIR       # just the Pinboard account
+pinboard-sync backup pinboard --out DIR       # just the Pinboard accounts
 pinboard-sync backup reddit main --out DIR    # just one source account
 ```
 
 The per-run settings (`--limit`, `--toread`, `--public`, `--use-post-date`,
 `--post-date-max-age-days`, `--cleanup-stale-to-now`) are flags or config keys, never
-environment variables. They resolve flag → account → `[defaults.<source>]` →
-`[pinboard]` → built-in default. A boolean flag alone means `true`, and `--toread=false`
-turns off a config-set `true`.
+environment variables, and resolve in [this order](#config-file). A boolean flag alone
+means `true`, and `--toread=false` turns off a config-set `true`.
 
 A flag a command shares with its subcommand, such as `--dry-run`, `--out` or a `cleanup`
 date flag, can go on either side: `cleanup --dry-run reddit` equals
@@ -290,6 +289,7 @@ notes Pinboard stores cut.
 
 ```
 <dir>/raw/pinboard.json                      # posts/all with meta=yes, every field
+<dir>/raw/pinboard-work.json                 # the same for a `[[pinboard]]` named "work"
 <dir>/raw/reddit-main.json                   # every saved.json page envelope
 <dir>/raw/github-personal.json               # every /user/starred entry
 <dir>/raw/github-personal-gists.json         # every /gists/starred entry
@@ -317,23 +317,23 @@ notes Pinboard stores cut.
 - Each source stops at a page cap against runaway paging. Hitting it fails the target
   rather than overwriting a full snapshot with part of one.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an
-  empty one is an error. `backup <target>` runs one service or account, and `--all` the
+  empty one is an error. `backup <target>` runs one service or account, and `--all` every
   Pinboard account plus every configured account. Backing up a source needs no Pinboard
   token. `--dry-run` prints the file plan but still fetches everything.
 
 ## What `doctor` does
 
-`doctor` checks the Pinboard token, the backup directory (when one is configured) and
+`doctor` checks every Pinboard account, the backup directory (when one is configured) and
 every configured account, by fetching each source. It prints a ✓ or ✗ line per check and
 exits non-zero if any failed. It checks only the accounts in the config, so an account
 given only by flags isn't checked.
 
 ## Config file
 
-A TOML file passed with `--config` (or `$PINBOARD_SYNC_CONFIG`) holds one `[pinboard]`
-destination, optional `[hooks]`, `[backup]` and `[defaults.<source>]` tables, and an
-array of accounts per source. `pinboard-sync config example` prints every key with its
-default and a note on it, so start from it. Its source is
+A TOML file passed with `--config` (or `$PINBOARD_SYNC_CONFIG`) holds an array of
+accounts per source, a `[[pinboard]]` entry per destination, and optional `[hooks]`,
+`[backup]` and `[defaults.<source or destination>]` tables. `pinboard-sync config example`
+prints every key with its default and a note on it, so start from it. Its source is
 [`src/config.example.toml`](src/config.example.toml).
 
 ```sh
@@ -344,12 +344,13 @@ pinboard-sync --config pinboard-sync.toml sync --all --dry-run
 ```
 
 ```toml
-[pinboard]
+[[pinboard]]
 token_file = "/run/secrets/pinboard-token"
-use_post_date = true          # global default
+use_post_date = true          # for every source...
+override = { public = false, github = { public = true } }
 
 [defaults.reddit]
-use_post_date = false         # ...but not for reddit accounts
+use_post_date = false         # ...but not for reddit accounts...
 
 [[reddit]]
 name = "main"
@@ -365,8 +366,29 @@ token_file = "/run/secrets/github-token"
 username = "you"
 ```
 
-Every key is optional, and an unknown key is an error. Settings resolve flag → account →
-`[defaults.<source>]` → `[pinboard]` (or `[hooks]`) → built-in default.
+Every key is optional, and an unknown key is an error. The first of these that sets a
+value wins:
+
+1. the flag
+2. the destination's `override` for the source (`github = { … }` above)
+3. the destination's `override`
+4. the source's account
+5. `[defaults.<source>]`
+6. the `[[pinboard]]` entry
+7. `[defaults.pinboard]`
+8. the built-in default
+
+So a source's own settings beat a destination's plain ones, and `override` is how a
+destination insists. It takes `public`, `toread`, `limit`, `use_post_date`,
+`post_date_max_age_days` and `cleanup_stale_to_now`. The auth-failure hook is a source's
+alone: flag → account → `[defaults.<source>]` → `[hooks]`.
+
+**Several destinations.** `sync`, `cleanup`, `backup --all` and `doctor` cover every
+`[[pinboard]]` entry; `--destination NAME` narrows `sync` or `cleanup` to one, and
+`backup pinboard NAME` a backup. An entry with no `name` is called `pinboard`. If one
+can't be read, the others are still written and the run then fails, naming it. Each entry
+needs its own token, for its own account. With several entries, `--pinboard-token` is
+accepted only beside a destination's name.
 
 **Selecting accounts.** A command uses the account named, else the first of that source:
 
@@ -440,7 +462,7 @@ each timer as a hardened `DynamicUser`:
   services.pinboard-sync = {
     enable = true;
     settings = {
-      pinboard.token_file = config.sops.secrets.pinboard-token.path;
+      pinboard = [ { token_file = config.sops.secrets.pinboard-token.path; } ];
       reddit = [
         {
           username = "you";
@@ -469,8 +491,8 @@ systemd reads each account's `*_file` as root and hands the unit a private copy
 the unit's environment. A file that doesn't exist fails the unit before it starts.
 
 With one env file for every secret, set `environmentFile` to its path and name each
-variable in `settings`, such as `pinboard.token_env = "PINBOARD_TOKEN"`. The module
-requires a Pinboard token from one of the two.
+variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The
+module requires a token, from one of the two, for every Pinboard entry.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call
@@ -480,7 +502,7 @@ needs a package providing `bin/sh` on each unit's `path`.
 
 ## Troubleshooting
 
-- **Start with `doctor`**, which checks the Pinboard token and every account in the
+- **Start with `doctor`**, which checks every Pinboard and source account in the
   config, and `config check` for the config. Add `-v` to see response bodies.
 - **Reddit cookie expired**: the run exits non-zero and the hook fires. Copy a fresh
   `reddit_session` (see [Authentication](#authentication)).

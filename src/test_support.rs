@@ -678,3 +678,20 @@ pub fn parse_cli<T: Into<std::ffi::OsString> + Clone>(
     }
     crate::cli::parse_with(without_env(crate::cli::Cli::command()), argv)
 }
+
+/// A read destination holding `bookmarks`, as the implicit `pinboard` one; its client
+/// would write to the real Pinboard, so a test that writes sets its own.
+pub fn open_destination(bookmarks: &[Bookmark]) -> crate::destination::OpenDestination {
+    use crate::destination::{Destination, DestinationClient, OpenDestination};
+    let config = crate::config::Config::default();
+    let destination = Destination::all(&config)[0];
+    OpenDestination {
+        label: destination.label(),
+        tiers: destination.tiers(),
+        client: DestinationClient::Pinboard(
+            crate::pinboard::PinboardClient::new("user:tok".into(), std::time::Duration::ZERO)
+                .unwrap(),
+        ),
+        bookmarks: bookmarks.to_vec(),
+    }
+}

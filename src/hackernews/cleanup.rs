@@ -20,7 +20,7 @@ use crate::timefmt::DateOpts;
 
 /// The `cleanup hackernews` flags that aren't account settings. The default, which
 /// `cleanup --all` runs, links no discussions.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct HackerNewsCleanupOverrides {
     pub link_discussions: bool,
     /// `--tag-link`, in place of the account's `tag_link`.

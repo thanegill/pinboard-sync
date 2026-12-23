@@ -2,20 +2,19 @@
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
 //! account selection and the secret ladder match, with Pinboard as one more target.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use log::warn;
 
 use super::{
-    build_every, build_job, build_selected, pinboard_client_for_token, Built, Selection,
-    SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
+    build_every, build_job, build_selected, Built, Selection, SkippedTarget, SourceAccount,
+    SourceClient, SyncJob, SyncOverrides,
 };
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
 use crate::cli::{BackupCmd, BackupTarget};
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount};
-use crate::destination::DestinationClient;
+use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
-use crate::secrets::{ConfiguredSecret, SecretSpec};
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -100,12 +99,20 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             )
         }
         (false, Some(BackupTarget::Pinboard(args))) => {
-            let token = SecretSpec::PINBOARD_TOKEN
-                .require(args.pinboard_token, config.pinboard.token_setting())?;
-            let job = build_pinboard_backup_job(token, config)?;
+            let token_flag = args.pinboard_token.as_deref();
+            let destinations = Destination::select(config, args.account.as_deref(), token_flag)?;
+            let Built { targets, skipped } = match destinations.as_slice() {
+                [only] => Built::one(build_destination_backup_job(
+                    only,
+                    only.client(TokenFlag::Taken(token_flag)),
+                )?),
+                several => build_destination_backup_jobs(several, |each| {
+                    each.client(TokenFlag::Taken(token_flag))
+                }),
+            };
             Ok(BackupPlan {
-                jobs: vec![job],
-                skipped: Vec::new(),
+                jobs: targets,
+                skipped,
                 out: args.out.out,
                 mode: args.dry_run.into(),
             })
@@ -114,8 +121,8 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
     }
 }
 
-/// The plan of `backup --all`: every account of every source, then Pinboard, with what
-/// couldn't be built skipped.
+/// The plan of `backup --all`: every account of every source, then every destination, with
+/// what couldn't be built skipped.
 fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     let overrides = SyncOverrides {
         on_auth_failure: on_auth_failure_from_env(),
@@ -138,22 +145,27 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
         out: None,
         mode: WriteMode::Live,
     };
-    let setting = config.pinboard.token_setting();
-    if let Some(token) = SecretSpec::PINBOARD_TOKEN.resolve(None, setting) {
-        plan.jobs.push(build_pinboard_backup_job(token, config)?);
-        return Ok(plan);
-    }
-    let missing = SecretSpec::PINBOARD_TOKEN.missing_without_flag(setting);
-    if plan.jobs.is_empty() && plan.skipped.is_empty() {
-        bail!("backup --all found nothing to back up: no account is configured, and {missing}");
+    let destinations = Destination::select(config, None, None).unwrap_or_else(|reason| {
+        plan.skipped.push(SkippedTarget {
+            label: "pinboard".into(),
+            reason,
+        });
+        Vec::new()
+    });
+    let built =
+        build_destination_backup_jobs(&destinations, |each| each.client(TokenFlag::NotTaken));
+    if config.pinboard.is_empty() && plan.jobs.is_empty() && plan.skipped.is_empty() {
+        if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
+            bail!("backup --all found nothing to back up: no account is configured, and {reason}");
+        }
     }
     // Never silent: an unprovisioned sops secret would quietly drop Pinboard from a nightly
     // run that still exits 0. A failed target makes the manifest incomplete.
-    warn!("backup --all: no Pinboard token, so the Pinboard account is NOT in this snapshot");
-    plan.skipped.push(SkippedTarget {
-        label: "pinboard".to_owned(),
-        reason: anyhow!(missing),
-    });
+    for target in &built.skipped {
+        warn!("backup --all: {} is NOT in this snapshot", target.label);
+    }
+    plan.jobs.extend(built.targets);
+    plan.skipped.extend(built.skipped);
     Ok(plan)
 }
 
@@ -199,14 +211,33 @@ fn build_backup_job<A: SourceAccount>(
     })
 }
 
-fn build_pinboard_backup_job(token: ConfiguredSecret, config: &Config) -> Result<BackupJob> {
+/// A backup job per destination, with the client `client_of` gives it; one with no token is
+/// skipped, so the rest still run.
+fn build_destination_backup_jobs(
+    destinations: &[Destination],
+    client_of: impl Fn(&Destination) -> Result<DestinationClient>,
+) -> Built<BackupJob> {
+    let mut built = Built::none();
+    for destination in destinations {
+        match build_destination_backup_job(destination, client_of(destination)) {
+            Ok(job) => built.targets.push(job),
+            Err(reason) => built.skipped.push(SkippedTarget {
+                label: destination.label(),
+                reason,
+            }),
+        }
+    }
+    built
+}
+
+fn build_destination_backup_job(
+    destination: &Destination,
+    client: Result<DestinationClient>,
+) -> Result<BackupJob> {
     Ok(BackupJob {
-        client: BackupClient::Destination(DestinationClient::Pinboard(pinboard_client_for_token(
-            token.value,
-            config,
-        )?)),
-        stem: "pinboard".to_owned(),
-        label: "pinboard".to_owned(),
+        client: BackupClient::Destination(client?),
+        stem: destination.backup_stem(),
+        label: destination.label(),
         hook: None,
     })
 }

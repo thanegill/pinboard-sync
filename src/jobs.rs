@@ -1,30 +1,27 @@
 //! `sync` jobs, one per account: a source client, its hook and its resolved settings.
 //! [`SourceAccount`] gives `sync`, `backup` ([`backup_jobs`]) and `doctor` one path through
-//! every source. Also [`open_destination`] and [`AllRun`], an `--all` run's tally.
+//! every source. Also [`AllRun`], a run's tally of what failed.
 
 pub mod backup_jobs;
 
 use std::collections::HashSet;
-use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use log::{debug, error, info};
+use anyhow::{bail, Result};
+use log::error;
 use url::Url;
 
 use crate::backup::{self, BackupSource};
 use crate::bookmark::{Bookmark, WriteMode};
 use crate::cli::SyncFlags;
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
-use crate::destination::DestinationClient;
+use crate::destination::OpenDestination;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
-use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
 use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretSpec};
-use crate::settings::{resolve_hook, resolve_job_settings};
+use crate::settings::{resolve_hook, SourceTiers};
 use crate::source::{BookmarkDraft, DedupKey, Source, SourceError, UrlKey};
-use crate::sync::JobSettings;
 
 /// A target an `--all` run couldn't build, and why: counted as failed while the rest run.
 pub struct SkippedTarget {
@@ -172,27 +169,37 @@ impl SyncOverrides {
     }
 }
 
-/// A source client ready to fetch, with its hook and resolved write settings.
+/// A source client ready to fetch, with its hook and its side of the write settings, which
+/// each destination completes.
 pub struct SyncJob {
     pub client: SourceClient,
     /// Human label for logs, e.g. `reddit[alice]`.
     pub label: String,
     pub hook: Option<String>,
-    pub settings: JobSettings,
+    pub settings: SourceTiers,
 }
 
 impl SyncJob {
-    /// The source's drafts, read incrementally against `synced_keys` under
+    /// The source's drafts, read incrementally when every one of `destinations` syncs under
     /// [`SyncLimit::Auto`], else in full: a capped run leaves older drafts behind pages
-    /// that already look synced, which an incremental read never gets past.
+    /// that already look synced, which an incremental read never gets past. Paging stops
+    /// only at a page every destination holds, so one that is behind still catches up.
     pub async fn fetch(
         &self,
-        synced_keys: &HashSet<DedupKey>,
+        destinations: &[OpenDestination],
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
-        match self.settings.limit {
-            SyncLimit::Auto => self.client.fetch_incremental(synced_keys).await,
-            SyncLimit::All | SyncLimit::Max(_) => self.client.fetch().await,
+        let incremental = destinations
+            .iter()
+            .all(|destination| self.settings.on(&destination.tiers).limit() == SyncLimit::Auto);
+        if !incremental {
+            return self.client.fetch().await;
         }
+        let synced_keys = destinations
+            .iter()
+            .map(|destination| self.client.synced_keys(&destination.bookmarks))
+            .reduce(|everywhere, keys| &everywhere & &keys)
+            .unwrap_or_default();
+        self.client.fetch_incremental(&synced_keys).await
     }
 }
 
@@ -372,45 +379,17 @@ pub fn build_job<A: SourceAccount>(
         client: A::client(account, overrides, config)?,
         label: job_label(account),
         hook: A::hook(account, overrides.on_auth_failure.clone(), config),
-        settings: resolve_job_settings(account, overrides, config),
+        settings: SourceTiers::new((&overrides.flags).into(), account, config),
     })
 }
 
-fn build_pinboard_client(token_flag: Option<String>, config: &Config) -> Result<PinboardClient> {
-    let token = SecretSpec::PINBOARD_TOKEN.require(token_flag, config.pinboard.token_setting())?;
-    pinboard_client_for_token(token.value, config)
-}
-
-/// The client for an already-resolved token, at the configured write pacing.
-fn pinboard_client_for_token(token: String, config: &Config) -> Result<PinboardClient> {
-    let rate_limit = config
-        .pinboard
-        .rate_limit_secs
-        .map_or(RATE_LIMIT, Duration::from_secs);
-    PinboardClient::new(token, rate_limit)
-}
-
-/// The destination and its bookmarks, read once for the whole run: `posts/all` is
-/// Pinboard's most rate-limited call.
-pub async fn open_destination(
-    token_flag: Option<String>,
-    config: &Config,
-) -> Result<(DestinationClient, Vec<Bookmark>)> {
-    let destination = DestinationClient::Pinboard(build_pinboard_client(token_flag, config)?);
-    debug!("fetching existing bookmarks from Pinboard (posts/all)");
-    let bookmarks = destination
-        .all()
-        .await
-        .context("listing Pinboard bookmarks")?;
-    info!("pinboard: {} existing bookmark(s)", bookmarks.len());
-    Ok((destination, bookmarks))
-}
-
-/// An `--all` run's failures: every account is attempted, and the run fails at the end if
-/// any account or bookmark write did.
+/// A run's failures: every account and destination is attempted, and the run fails at the
+/// end if any of them, or any bookmark write, did.
 #[derive(Default)]
 pub struct AllRun {
     pub failed: usize,
+    /// The labels of the destinations that couldn't be read.
+    pub unreachable: Vec<String>,
     pub write_failed: usize,
 }
 
@@ -436,6 +415,12 @@ impl AllRun {
             .collect()
     }
 
+    /// Record a destination left out of the run, logging why.
+    pub fn record_unreachable(&mut self, label: String, reason: &anyhow::Error) {
+        error!("{label}: {reason:#}");
+        self.unreachable.push(label);
+    }
+
     /// Count bookmarks that failed to write, already logged.
     pub const fn record_write_failures(&mut self, count: usize) {
         self.write_failed += count;
@@ -446,6 +431,9 @@ impl AllRun {
         let mut failures = Vec::new();
         if self.failed > 0 {
             failures.push(format!("{} account(s) failed", self.failed));
+        }
+        if !self.unreachable.is_empty() {
+            failures.push(format!("couldn't read {}", self.unreachable.join(", ")));
         }
         if self.write_failed > 0 {
             failures.push(format!("{} bookmark(s) failed to write", self.write_failed));

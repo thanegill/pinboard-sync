@@ -118,6 +118,7 @@ impl RedditCleanupOpts {
 }
 
 /// The `cleanup reddit` flags that aren't account settings.
+#[derive(Clone)]
 pub struct RedditCleanupOverrides {
     pub cookie: Option<String>,
     pub mark_nsfw: bool,

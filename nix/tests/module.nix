@@ -10,6 +10,7 @@ let
   ];
   secrets = {
     pinboard-token = "u:t";
+    second-token = "v:t";
     reddit-username = "alice";
     reddit-cookie = "c";
     github-token = "g";
@@ -31,7 +32,13 @@ in
       backup.enable = true;
       backup.schedule = "yearly";
       settings = {
-        pinboard.token_file = "/etc/secret-pinboard-token";
+        pinboard = [
+          { token_file = "/etc/secret-pinboard-token"; }
+          {
+            name = "second";
+            token_file = "/etc/secret-second-token";
+          }
+        ];
         reddit = [
           {
             username_file = "/etc/secret-reddit-username";
@@ -70,6 +77,7 @@ in
             for line in [
                 "variable: from-env-file",
                 "token_file: u:t",
+                "token_file: v:t",
                 "username_file: alice",
                 "cookie_file: c",
                 "token_file: g",

@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn config_check_does_not_read_the_secret_files_it_names() {
-        let text = "[pinboard]\ntoken_file = \"/nonexistent/pinboard-token\"\n\
+        let text = "[[pinboard]]\ntoken_file = \"/nonexistent/pinboard-token\"\n\
                     [[reddit]]\ncookie_file = \"/nonexistent/reddit-cookie\"\n\
                     [[github]]\ntoken_file = \"/nonexistent/github-token\"\n";
         check_config_text(text).unwrap();
@@ -329,7 +329,7 @@ mod tests {
     fn config_check_failure_names_the_field_not_the_value() {
         for (text, field) in [
             (
-                "[pinboard]\ntoken = \"user:INLINESECRET\"\ntokn = \"user:TYPOSECRET\"\n",
+                "[[pinboard]]\ntoken = \"user:INLINESECRET\"\ntokn = \"user:TYPOSECRET\"\n",
                 "unknown field `tokn`",
             ),
             (

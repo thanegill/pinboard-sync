@@ -1,4 +1,4 @@
-//! `doctor`: check the Pinboard token, the backup directory and every configured account's
+//! `doctor`: check every destination, the backup directory and every configured account's
 //! credentials, printing a ✓/✗ line per check.
 
 use std::path::Path;
@@ -7,17 +7,29 @@ use anyhow::{bail, Result};
 
 use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
-use crate::jobs::{build_job, open_destination, SourceAccount, SyncOverrides};
+use crate::destination::{Destination, TokenFlag};
+use crate::jobs::{build_job, SourceAccount, SyncOverrides};
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
 
-/// Check the Pinboard token and every account's credentials by fetching each, a ✓/✗ line
+/// Check every destination's and every account's credentials by fetching each, a ✓/✗ line
 /// per check, failing if any did.
 pub async fn run_doctor(config: &Config) -> Result<()> {
     let mut failed = 0usize;
 
-    match open_destination(None, config).await {
-        Ok((_, bms)) => outln!("✓ pinboard — {} bookmark(s)", bms.len()),
+    match Destination::select(config, None, None) {
+        Ok(destinations) => {
+            for destination in destinations {
+                let label = destination.label();
+                match destination.open(TokenFlag::NotTaken).await {
+                    Ok(open) => outln!("✓ {label} — {} bookmark(s)", open.bookmarks.len()),
+                    Err(e) => {
+                        outln!("✗ {label} — {e:#}");
+                        failed += 1;
+                    }
+                }
+            }
+        }
         Err(e) => {
             outln!("✗ pinboard — {e:#}");
             failed += 1;
@@ -76,4 +88,29 @@ async fn check_accounts<A: SourceAccount>(overrides: &SyncOverrides, config: &Co
         }
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn doctor_counts_each_destination_it_cannot_check() {
+        let config =
+            Config::parse("[[pinboard]]\n[[pinboard]]\nname = \"b\"\n[[pinboard]]\nname = \"c\"\n")
+                .unwrap();
+        let error = run_doctor(&config).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "3 check(s) failed",
+            "no entry has a token"
+        );
+
+        let one_account = Config::parse(
+            "[[pinboard]]\ntoken = \"u:x\"\n[[pinboard]]\nname = \"b\"\ntoken = \"u:x\"\n",
+        )
+        .unwrap();
+        let error = run_doctor(&one_account).await.unwrap_err();
+        assert_eq!(error.to_string(), "1 check(s) failed", "refused unread");
+    }
 }

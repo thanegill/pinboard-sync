@@ -95,7 +95,7 @@ pub struct WriteTally {
 /// Write `drafts` in turn (the store paces its own calls), or in [`WriteMode::DryRun`] only
 /// print them. One that fails is logged and counted, and the rest still go.
 pub async fn write_drafts<P: BookmarkStore>(
-    pinboard: &P,
+    store: &P,
     drafts: &[BookmarkDraft],
     mode: WriteMode,
 ) -> WriteTally {
@@ -115,7 +115,7 @@ pub async fn write_drafts<P: BookmarkStore>(
             continue;
         }
 
-        match pinboard.add(bm).await {
+        match store.add(bm).await {
             Ok(()) => {
                 outcome.written += 1;
                 debug!("added {}  [{}]", bm.url, bm.tags.joined());

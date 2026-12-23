@@ -40,7 +40,7 @@ fn within_age_cap(now: i64, timestamp: i64, max_age_days: u64) -> bool {
 
 /// The `use_post_date` policy: whether to date by the source date, the backdate age cap,
 /// and whether `cleanup` moves a stale item to now. Resolved per account by
-/// [`resolve_dates`](crate::settings::resolve_dates).
+/// [`Ladder::dates`](crate::settings::Ladder::dates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateOpts {
     pub use_post_date: bool,

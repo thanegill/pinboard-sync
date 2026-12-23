@@ -1,6 +1,7 @@
 //! The `--on-auth-failure` hook: which command a run resolves, and firing it when a source
 //! says a credential needs re-authenticating.
 
+use std::cell::Cell;
 use std::path::Path;
 
 use log::{error, info};
@@ -25,6 +26,30 @@ pub fn handle_source_err(e: SourceError, hook: Option<&str>) -> anyhow::Error {
         run_auth_failure_hook(hook, msg);
     }
     e.into_anyhow()
+}
+
+/// A source's hook for a run that reads it once per destination: one expired credential
+/// must send one alert, not one per destination.
+pub struct HookOnce {
+    command: Option<String>,
+    fired: Cell<bool>,
+}
+
+impl HookOnce {
+    pub const fn new(command: Option<String>) -> Self {
+        Self {
+            command,
+            fired: Cell::new(false),
+        }
+    }
+
+    /// [`handle_source_err`], firing the hook for the first [`Halt::Reauth`] only.
+    pub fn handle_source_err(&self, e: SourceError) -> anyhow::Error {
+        let reauth = matches!(e, SourceError::Halted(Halt::Reauth(_)));
+        let fired_before = reauth && self.fired.replace(true);
+        let hook = self.command.as_deref().filter(|_| !fired_before);
+        handle_source_err(e, hook)
+    }
 }
 
 fn run_auth_failure_hook(cmd: Option<&str>, err: &str) {
@@ -92,6 +117,23 @@ mod tests {
         let mut config = Config::default();
         config.defaults.reddit.on_auth_failure = Some("source-hook".into());
         (account, config)
+    }
+
+    #[test]
+    fn a_hook_for_several_destinations_fires_for_the_first_expired_credential_only() {
+        let scratch = scratch_dir("hook-once");
+        let log = scratch.path().join("fired");
+        let hook = HookOnce::new(Some(format!(
+            "echo \"$PINBOARD_SYNC_AUTH_ERROR\" >> {}",
+            log.display()
+        )));
+        let _ = hook.handle_source_err(SourceError::Halted(Halt::RateLimited("slow".into())));
+        assert!(!log.exists(), "a rate limit is no reason to fire");
+        for message in ["first", "second"] {
+            let error = hook.handle_source_err(SourceError::Halted(Halt::Reauth(message.into())));
+            assert!(format!("{error:#}").contains(message), "{error:#}");
+        }
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "first\n");
     }
 
     /// HackerNews is public, so no command may hand it a hook, whatever the env var or

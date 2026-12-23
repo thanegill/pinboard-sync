@@ -8,12 +8,20 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Several Pinboard accounts, one `[[pinboard]]` entry each. `sync`, `cleanup`, `backup`
+  and `doctor` cover them all; `--destination NAME` narrows `sync` and `cleanup` to one,
+  and `backup pinboard NAME` a backup.
+- `[defaults.pinboard]`, for settings every `[[pinboard]]` entry shares.
+- A `[[pinboard]]` entry's `override` beats the sources' own settings, for every source or
+  for one: `override = { public = false, github = { public = true } }`.
 - `token_env`, `cookie_env` and `username_env` name the environment variable an account's
   secret is in, and `username_file` a file holding the username.
 - The NixOS module loads every `*_file` in `settings` as root, so a root-only secret works.
 
 ### Changed
 
+- **Breaking:** the config's `[pinboard]` table is a list: write `[[pinboard]]`, or
+  `settings.pinboard = [ { ... } ]` in the NixOS module. The old form is an error.
 - **Breaking:** no secret is read from the environment unless the config names the
   variable. For `PINBOARD_TOKEN`, `REDDIT_USERNAME`, `REDDIT_COOKIE`, `GITHUB_TOKEN` and
   `HN_USERNAME`, set the account's `token_env`, `cookie_env` or `username_env`; for their

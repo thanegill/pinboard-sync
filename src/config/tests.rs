@@ -8,10 +8,9 @@ use crate::source::UrlKey;
 fn empty_config_is_all_defaults() {
     let cfg = Config::parse("").unwrap();
     assert!(cfg.reddit.is_empty(), "{:?}", cfg.reddit);
-    assert_eq!(cfg.pinboard.token, None);
-    assert!(!cfg.pinboard.public);
+    assert!(cfg.pinboard.is_empty(), "{:?}", cfg.pinboard);
     assert_eq!(cfg.hooks.on_auth_failure, None);
-    assert_eq!(cfg.pinboard.limit, None);
+    assert_eq!(cfg.defaults.pinboard.limit, None);
     assert_eq!(cfg.defaults.reddit.toread, None);
 }
 
@@ -26,7 +25,7 @@ fn assert_error_hides(text: &str, secret: &str, location: &str) {
 #[test]
 fn syntax_error_on_an_inline_secret_reports_position_not_the_line() {
     assert_error_hides(
-        "[hooks]\n\n[pinboard]\ntoken = \"user:SECRET123\ntoread = true\n",
+        "[hooks]\n\n[[pinboard]]\ntoken = \"user:SECRET123\ntoread = true\n",
         "SECRET123",
         "line 4, column",
     );
@@ -40,7 +39,7 @@ fn syntax_error_on_an_inline_secret_reports_position_not_the_line() {
 #[test]
 fn type_error_on_an_inline_secret_reports_position_not_the_line() {
     assert_error_hides(
-        "[pinboard]\ntoken = [\"SECRET789\"]\n",
+        "[[pinboard]]\ntoken = [\"SECRET789\"]\n",
         "SECRET789",
         "line 2, column 9",
     );
@@ -49,9 +48,9 @@ fn type_error_on_an_inline_secret_reports_position_not_the_line() {
 #[test]
 fn limit_takes_auto_all_or_a_positive_count() {
     let limit = |value: &str| {
-        Config::parse(&format!("[pinboard]\nlimit = {value}\n"))
+        Config::parse(&format!("[[pinboard]]\nlimit = {value}\n"))
             .unwrap()
-            .pinboard
+            .pinboard[0]
             .limit
     };
     assert_eq!(limit("\"auto\""), Some(SyncLimit::Auto));
@@ -60,7 +59,6 @@ fn limit_takes_auto_all_or_a_positive_count() {
         limit("25"),
         Some(SyncLimit::Max(NonZeroUsize::new(25).unwrap()))
     );
-    assert_eq!(Config::parse("").unwrap().pinboard.limit, None);
     assert_eq!(SyncLimit::default(), SyncLimit::Auto);
 }
 
@@ -72,9 +70,9 @@ proptest! {
         count in prop_oneof![1..=10_000i64, 1..=i64::MAX],
     ) {
         let limit = |value: &str| {
-            Config::parse(&format!("[pinboard]\nlimit = {value}\n"))
+            Config::parse(&format!("[[pinboard]]\nlimit = {value}\n"))
                 .unwrap()
-                .pinboard
+                .pinboard[0]
                 .limit
         };
         let expected = usize::try_from(count)
@@ -89,7 +87,7 @@ proptest! {
     #[test]
     fn a_bad_limit_never_echoes_the_value(value in "[A-Za-z][A-Za-z0-9_]{7,39}") {
         assert_error_hides(
-            &format!("[pinboard]\nlimit = \"{value}\"\n"),
+            &format!("[[pinboard]]\nlimit = \"{value}\"\n"),
             &value,
             "`limit` must be `auto`",
         );
@@ -102,7 +100,7 @@ proptest! {
         quoted in any::<bool>(),
     ) {
         let written = if quoted { format!("\"{value}\"") } else { value.clone() };
-        let error = Config::parse(&format!("[pinboard]\nlimit = {written}\n"))
+        let error = Config::parse(&format!("[[pinboard]]\nlimit = {written}\n"))
             .expect_err("an out-of-range limit must not parse");
         for rendered in [format!("{error}"), format!("{error:#}"), format!("{error:?}")] {
             prop_assert!(!rendered.contains(&value), "leaked {}: {}", value, rendered);
@@ -134,7 +132,7 @@ fn a_bad_limit_names_the_field_not_the_value() {
 #[test]
 fn secret_under_a_non_string_key_is_not_quoted_back() {
     assert_error_hides(
-        "[pinboard]\nrate_limit_secs = \"user:SECRET321\"\n",
+        "[[pinboard]]\nrate_limit_secs = \"user:SECRET321\"\n",
         "SECRET321",
         "line 2, column 19: invalid type: string, expected u64",
     );
@@ -273,7 +271,7 @@ fn two_reddit_or_hn_accounts_with_neither_name_nor_username_are_rejected() {
 #[test]
 fn a_secret_set_two_ways_is_refused_without_quoting_it() {
     for (table, at, key) in [
-        ("[pinboard]", "pinboard", "token"),
+        ("[[pinboard]]", "pinboard[0]", "token"),
         ("[[reddit]]", "reddit[0]", "username"),
         ("[[reddit]]", "reddit[0]", "cookie"),
         ("[[github]]", "github[0]", "token"),
@@ -369,7 +367,7 @@ fn a_reddit_name_that_slugs_to_default_hides_its_username() {
 #[test]
 fn debug_of_a_parsed_config_redacts_inline_secrets() {
     let cfg = Config::parse(
-        "[pinboard]\ntoken = \"user:PINSECRET\"\n\
+        "[[pinboard]]\ntoken = \"user:PINSECRET\"\n\
          [[reddit]]\ncookie = \"reddit_session=REDDITSECRET\"\n\
          [[reddit]]\nusername = \"alt\"\ncookie_file = \"/run/cookie\"\n\
          [[github]]\ntoken = \"ghp_GITHUBSECRET\"\n\
@@ -383,7 +381,7 @@ fn debug_of_a_parsed_config_redacts_inline_secrets() {
         assert!(rendered.contains("/run/cookie"), "{rendered}");
     }
     assert_eq!(
-        format!("{:?}", Redacted(cfg.pinboard.token.as_deref())),
+        format!("{:?}", Redacted(cfg.pinboard[0].token.as_deref())),
         "Some(<redacted>)"
     );
     assert_eq!(
@@ -391,7 +389,7 @@ fn debug_of_a_parsed_config_redacts_inline_secrets() {
         "None"
     );
     for (debug, want) in [
-        (format!("{:?}", cfg.pinboard), "token: Some(<redacted>)"),
+        (format!("{:?}", cfg.pinboard[0]), "token: Some(<redacted>)"),
         (format!("{:?}", cfg.reddit[0]), "cookie: Some(<redacted>)"),
         (format!("{:?}", cfg.reddit[1]), "cookie: None"),
         (format!("{:?}", cfg.github[0]), "token: Some(<redacted>)"),
@@ -423,7 +421,7 @@ fn toml_error_column_counts_characters() {
 fn parses_per_source_defaults_and_account_overrides() {
     let cfg = Config::parse(
         r#"
-            [pinboard]
+            [[pinboard]]
             toread = true
 
             [defaults.reddit]
@@ -440,7 +438,7 @@ fn parses_per_source_defaults_and_account_overrides() {
     )
     .unwrap();
 
-    assert!(cfg.pinboard.toread);
+    assert_eq!(cfg.pinboard[0].toread, Some(true));
     assert_eq!(cfg.defaults.reddit.toread, Some(false));
     assert_eq!(
         cfg.defaults.reddit.limit,
@@ -459,7 +457,7 @@ fn parses_hooks_pinboard_and_multiple_reddit_accounts() {
             [hooks]
             on_auth_failure = "notify"
 
-            [pinboard]
+            [[pinboard]]
             token = "user:TOK"
             public = true
 
@@ -479,8 +477,8 @@ fn parses_hooks_pinboard_and_multiple_reddit_accounts() {
     .unwrap();
 
     assert_eq!(cfg.hooks.on_auth_failure.as_deref(), Some("notify"));
-    assert_eq!(cfg.pinboard.token.as_deref(), Some("user:TOK"));
-    assert!(cfg.pinboard.public);
+    assert_eq!(cfg.pinboard[0].token.as_deref(), Some("user:TOK"));
+    assert_eq!(cfg.pinboard[0].public, Some(true));
     assert_eq!(cfg.reddit.len(), 2);
 
     let main = &cfg.reddit[0];
@@ -556,14 +554,14 @@ fn rejects_a_zero_cap_with_stale_to_now_as_each_account_resolves_it() {
 
     // Both in one tier, and split across the account, per-source and global tiers.
     assert_eq!(
-        rejected("[pinboard]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true"),
+        rejected("[[pinboard]]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true"),
         "config: reddit (implicit CLI account) resolves `post_date_max_age_days` to 0 \
-         (from `[pinboard]`) with `cleanup_stale_to_now` on (from `[pinboard]`), so cleanup \
-         would re-date its stale bookmarks on every run; raise the cap or turn \
-         `cleanup_stale_to_now` off"
+         (from the `[[pinboard]]` entry) with `cleanup_stale_to_now` on (from the \
+         `[[pinboard]]` entry), so cleanup would re-date its stale bookmarks on every run; \
+         raise the cap or turn `cleanup_stale_to_now` off"
     );
     let error = rejected(
-        "[pinboard]\ncleanup_stale_to_now = true\n\
+        "[[pinboard]]\ncleanup_stale_to_now = true\n\
          [defaults.github]\npost_date_max_age_days = 0\n[[github]]",
     );
     assert!(error.starts_with("config: github[0] resolves "), "{error}");
@@ -581,17 +579,17 @@ fn rejects_a_zero_cap_with_stale_to_now_as_each_account_resolves_it() {
 
     // An account overriding either half resolves to a combination that settles.
     Config::parse(
-        "[pinboard]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true\n\
+        "[[pinboard]]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true\n\
          [[reddit]]\npost_date_max_age_days = 1\n\
          [[github]]\ncleanup_stale_to_now = false\n\
          [[hackernews]]\npost_date_max_age_days = 7",
     )
     .unwrap();
-    Config::parse("[pinboard]\npost_date_max_age_days = 0").unwrap();
+    Config::parse("[[pinboard]]\npost_date_max_age_days = 0").unwrap();
 
     // A source with no accounts still has its implicit CLI account to check.
     let error = rejected(
-        "[pinboard]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true\n\
+        "[[pinboard]]\npost_date_max_age_days = 0\ncleanup_stale_to_now = true\n\
          [[reddit]]\npost_date_max_age_days = 1",
     );
     assert!(
@@ -645,6 +643,8 @@ fn documents_key(example: &str, key: &str) -> bool {
     example.lines().any(|line| {
         let line = line.trim_start();
         let line = line.strip_prefix('#').map_or(line, str::trim_start);
+        // The one field whose key is a Rust keyword.
+        let key = if key == "overrides" { "override" } else { key };
         line.strip_prefix(key)
             .map(str::trim_start)
             .is_some_and(|rest| rest.starts_with('='))
@@ -668,7 +668,8 @@ fn example_config_documents_every_field() {
 
     let example = include_str!("../config.example.toml");
     let hooks = documented_fields!(Hooks { on_auth_failure });
-    let pinboard = documented_fields!(PinboardConfig {
+    let pinboard = documented_fields!(PinboardAccount {
+        name,
         token,
         token_env,
         token_file,
@@ -679,6 +680,7 @@ fn example_config_documents_every_field() {
         use_post_date,
         post_date_max_age_days,
         cleanup_stale_to_now,
+        overrides,
     });
     // `Config` itself isn't destructured, so a new top-level table must be added by hand.
     let backup = documented_fields!(BackupConfig { directory });
@@ -854,13 +856,14 @@ type Settings = (
 );
 
 fn settings_of<A: Account>(account: &A) -> Settings {
+    let settings = account.settings();
     (
-        account.limit(),
-        account.toread(),
-        account.public(),
-        account.use_post_date(),
-        account.max_age_days(),
-        account.stale_to_now(),
+        settings.limit,
+        settings.toread,
+        settings.public,
+        settings.use_post_date,
+        settings.post_date_max_age_days,
+        settings.cleanup_stale_to_now,
     )
 }
 
@@ -1035,5 +1038,117 @@ fn a_bad_gist_setting_names_the_field_not_the_value() {
         "[[github]]\ngist_tag_author_prefix = \"a SECRET11\"\n",
         "SECRET11",
         "`github[0].gist_tag_author_prefix` must not contain whitespace",
+    );
+}
+
+#[test]
+fn the_old_single_pinboard_table_is_refused_with_how_to_rewrite_it() {
+    for text in [
+        "[pinboard]\ntoken = \"user:SECRET\"\n",
+        "pinboard = { token = \"user:SECRET\" }\n",
+        "[pinboard]\n",
+    ] {
+        assert_error_hides(text, "SECRET", "write `[[pinboard]]`");
+    }
+}
+
+#[test]
+fn a_pinboard_that_is_no_list_says_what_it_should_be() {
+    assert_error_hides(
+        "pinboard = \"SECRET\"\n",
+        "SECRET",
+        "expected an array of `[[pinboard]]` entries",
+    );
+}
+
+#[test]
+fn override_takes_general_settings_and_a_table_per_source() {
+    let one_line = "[[pinboard]]\noverride = { public = false, github = { public = true } }\n";
+    let several_lines = "[[pinboard]]\noverride = {\n  public = false,\n  \
+                         github = { public = true },\n}\n";
+    let as_tables = "[[pinboard]]\n[pinboard.override]\npublic = false\n\
+                     [pinboard.override.github]\npublic = true\n";
+    for text in [one_line, several_lines, as_tables] {
+        let config = Config::parse(text).unwrap();
+        assert_eq!(
+            config.pinboard[0].overrides,
+            DestinationOverride {
+                public: Some(false),
+                github: WriteSettings {
+                    public: Some(true),
+                    ..WriteSettings::default()
+                },
+                ..DestinationOverride::default()
+            },
+            "{text}"
+        );
+    }
+}
+
+/// A typo or a setting that can't be overridden would otherwise silently do nothing.
+#[test]
+fn an_unknown_override_is_refused() {
+    for (overrides, field) in [
+        ("{ publicly = true }", "publicly"),
+        ("{ gihtub = { public = true } }", "gihtub"),
+        (
+            "{ github = { on_auth_failure = \"x\" } }",
+            "on_auth_failure",
+        ),
+        ("{ rate_limit_secs = 1 }", "rate_limit_secs"),
+    ] {
+        let error = Config::parse(&format!("[[pinboard]]\noverride = {overrides}\n"))
+            .expect_err("unknown override")
+            .to_string();
+        assert!(
+            error.contains(&format!("unknown field `{field}`")),
+            "{error}"
+        );
+    }
+    Config::parse("[defaults.pinboard]\noverride = { public = true }\n").unwrap_err();
+}
+
+#[test]
+fn a_blank_destination_name_is_refused() {
+    let error = Config::parse("[[pinboard]]\n[[pinboard]]\nname = \" \"\n").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "config: pinboard[1].name must not be empty"
+    );
+}
+
+#[test]
+fn two_destinations_with_one_name_or_backup_file_are_refused() {
+    for (first, second) in [
+        ("", ""),
+        ("", "name = \"pinboard\""),
+        ("name = \"a.b\"", "name = \"a/b\""),
+    ] {
+        let error = Config::parse(&format!("[[pinboard]]\n{first}\n[[pinboard]]\n{second}\n"))
+            .expect_err("clashing names")
+            .to_string();
+        assert!(
+            error.starts_with("config: pinboard[0] and pinboard[1] have the same name"),
+            "{error}"
+        );
+    }
+    Config::parse("[[pinboard]]\n[[pinboard]]\nname = \"second\"\n").unwrap();
+}
+
+#[test]
+fn a_zero_cap_with_stale_to_now_is_refused_for_the_destination_that_resolves_it() {
+    let error = Config::parse(
+        "[[pinboard]]\n[[pinboard]]\nname = \"b\"\ncleanup_stale_to_now = true\n\
+         override = { github = { post_date_max_age_days = 0 } }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.starts_with(
+            "config: github (implicit CLI account) on pinboard[1] resolves \
+             `post_date_max_age_days` to 0 (from `override.github` of the `[[pinboard]]` entry) \
+             with `cleanup_stale_to_now` on (from the `[[pinboard]]` entry)"
+        ),
+        "{error}"
     );
 }

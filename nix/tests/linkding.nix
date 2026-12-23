@@ -1,3 +1,6 @@
+# Checks what linkding's API does, then runs pinboard-sync against it.
+self:
+{ pkgs, lib, ... }:
 {
   name = "linkding";
 
@@ -181,6 +184,51 @@
               assert page, "an empty page before the end"
               seen += [b["id"] for b in page]
           same(len(set(seen)), count)
+
+      with subtest("pinboard-sync backs up every bookmark, archived ones too"):
+          # One date for all, so linkding's sort by date leaves the order across pages open.
+          same_date = (
+              "from bookmarks.models import Bookmark, User; "
+              "from django.utils import timezone; "
+              "user = User.objects.get(username='tester'); now = timezone.now(); "
+              "Bookmark.objects.bulk_create([Bookmark(url=f'https://example.com/bulk/{i}', "
+              "owner=user, date_added=now, date_modified=now) for i in range(600)])"
+          )
+          machine.succeed(shlex.join(["linkding-manage", "shell", "-c", same_date]))
+          config = f'[[linkding]]\nurl = "{SERVER}"\ntoken = "{TOKEN}"\n'
+          machine.succeed(f"echo {shlex.quote(config)} > /tmp/config.toml")
+          tool = "${lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.default}"
+          tool += " --config /tmp/config.toml"
+
+          stored = []
+          for listing in ["", "archived/"]:
+              stored.append(expect(200, "GET", f"{listing}?limit=10000")["results"])
+          active, apart = stored
+          assert len(active) > 600 and apart, "too little to back up"
+          report = machine.succeed(f"{tool} doctor")
+          assert f"✓ linkding — {len(active)} bookmark(s), {len(apart)} archived" in report, report
+
+          machine.succeed(f"{tool} backup --all --out /tmp/backup")
+
+
+          def saved(path: str) -> Any:
+              return json.loads(machine.succeed(f"cat /tmp/backup/{path}.json"))
+
+
+          def by_id(bookmarks: Any) -> Any:
+              return sorted(bookmarks, key=lambda b: b["id"])
+
+
+          same(by_id(saved("raw/linkding")), by_id(active))
+          same(by_id(saved("raw/linkding-archived")), by_id(apart))
+          normalized = saved("normalized/linkding")
+          same(
+              sorted((b["url"], b["archived"]) for b in normalized),
+              sorted((b["url"], b["is_archived"]) for b in active + apart),
+          )
+          wrong = config.replace(TOKEN, "wrong")
+          machine.succeed(f"echo {shlex.quote(wrong)} > /tmp/config.toml")
+          assert "so check the token" in machine.fail(f"{tool} doctor")
 
       with subtest("delete removes the bookmark, and again is a 404"):
           expect(204, "DELETE", f"{moved['id']}/")

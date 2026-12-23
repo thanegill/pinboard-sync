@@ -17,6 +17,7 @@ mod htmltext;
 mod http;
 mod jobs;
 mod keys;
+mod linkding;
 mod pinboard;
 mod preview;
 mod reddit;

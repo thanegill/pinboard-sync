@@ -176,7 +176,7 @@
               '';
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            linkding = pkgs.testers.runNixOSTest ./nix/tests/linkding.nix;
+            linkding = pkgs.testers.runNixOSTest (import ./nix/tests/linkding.nix self);
             module = pkgs.testers.runNixOSTest (import ./nix/tests/module.nix self);
           };
         };

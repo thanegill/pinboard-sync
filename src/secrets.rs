@@ -136,6 +136,17 @@ impl SecretSpec {
         accepts: is_nonblank,
     };
 
+    pub const LINKDING_TOKEN: Self = Self {
+        what: "linkding token",
+        flag: None,
+        key: "token",
+        config_inline: "a `[[linkding]]` entry's `token`",
+        config_env: "a `[[linkding]]` entry's `token_env`",
+        config_file: "a `[[linkding]]` entry's `token_file`",
+        retired_var: None,
+        accepts: is_nonblank,
+    };
+
     /// The setting `rung` reads, as messages name it.
     pub const fn source(self, rung: SecretRung) -> &'static str {
         match rung {
@@ -486,6 +497,7 @@ mod tests {
             SecretSpec::REDDIT_COOKIE,
             SecretSpec::GITHUB_TOKEN,
             SecretSpec::HN_USERNAME,
+            SecretSpec::LINKDING_TOKEN,
         ] {
             for (name, suffix) in [
                 (spec.config_inline, ""),

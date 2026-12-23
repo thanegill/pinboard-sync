@@ -209,7 +209,7 @@ pub enum ConfigAction {
 
 #[derive(Args)]
 pub struct BackupCmd {
-    /// Back up every Pinboard account and every configured account across every source.
+    /// Back up every Pinboard and linkding account and every account of every source.
     #[arg(long)]
     pub all: bool,
     /// Show what would be written without touching the filesystem.
@@ -249,6 +249,8 @@ pub enum BackupTarget {
     Hackernews(HackerNewsBackupArgs),
     /// Back up the Pinboard accounts themselves (raw `posts/all`, verbatim).
     Pinboard(PinboardBackupArgs),
+    /// Back up the linkding accounts (every bookmark, archived ones included).
+    Linkding(LinkdingBackupArgs),
 }
 
 // Backing up a source never contacts Pinboard, so no source target takes a Pinboard token.
@@ -307,6 +309,17 @@ pub struct HackerNewsBackupArgs {
     /// HackerNews username whose favorites to back up.
     #[arg(long = "hn-username", value_name = "HN_USERNAME")]
     pub username: Option<String>,
+    #[command(flatten)]
+    pub out: OutFlag,
+    /// Show what would be written without touching the filesystem.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct LinkdingBackupArgs {
+    /// Name of the `[[linkding]]` entry to back up (default: every one).
+    pub account: Option<String>,
     #[command(flatten)]
     pub out: OutFlag,
     /// Show what would be written without touching the filesystem.

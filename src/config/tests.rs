@@ -682,6 +682,13 @@ fn example_config_documents_every_field() {
         cleanup_stale_to_now,
         overrides,
     });
+    let linkding = documented_fields!(LinkdingAccount {
+        name,
+        url,
+        token,
+        token_env,
+        token_file,
+    });
     // `Config` itself isn't destructured, so a new top-level table must be added by hand.
     let backup = documented_fields!(BackupConfig { directory });
     let source_defaults = documented_fields!(SourceDefaults {
@@ -770,6 +777,7 @@ fn example_config_documents_every_field() {
     for &key in hooks
         .iter()
         .chain(&pinboard)
+        .chain(&linkding)
         .chain(&backup)
         .chain(&source_defaults)
         .chain(&github_defaults)
@@ -1133,6 +1141,108 @@ fn two_destinations_with_one_name_or_backup_file_are_refused() {
         );
     }
     Config::parse("[[pinboard]]\n[[pinboard]]\nname = \"second\"\n").unwrap();
+}
+
+#[test]
+fn a_linkding_entry_shares_the_destinations_names() {
+    const URL: &str = "url = \"https://links.example.com\"";
+    for (first, second, clash) in [
+        (
+            "[[linkding]]",
+            format!("[[linkding]]\n{URL}"),
+            "linkding[0] and linkding[1]",
+        ),
+        (
+            "[[pinboard]]\nname = \"main\"\n[[linkding]]\nname = \"main\"",
+            String::new(),
+            "pinboard[0] and linkding[0]",
+        ),
+        (
+            "[[pinboard]]\n[[linkding]]\nname = \"pinboard\"",
+            String::new(),
+            "pinboard[0] and linkding[0]",
+        ),
+    ] {
+        let error = Config::parse(&format!("{first}\n{URL}\n{second}\n"))
+            .expect_err("clashing names")
+            .to_string();
+        assert!(
+            error.starts_with(&format!("config: {clash} have the same name")),
+            "{error}"
+        );
+    }
+    let config = Config::parse(&format!(
+        "[[pinboard]]\n[[linkding]]\n{URL}\n[[linkding]]\nname = \"Work\"\n{URL}\n"
+    ))
+    .unwrap();
+    let named: Vec<_> = config
+        .linkding
+        .iter()
+        .map(|entry| (entry.label(), entry.backup_stem()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("linkding".to_owned(), "linkding".to_owned()),
+            ("linkding[Work]".to_owned(), "linkding-work".to_owned())
+        ]
+    );
+}
+
+/// With only linkding configured there is no implicit Pinboard entry to clash with.
+#[test]
+fn a_lone_linkding_entry_can_be_named_pinboard() {
+    Config::parse("[[linkding]]\nname = \"pinboard\"\nurl = \"https://links.example.com\"\n")
+        .unwrap();
+}
+
+/// One entry's archived bookmarks have a file of their own, which another could be named for.
+#[test]
+fn a_linkding_name_that_takes_the_archived_file_of_another_is_refused() {
+    for (first, second) in [
+        ("", "name = \"archived\""),
+        ("name = \"a-archived\"", "name = \"a\""),
+    ] {
+        let entry = |name: &str| format!("[[linkding]]\nurl = \"https://example.com\"\n{name}\n");
+        let error = Config::parse(&[entry(first), entry(second)].concat())
+            .expect_err("one file for two entries")
+            .to_string();
+        assert!(
+            error.contains("would both back up as `linkding-"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_linkding_entry_needs_a_url_and_at_most_one_token() {
+    assert_error_hides(
+        "[[linkding]]\ntoken = \"SECRET\"\n",
+        "SECRET",
+        "missing field `url`",
+    );
+    assert_error_hides(
+        "[[linkding]]\nurl = \"https://me:SECRET@example.com\"\n",
+        "SECRET",
+        "`linkding[0].url` must not hold a user name or password",
+    );
+    assert_error_hides(
+        "[[linkding]]\nurl = \"https://example.com\"\ntoken = \"SECRET\"\ntoken_env = \"T\"\n",
+        "SECRET",
+        "linkding[0]",
+    );
+}
+
+#[test]
+fn a_linkding_entry_debug_prints_no_secret() {
+    let entry = LinkdingAccount {
+        url: "https://me:SECRET@example.com".into(),
+        token: Some("SECRET".into()),
+        token_env: Some("SECRET".into()),
+        ..Default::default()
+    };
+    let printed = format!("{entry:?}");
+    assert!(!printed.contains("SECRET"), "{printed}");
 }
 
 #[test]

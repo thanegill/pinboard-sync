@@ -14,11 +14,13 @@ let
     "github"
     "hackernews"
     "pinboard"
+    "linkding"
   ];
 
   # The keys of each table that hold a secret's path.
   secretFiles = {
     pinboard = [ "token_file" ];
+    linkding = [ "token_file" ];
     reddit = [
       "username_file"
       "cookie_file"
@@ -47,18 +49,26 @@ let
     table: index: key:
     "${table}-${toString index}-${key}";
 
-  # Every secret file in the settings, which systemd reads as root for the DynamicUser.
-  credentials = lib.concatMap (
-    table:
-    lib.concatLists (
-      lib.imap0 (
-        index: account:
-        lib.mapAttrsToList (
-          key: path: "${credentialName table index key}:${escapeSpecifiers (toString path)}"
-        ) (secretFilesOf table account)
-      ) (lib.toList (configSettings.${table} or [ ]))
-    )
-  ) (lib.attrNames secretFiles);
+  # The secret files `unit` reads. A missing one fails the unit, so sync and cleanup, which
+  # leave linkding alone, must not load its token.
+  secretFilesFor =
+    unit:
+    if unit == "pinboard-sync-backup" then secretFiles else removeAttrs secretFiles [ "linkding" ];
+
+  # Every secret file `unit` reads, which systemd reads as root for the DynamicUser.
+  credentialsFor =
+    unit:
+    lib.concatMap (
+      table:
+      lib.concatLists (
+        lib.imap0 (
+          index: account:
+          lib.mapAttrsToList (
+            key: path: "${credentialName table index key}:${escapeSpecifiers (toString path)}"
+          ) (secretFilesOf table account)
+        ) (lib.toList (configSettings.${table} or [ ]))
+      )
+    ) (lib.attrNames (secretFilesFor unit));
 
   # The settings with each secret file's path replaced by its credential's in `unit`. The
   # path differs per unit, and a TOML file can't refer to $CREDENTIALS_DIRECTORY.
@@ -74,7 +84,7 @@ let
     in
     configSettings
     // lib.mapAttrs (table: lib.imap0 (useCredentials table)) (
-      lib.intersectAttrs secretFiles configSettings
+      lib.intersectAttrs (secretFilesFor unit) configSettings
     );
 
   # Not a list only in the old single-table form, which an assertion refuses.
@@ -159,8 +169,8 @@ let
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = escapeSpecifiers (toString cfg.environmentFile);
       }
-      // lib.optionalAttrs (credentials != [ ]) {
-        LoadCredential = credentials;
+      // lib.optionalAttrs (credentialsFor name != [ ]) {
+        LoadCredential = credentialsFor name;
       }
       // extraServiceConfig;
     };
@@ -202,8 +212,8 @@ in
         }
       '';
       description = ''
-        Config file contents (`[hooks]` and the arrays of source accounts and
-        `[[pinboard]]` entries), rendered to TOML and passed via `--config`. The file
+        Config file contents (`[hooks]` and the arrays of source accounts, `[[pinboard]]`
+        and `[[linkding]]` entries), rendered to TOML and passed via `--config`. The file
         lands in the world-readable Nix store, so never put a token or cookie here: give
         the path of a file holding it as `token_file`, `cookie_file` or `username_file`,
         or name its variable in `environmentFile` as `token_env`, `cookie_env` or
@@ -220,7 +230,7 @@ in
     renderedSettings = lib.mkOption {
       inherit (tomlFormat) type;
       default = settingsFor "pinboard-sync";
-      defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and each secret file's path replaced by its credential's";
+      defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and the path of each secret file the sync unit loads replaced by its credential's";
       internal = true;
       readOnly = true;
       description = "`settings` as rendered to the sync unit's `--config` file.";
@@ -249,7 +259,7 @@ in
     };
 
     backup = {
-      enable = lib.mkEnableOption "a timer snapshotting every source and Pinboard account to disk";
+      enable = lib.mkEnableOption "a timer snapshotting every account to disk";
       schedule = lib.mkOption {
         type = lib.types.str;
         default = "daily";
@@ -358,7 +368,7 @@ in
 
         pinboard-sync-backup = lib.mkIf cfg.backup.enable (
           mkService "pinboard-sync-backup" {
-            description = "Back up every source and Pinboard account to disk";
+            description = "Back up every account to disk";
             schedule = cfg.backup.schedule;
             # `--out` wins over any `settings.backup.directory`.
             args = [

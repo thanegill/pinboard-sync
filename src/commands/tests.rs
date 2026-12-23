@@ -707,6 +707,21 @@ async fn destination_narrows_a_run_to_one() {
     }
 }
 
+#[tokio::test]
+async fn a_linkding_destination_is_refused_as_one_not_written_yet() {
+    let config = Config::parse(
+        "[[pinboard]]\n[[linkding]]\nname = \"home\"\nurl = \"http://127.0.0.1:1\"\n\
+         [[hackernews]]\nusername = \"v\"\n",
+    )
+    .unwrap();
+    let cmd = parse_sync(&["--all", "--destination", "home"]);
+    assert_eq!(
+        run_sync(cmd, &config).await.unwrap_err().to_string(),
+        "'home' is a `[[linkding]]` entry, which only `backup linkding` and `doctor` use \
+         so far"
+    );
+}
+
 /// The flag outranks each entry's own token, so it would send both to one account.
 #[tokio::test]
 async fn a_token_flag_for_several_destinations_refuses_the_run() {
@@ -781,6 +796,41 @@ fn backup_covers_every_pinboard_unless_one_is_named() {
         stems(&["pinboard", "second"]),
         (vec!["pinboard-second".to_owned()], vec![])
     );
+}
+
+#[test]
+fn backup_covers_every_linkding_unless_one_is_named() {
+    const HOME: &str = "[[linkding]]\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n";
+    const WORK: &str = "[[linkding]]\nname = \"work\"\nurl = \"http://127.0.0.1:1\"\n";
+    let targets = |config: &str, argv: &[&str]| {
+        let plan = build_backup_plan(parse_backup(argv), &Config::parse(config).unwrap())
+            .map_err(|e| e.to_string())?;
+        let stems: Vec<String> = plan.jobs.into_iter().map(|job| job.stem).collect();
+        let skipped: Vec<String> = plan.skipped.into_iter().map(|t| t.label).collect();
+        Ok::<_, String>((stems, skipped))
+    };
+    let both = format!("{HOME}{WORK}");
+    let every = Ok((
+        vec!["linkding".to_owned()],
+        vec!["linkding[work]".to_owned()],
+    ));
+    assert_eq!(targets(&both, &["linkding"]), every);
+    assert_eq!(targets(&both, &["--all"]), every, "no Pinboard is meant");
+    let with_pinboard = format!("[[pinboard]]\ntoken = \"u:x\"\n{HOME}");
+    assert_eq!(
+        targets(&with_pinboard, &["--all"]),
+        Ok((vec!["pinboard".to_owned(), "linkding".to_owned()], vec![]))
+    );
+    assert_eq!(
+        targets(&both, &["linkding", "linkding"]),
+        Ok((vec!["linkding".to_owned()], vec![]))
+    );
+    let error = targets(&both, &["linkding", "work"]).unwrap_err();
+    assert!(error.starts_with("missing linkding token"), "{error}");
+    let error = targets(&both, &["linkding", "other"]).unwrap_err();
+    assert_eq!(error, "no linkding account named 'other' configured");
+    let error = targets("", &["linkding"]).unwrap_err();
+    assert_eq!(error, "no `[[linkding]]` entry is configured");
 }
 
 /// Two entries for one account cost `backup --all` only the destinations.

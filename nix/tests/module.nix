@@ -11,6 +11,7 @@ let
   secrets = {
     pinboard-token = "u:t";
     second-token = "v:t";
+    linkding-token = "l";
     reddit-username = "alice";
     reddit-cookie = "c";
     github-token = "g";
@@ -37,6 +38,12 @@ in
           {
             name = "second";
             token_file = "/etc/secret-second-token";
+          }
+        ];
+        linkding = [
+          {
+            url = "http://127.0.0.1:1";
+            token_file = "/etc/secret-linkding-token";
           }
         ];
         reddit = [
@@ -84,5 +91,7 @@ in
                 "username_file: bob",
             ]:
                 assert line in journal, f"{line!r} not in {journal}"
+            reads_linkding = unit == "pinboard-sync-backup"
+            assert ("token_file: l" in journal) == reads_linkding, f"{journal}"
   '';
 }

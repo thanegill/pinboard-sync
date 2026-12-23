@@ -1,9 +1,9 @@
 # pinboard-sync configuration.
 #
-# Pass with `--config <path>` or PINBOARD_SYNC_CONFIG. Every field is optional. A secret
-# field (`token`, `cookie`, `username`) can instead be `<field>_env`, naming the environment
-# variable that holds it, or `<field>_file`, the path of a file that does. Set only one. A
-# CLI flag beats it.
+# Pass with `--config <path>` or PINBOARD_SYNC_CONFIG. Every field but a [[linkding]]
+# `url` is optional. A secret field (`token`, `cookie`, `username`) can instead be
+# `<field>_env`, naming the environment variable that holds it, or `<field>_file`, the
+# path of a file that does. Set only one. A CLI flag beats it.
 
 # Shell command run when a source needs re-authentication (e.g. an expired Reddit
 # cookie), via `/bin/sh -c` (else `sh` from PATH), with PINBOARD_SYNC_AUTH_ERROR and
@@ -32,6 +32,16 @@ cleanup_stale_to_now = false             # true: cleanup re-dates older posts to
 # use_post_date, post_date_max_age_days and cleanup_stale_to_now, for every source or
 # inside `reddit`, `github` or `hackernews` for one, which wins.
 # override = { public = false, github = { public = true } }
+
+# A user of a linkding server. Repeat [[linkding]] per user. Only `backup` and `doctor` use
+# it so far: `sync` and `cleanup` leave it alone. Remove the table if you have none; `url`
+# is the one key an entry can't leave out.
+[[linkding]]
+# name = "home"                          # optional; "linkding" if left out
+url = "https://links.example.com"        # the server's address, with its path if it has one
+# token = "0123456789abcdef"             # from linkding's Settings > Integrations; or one of:
+# token_env = "LINKDING_TOKEN"
+# token_file = "/run/secrets/linkding-token"
 
 # Where `backup` writes `raw/` (API responses, every field kept), `normalized/` and
 # `manifest.json`. Each run overwrites the last snapshot. `--out` overrides this.

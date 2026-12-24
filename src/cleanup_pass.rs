@@ -1067,7 +1067,7 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
         let write = if rewrite {
             self.store.apply_merge(merged, &old_urls).await
         } else {
-            self.store.apply_absorb(target, &old_urls).await
+            self.store.apply_absorb(merged, &old_urls).await
         };
         if rewrite && write.wrote {
             self.written.insert(target.clone());

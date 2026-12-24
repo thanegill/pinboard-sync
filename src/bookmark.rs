@@ -123,16 +123,16 @@ pub trait BookmarkStore {
         {
             Err(e) => WriteOutcome::failed(e),
             Ok(UpdateOutcome::TooLong) => WriteOutcome::too_long(),
-            Ok(UpdateOutcome::Written) => self.apply_absorb(&update.url, old_urls).await,
+            Ok(UpdateOutcome::Written) => self.apply_absorb(update, old_urls).await,
         }
     }
 
     /// The deleting half of [`Self::apply_merge`], for a merge that stores nothing new: the
-    /// record at `target` already is the merged one, so it counts as written.
-    async fn apply_absorb(&self, target: &Url, old_urls: &[&Url]) -> WriteOutcome {
+    /// record at `target`'s URL already is the merged one, so it counts as written.
+    async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
         let mut outcome = WriteOutcome::wrote();
         for old in old_urls {
-            if *old == target {
+            if **old == target.url {
                 continue;
             }
             outcome.record_delete(
@@ -144,6 +144,11 @@ pub trait BookmarkStore {
         }
         outcome
     }
+
+    /// Told of a move or merge a dry run previews and doesn't make: the bookmarks at
+    /// `old_urls` end up as `update`. A store that knows more of its bookmarks than the
+    /// account view does keeps that in step here.
+    fn preview_merge(&self, _update: &Bookmark, _old_urls: &[&Url]) {}
 }
 
 /// A write too long to send even with no note: its request URL's length without the note
@@ -272,6 +277,15 @@ impl WriteOutcome {
         }
     }
 
+    /// What a dry run takes a merge into `target` to do.
+    fn previewed(target: &Url, old_urls: &[&Url]) -> Self {
+        let deleted = old_urls.iter().filter(|old| **old != target);
+        Self {
+            deleted: deleted.map(|old| (*old).clone()).collect(),
+            ..Self::wrote()
+        }
+    }
+
     fn record_delete(&mut self, url: &Url, result: Result<()>) {
         match result {
             Ok(()) => self.deleted.push(url.clone()),
@@ -392,8 +406,9 @@ pub trait AccountState {
 
 /// A [`BookmarkStore`] that keeps an [`AccountView`] in step with what it writes.
 ///
-/// Every write goes through it, so there is no bookkeeping to forget; intercepting `update`
-/// and `delete` covers the `apply_*` defaults built on them.
+/// Every write goes through it, so there is no bookkeeping to forget. The `apply_*` writes
+/// are the inner store's own, since how a bookmark moves is a store's to say, and the view
+/// follows their [`WriteOutcome`].
 ///
 /// A dry run still updates the view, without the network, so its preview shows what a real
 /// run would do, a later pass's changes included. A 414 is the one thing it can't foresee.
@@ -410,6 +425,19 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
             view: std::cell::RefCell::new(view),
             mode,
         }
+    }
+
+    /// Bring the view in step with `outcome`, of a write that stored `written`, if any.
+    fn follow(&self, written: Option<&Bookmark>, outcome: WriteOutcome) -> WriteOutcome {
+        let mut view = self.view.borrow_mut();
+        if let Some(written) = written.filter(|_| outcome.wrote) {
+            view.insert(written);
+        }
+        for url in &outcome.deleted {
+            view.remove(url);
+        }
+        drop(view);
+        outcome
     }
 }
 
@@ -463,6 +491,36 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         }
         self.view.borrow_mut().remove(url);
         Ok(())
+    }
+
+    async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(update, old_url.as_slice());
+            WriteOutcome::previewed(&update.url, old_url.as_slice())
+        } else {
+            self.inner.apply_update(update, old_url).await
+        };
+        self.follow(Some(update), outcome)
+    }
+
+    async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(update, old_urls);
+            WriteOutcome::previewed(&update.url, old_urls)
+        } else {
+            self.inner.apply_merge(update, old_urls).await
+        };
+        self.follow(Some(update), outcome)
+    }
+
+    async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(target, old_urls);
+            WriteOutcome::previewed(&target.url, old_urls)
+        } else {
+            self.inner.apply_absorb(target, old_urls).await
+        };
+        self.follow(None, outcome)
     }
 
     fn fit(&self, b: Bookmark) -> Bookmark {

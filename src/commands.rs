@@ -10,7 +10,7 @@ use crate::bookmark::{AccountState, AccountView, BookmarkStore, CleanupStore, Wr
 use crate::cli::{BackupCmd, CleanupCmd, CleanupSource, DateFlags, SyncCmd, SyncSource};
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
 use crate::destination::{Destination, OpenDestination, TokenFlag};
-use crate::github::{GitHubClient, GitHubConfig};
+use crate::github::{GitHubClient, GitHubConfig, Lookups};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
 use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
@@ -371,8 +371,10 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
                 &destinations,
                 config,
             )?;
+            let lookups = Lookups::default();
             let cleanup = target.build(config, |account, dates| {
-                GitHubCleanup::build(account, args.github_token.clone(), dates, config)
+                let token = args.github_token.clone();
+                GitHubCleanup::build(account, token, dates, config, &lookups)
                     .map(CleanupPass::GitHub)
             })?;
             let mode = mode.or(args.dry_run.into());
@@ -419,10 +421,12 @@ async fn run_cleanup_all(
     let github = cleanup_all_target::<GitHubAccount>(flags, destinations, config)?;
     let reddit = cleanup_all_target::<RedditAccount>(flags, destinations, config)?;
     let hackernews = cleanup_all_target::<HackerNewsAccount>(flags, destinations, config)?;
+    let lookups = Lookups::default();
     let built = [
         github.map(|target| {
             target.build(config, |account, dates| {
-                GitHubCleanup::build(account, None, dates, config).map(CleanupPass::GitHub)
+                GitHubCleanup::build(account, None, dates, config, &lookups)
+                    .map(CleanupPass::GitHub)
             })
         }),
         reddit.map(|target| {
@@ -634,13 +638,14 @@ impl GitHubCleanup {
         token_flag: Option<String>,
         dates: DateOpts,
         config: &Config,
+        lookups: &Lookups,
     ) -> Result<Self> {
         let token = require_github_token(token_flag, account)?;
         let client = GitHubClient::new(
             token,
             GitHubConfig::resolve(account, &config.defaults.github),
         )?;
-        Ok(Self::with_client(client, dates, config))
+        Ok(Self::with_client(client.sharing(lookups), dates, config))
     }
 
     /// The pass with `client` already built.

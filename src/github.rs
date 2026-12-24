@@ -4,8 +4,10 @@
 pub mod cleanup;
 pub mod gists;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use log::{debug, warn};
@@ -337,6 +339,17 @@ async fn refusal_body(what: &str, resp: reqwest::Response) -> Result<String, Sou
     .await?)
 }
 
+/// What GitHub answered for each repo and gist looked up alone, by endpoint. Shared by the
+/// clients of a `cleanup` over several destinations, which mostly hold the same ones: asking
+/// for each again could use up the hourly limit. A failure is not kept.
+#[derive(Clone, Default)]
+pub struct Lookups {
+    repos: Answers<GitHubRepo>,
+    gists: Answers<GitHubGist>,
+}
+
+type Answers<T> = Rc<RefCell<HashMap<String, Option<T>>>>;
+
 /// Reads a user's stars and starred gists with a personal access token.
 pub struct GitHubClient {
     http: RetryingClient,
@@ -346,6 +359,7 @@ pub struct GitHubClient {
     token_source: &'static str,
     /// Only to [redact](crate::http::redact) it from a logged or quoted body.
     token: String,
+    lookups: Lookups,
 }
 
 impl GitHubClient {
@@ -386,7 +400,15 @@ impl GitHubClient {
             base,
             token_source: token.source,
             token: token.value,
+            lookups: Lookups::default(),
         })
+    }
+
+    pub fn sharing(self, lookups: &Lookups) -> Self {
+        Self {
+            lookups: lookups.clone(),
+            ..self
+        }
     }
 
     fn token_refused(&self) -> SourceError {
@@ -428,6 +450,7 @@ impl GitHubClient {
     async fn repo(&self, owner: &str, name: &str) -> Result<Option<GitHubRepo>, SourceError> {
         let endpoint = format!("{}/repos/{owner}/{name}", self.base);
         self.lookup(
+            &self.lookups.repos,
             "github repo",
             &endpoint,
             &format!("{owner}/{name}"),
@@ -440,6 +463,7 @@ impl GitHubClient {
     async fn gist(&self, id: &str) -> Result<Option<GitHubGist>, SourceError> {
         let endpoint = format!("{}/gists/{id}", self.base);
         self.lookup(
+            &self.lookups.gists,
             "github gist",
             &endpoint,
             id,
@@ -448,9 +472,28 @@ impl GitHubClient {
         .await
     }
 
+    /// [`Self::ask`], unless `answers` holds what it told a client sharing the [`Lookups`].
+    async fn lookup<T: serde::de::DeserializeOwned + Clone>(
+        &self,
+        answers: &Answers<T>,
+        label: &str,
+        endpoint: &str,
+        subject: &str,
+        kept: &str,
+    ) -> Result<Option<T>, SourceError> {
+        let known = answers.borrow().get(endpoint).cloned();
+        if let Some(answer) = known {
+            return Ok(answer);
+        }
+        let answer = self.ask::<T>(label, endpoint, subject, kept).await?;
+        let mut answers = answers.borrow_mut();
+        answers.insert(endpoint.to_owned(), answer.clone());
+        Ok(answer)
+    }
+
     /// GET `endpoint`, `None` for a 404 or a [`permanent_refusal`]. A refusal is logged,
     /// naming `subject` and what is `kept`: unlike a 404, the thing still exists.
-    async fn lookup<T: serde::de::DeserializeOwned>(
+    async fn ask<T: serde::de::DeserializeOwned>(
         &self,
         label: &str,
         endpoint: &str,

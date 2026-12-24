@@ -1037,4 +1037,33 @@ mod net_tests {
         assert_eq!(updated[0].description, "o/r");
         assert_eq!(updated[0].tags, ["work-star", "language:rust", "owner:o"]);
     }
+    /// Each destination has its own pass, and both hold the same repo.
+    #[tokio::test]
+    async fn github_is_asked_once_for_a_repo_two_destinations_hold() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/o/r"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "full_name": "o/r", "html_url": "https://github.com/o/r",
+                "description": "A repo", "language": null, "homepage": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let lookups = Lookups::default();
+        for _ in 0..2 {
+            let pinboard = FakePinboard {
+                all: vec![stored_at("https://github.com/o/r")],
+                ..Default::default()
+            };
+            let config = GitHubConfig::default();
+            let client = GitHubClient::with_base_url("tok".into(), config, server.uri());
+            GitHubCleanup::with_client(client.sharing(&lookups), NO_DATING, &Config::default())
+                .run(&pinboard.cleanup_store())
+                .await
+                .unwrap();
+            let updated = pinboard.updated.borrow();
+            assert_eq!(updated[0].extended, "<blockquote>A repo</blockquote>");
+        }
+    }
 }

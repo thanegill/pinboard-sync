@@ -141,6 +141,31 @@
                 renderedConfig =
                   (pkgs.formats.toml { }).generate "pinboard-sync.toml"
                     nixos.config.services.pinboard-sync.renderedSettings;
+                # How many of the module's own assertions refuse these options.
+                refusals =
+                  options:
+                  let
+                    system = nixpkgs.lib.nixosSystem {
+                      modules = [
+                        self.nixosModules.default
+                        {
+                          nixpkgs.hostPlatform = "x86_64-linux";
+                          services.pinboard-sync = options // {
+                            enable = true;
+                          };
+                        }
+                      ];
+                    };
+                    isOurs = { assertion, message }: !assertion && lib.hasPrefix "services.pinboard-sync" message;
+                  in
+                  toString (lib.count isOurs system.config.assertions);
+                linkdingWithoutToken.linkding = [ { url = "https://links.example.com"; } ];
+                linkdingAlone.linkding = [
+                  {
+                    url = "https://links.example.com";
+                    token_file = "/run/secrets/linkding-token";
+                  }
+                ];
                 unitFile =
                   name:
                   pkgs.writeText name (builtins.unsafeDiscardStringContext nixos.config.systemd.units.${name}.text);
@@ -172,6 +197,25 @@
                   ${renderedConfig}
                 grep -Fx 'cookie_file = "/run/credentials/pinboard-sync.service/reddit-0-cookie_file"' \
                   ${renderedConfig}
+                [[ ${
+                  refusals {
+                    cleanup.enable = true;
+                    settings = linkdingAlone;
+                  }
+                } == 0 ]]
+                [[ ${
+                  refusals {
+                    sync.enable = false;
+                    cleanup.enable = true;
+                    settings = linkdingWithoutToken;
+                  }
+                } == 1 ]]
+                [[ ${
+                  refusals {
+                    sync.enable = false;
+                    settings = linkdingWithoutToken;
+                  }
+                } == 0 ]]
                 echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
               '';
           }

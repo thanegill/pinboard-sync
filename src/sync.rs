@@ -121,7 +121,7 @@ pub async fn write_drafts<P: BookmarkStore>(
     let mut tally = WriteTally::default();
     if mode.is_dry_run() {
         for draft in drafts {
-            preview_draft(&store.fit(draft.bookmark.clone()));
+            preview_draft(&store.fit_new(draft.bookmark.clone()));
         }
         return tally;
     }

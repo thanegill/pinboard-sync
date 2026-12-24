@@ -2,6 +2,7 @@
 //! the account. Pinboard's wire shape stays with its client
 //! ([`crate::pinboard::PinboardBookmark`]), converted on read and in `pinboard::post_add`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -72,6 +73,77 @@ pub trait BookmarkStore {
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
 
+    /// What the store tells bookmarks apart by: two URLs with one identity name one bookmark.
+    /// Each spelling is its own unless a store says otherwise.
+    fn url_identity(&self, url: &Url) -> String {
+        url.as_str().to_owned()
+    }
+
+    /// Whether a write to a URL replaces the bookmark stored there. A store where it doesn't
+    /// has to have the old bookmark moved away or deleted first.
+    fn overwrites(&self) -> bool {
+        true
+    }
+
+    /// The bookmark besides `moving` that keeps one from moving to `target`, as in "linkding
+    /// holds {url} there", for a store that doesn't write over it.
+    fn conflict_at(&self, _target: &Url, _moving: &[&Url]) -> Option<String> {
+        None
+    }
+
+    /// Whether the store failed so often that it is sent nothing more this run.
+    fn has_given_up(&self) -> bool {
+        false
+    }
+
+    /// Whether the bookmark at `url` is archived. An active one leads a merge with it.
+    fn is_archived(&self, _url: &Url) -> bool {
+        false
+    }
+
+    /// Why a merge at `target`, into the bookmark now at `into`, may not delete the one at
+    /// `url`, as in "not merging it: {why}". Asked before any write, in a dry run too.
+    async fn absorb_objection(
+        &self,
+        _url: &Url,
+        _into: &Url,
+        _target: &Url,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// The tags to store for `planned`, a new state of `stored`: with those the store would
+    /// put back if they were removed.
+    async fn planned_tags(&self, _stored: &Bookmark, planned: &Bookmark) -> Tags {
+        planned.tags.clone()
+    }
+
+    /// Why the store refuses `b` whatever else happens, besides [`Self::can_write`].
+    fn write_objection(&self, _b: &Bookmark) -> Option<String> {
+        None
+    }
+
+    /// A stored `note` in the form the sources write theirs in, for a pass to know its own by.
+    fn note_for_sources(&self, note: &str) -> String {
+        note.to_owned()
+    }
+
+    /// The note to store for `planned`, which a pass made from [`Self::note_for_sources`] of
+    /// `stored`.
+    fn planned_note(&self, _stored: &str, planned: String) -> String {
+        planned
+    }
+
+    /// `b` as [`Self::add`] would store it.
+    fn fit_new(&self, b: Bookmark) -> Bookmark {
+        self.fit(b)
+    }
+
+    /// Whether [`Self::fit`] ever cuts a note.
+    fn cuts_notes(&self) -> bool {
+        true
+    }
+
     /// `b` as a write would store it, its note cut to fit the request URL. The driver diffs
     /// in this form, so a note stored cut reads as unchanged, not rewritten every run.
     fn fit(&self, b: Bookmark) -> Bookmark;
@@ -123,16 +195,16 @@ pub trait BookmarkStore {
         {
             Err(e) => WriteOutcome::failed(e),
             Ok(UpdateOutcome::TooLong) => WriteOutcome::too_long(),
-            Ok(UpdateOutcome::Written) => self.apply_absorb(&update.url, old_urls).await,
+            Ok(UpdateOutcome::Written) => self.apply_absorb(update, old_urls).await,
         }
     }
 
     /// The deleting half of [`Self::apply_merge`], for a merge that stores nothing new: the
-    /// record at `target` already is the merged one, so it counts as written.
-    async fn apply_absorb(&self, target: &Url, old_urls: &[&Url]) -> WriteOutcome {
+    /// record at `target`'s URL already is the merged one, so it counts as written.
+    async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
         let mut outcome = WriteOutcome::wrote();
         for old in old_urls {
-            if *old == target {
+            if **old == target.url {
                 continue;
             }
             outcome.record_delete(
@@ -144,6 +216,11 @@ pub trait BookmarkStore {
         }
         outcome
     }
+
+    /// Told of a move or merge a dry run previews and doesn't make: the bookmarks at
+    /// `old_urls` end up as `update`. A store that knows more of its bookmarks than the
+    /// account view does keeps that in step here.
+    fn preview_merge(&self, _update: &Bookmark, _old_urls: &[&Url]) {}
 }
 
 /// A write too long to send even with no note: its request URL's length without the note
@@ -244,14 +321,17 @@ pub struct WriteOutcome {
     /// The store refused the write as too long ([`UpdateOutcome::TooLong`]), so nothing was
     /// written or deleted.
     pub too_long: bool,
-    /// URLs the store confirmed it removed.
+    /// Why the store left everything as it was, though it is working: nothing was written or
+    /// deleted.
+    pub declined: Option<String>,
+    /// URLs the store confirmed hold no bookmark any more: deleted, or moved.
     pub deleted: Vec<Url>,
     /// The first failure, if any. Later deletes are still attempted.
     pub error: Option<anyhow::Error>,
 }
 
 impl WriteOutcome {
-    fn wrote() -> Self {
+    pub fn wrote() -> Self {
         Self {
             wrote: true,
             ..Self::default()
@@ -265,14 +345,33 @@ impl WriteOutcome {
         }
     }
 
-    fn failed(error: anyhow::Error) -> Self {
+    pub const fn declined(why: String) -> Self {
+        Self {
+            wrote: false,
+            too_long: false,
+            declined: Some(why),
+            deleted: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub fn failed(error: anyhow::Error) -> Self {
         Self {
             error: Some(error),
             ..Self::default()
         }
     }
 
-    fn record_delete(&mut self, url: &Url, result: Result<()>) {
+    /// What a dry run takes a merge into `target` to do.
+    fn previewed(target: &Url, old_urls: &[&Url]) -> Self {
+        let deleted = old_urls.iter().filter(|old| **old != target);
+        Self {
+            deleted: deleted.map(|old| (*old).clone()).collect(),
+            ..Self::wrote()
+        }
+    }
+
+    pub fn record_delete(&mut self, url: &Url, result: Result<()>) {
         match result {
             Ok(()) => self.deleted.push(url.clone()),
             Err(e) => {
@@ -307,7 +406,7 @@ impl AccountView {
             // Two wire rows can parse to one `Url`: keep the first and say so.
             if let Some(kept) = view.by_url.get(&bookmark.url) {
                 warn!(
-                    "pinboard returned {} more than once; keeping the first ({})",
+                    "the account holds {} more than once; keeping the first ({})",
                     bookmark.url, kept.title
                 );
                 continue;
@@ -384,6 +483,9 @@ impl WriteMode {
 pub trait AccountState {
     /// The bookmark stored at `url` right now, if any.
     fn resident(&self, url: &Url) -> Option<Bookmark>;
+    /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
+    /// ([`BookmarkStore::url_identity`]).
+    fn spellings(&self, url: &Url) -> Vec<Url>;
     /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it.
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark>;
     /// Whether writes are sent, or only previewed.
@@ -392,30 +494,75 @@ pub trait AccountState {
 
 /// A [`BookmarkStore`] that keeps an [`AccountView`] in step with what it writes.
 ///
-/// Every write goes through it, so there is no bookkeeping to forget; intercepting `update`
-/// and `delete` covers the `apply_*` defaults built on them.
+/// Every write goes through it, so there is no bookkeeping to forget. The `apply_*` writes
+/// are the inner store's own, since how a bookmark moves is a store's to say, and the view
+/// follows their [`WriteOutcome`].
 ///
 /// A dry run still updates the view, without the network, so its preview shows what a real
 /// run would do, a later pass's changes included. A 414 is the one thing it can't foresee.
 pub struct CleanupStore<'a, P> {
     inner: &'a P,
-    view: std::cell::RefCell<AccountView>,
+    view: RefCell<AccountView>,
+    /// The view's URLs by their identity.
+    spellings: RefCell<HashMap<String, Vec<Url>>>,
     mode: WriteMode,
 }
 
 impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
-    pub const fn new(inner: &'a P, view: AccountView, mode: WriteMode) -> Self {
+    pub fn new(inner: &'a P, view: AccountView, mode: WriteMode) -> Self {
+        let mut spellings: HashMap<String, Vec<Url>> = HashMap::new();
+        for bookmark in view.iter() {
+            let identity = inner.url_identity(&bookmark.url);
+            let same = spellings.entry(identity).or_default();
+            same.push(bookmark.url.clone());
+        }
         Self {
             inner,
-            view: std::cell::RefCell::new(view),
+            view: RefCell::new(view),
+            spellings: RefCell::new(spellings),
             mode,
         }
     }
+
+    fn insert(&self, bookmark: &Bookmark) {
+        self.view.borrow_mut().insert(bookmark);
+        let identity = self.inner.url_identity(&bookmark.url);
+        let mut spellings = self.spellings.borrow_mut();
+        let same = spellings.entry(identity).or_default();
+        if !same.contains(&bookmark.url) {
+            same.push(bookmark.url.clone());
+        }
+    }
+
+    fn remove(&self, url: &Url) {
+        self.view.borrow_mut().remove(url);
+        let identity = self.inner.url_identity(url);
+        if let Some(same) = self.spellings.borrow_mut().get_mut(&identity) {
+            same.retain(|spelling| spelling != url);
+        }
+    }
+
+    /// Bring the view in step with `outcome`, of a write that stored `written`, if any.
+    fn follow(&self, written: Option<&Bookmark>, outcome: WriteOutcome) -> WriteOutcome {
+        if let Some(written) = written.filter(|_| outcome.wrote) {
+            self.insert(written);
+        }
+        for url in &outcome.deleted {
+            self.remove(url);
+        }
+        outcome
+    }
 }
 
-impl<P> AccountState for CleanupStore<'_, P> {
+impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
     fn resident(&self, url: &Url) -> Option<Bookmark> {
         self.view.borrow().get(url).cloned()
+    }
+
+    fn spellings(&self, url: &Url) -> Vec<Url> {
+        let spellings = self.spellings.borrow();
+        let same = spellings.get(&self.inner.url_identity(url));
+        same.cloned().unwrap_or_default()
     }
 
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark> {
@@ -432,6 +579,10 @@ impl<P> AccountState for CleanupStore<'_, P> {
     }
 }
 
+#[warn(
+    clippy::missing_trait_methods,
+    reason = "a method not passed on would act as Pinboard's does"
+)]
 impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         let added = if self.mode.is_dry_run() {
@@ -440,7 +591,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.add(b).await?
         };
         if added == AddOutcome::Written {
-            self.view.borrow_mut().insert(b);
+            self.insert(b);
         }
         Ok(added)
     }
@@ -452,7 +603,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.update(b).await?
         };
         if update == UpdateOutcome::Written {
-            self.view.borrow_mut().insert(b);
+            self.insert(b);
         }
         Ok(update)
     }
@@ -461,8 +612,95 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         if !self.mode.is_dry_run() {
             self.inner.delete(url).await?;
         }
-        self.view.borrow_mut().remove(url);
+        self.remove(url);
         Ok(())
+    }
+
+    async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(update, old_url.as_slice());
+            WriteOutcome::previewed(&update.url, old_url.as_slice())
+        } else {
+            self.inner.apply_update(update, old_url).await
+        };
+        self.follow(Some(update), outcome)
+    }
+
+    async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(update, old_urls);
+            WriteOutcome::previewed(&update.url, old_urls)
+        } else {
+            self.inner.apply_merge(update, old_urls).await
+        };
+        self.follow(Some(update), outcome)
+    }
+
+    async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(target, old_urls);
+            WriteOutcome::previewed(&target.url, old_urls)
+        } else {
+            self.inner.apply_absorb(target, old_urls).await
+        };
+        self.follow(None, outcome)
+    }
+
+    fn preview_merge(&self, update: &Bookmark, old_urls: &[&Url]) {
+        self.inner.preview_merge(update, old_urls);
+    }
+
+    fn url_identity(&self, url: &Url) -> String {
+        self.inner.url_identity(url)
+    }
+
+    fn overwrites(&self) -> bool {
+        self.inner.overwrites()
+    }
+
+    fn is_archived(&self, url: &Url) -> bool {
+        self.inner.is_archived(url)
+    }
+
+    fn conflict_at(&self, target: &Url, moving: &[&Url]) -> Option<String> {
+        self.inner.conflict_at(target, moving)
+    }
+
+    fn has_given_up(&self) -> bool {
+        self.inner.has_given_up()
+    }
+
+    async fn absorb_objection(
+        &self,
+        url: &Url,
+        into: &Url,
+        target: &Url,
+    ) -> Result<Option<String>> {
+        self.inner.absorb_objection(url, into, target).await
+    }
+
+    async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {
+        self.inner.planned_tags(stored, planned).await
+    }
+
+    fn write_objection(&self, b: &Bookmark) -> Option<String> {
+        self.inner.write_objection(b)
+    }
+
+    fn note_for_sources(&self, note: &str) -> String {
+        self.inner.note_for_sources(note)
+    }
+
+    fn planned_note(&self, stored: &str, planned: String) -> String {
+        self.inner.planned_note(stored, planned)
+    }
+
+    fn fit_new(&self, b: Bookmark) -> Bookmark {
+        self.inner.fit_new(b)
+    }
+
+    fn cuts_notes(&self) -> bool {
+        self.inner.cuts_notes()
     }
 
     fn fit(&self, b: Bookmark) -> Bookmark {

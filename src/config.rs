@@ -224,7 +224,8 @@ pub struct LinkdingAccount {
     /// Date a bookmark by the source post date (default false).
     pub use_post_date: Option<bool>,
     pub post_date_max_age_days: Option<u64>,
-    /// Unused until `cleanup` covers linkding.
+    /// With `use_post_date`, whether `cleanup` re-dates posts older than the cap to now
+    /// (default false, which keeps cleanup idempotent).
     pub cleanup_stale_to_now: Option<bool>,
     #[serde(default, rename = "override")]
     pub overrides: DestinationOverride,
@@ -617,15 +618,13 @@ impl Config {
         Ok(())
     }
 
-    /// Error if an account's dating settings, resolved through the tiers for any Pinboard
-    /// account, pair a zero age cap, under which every bookmark is stale, with
+    /// Error if an account's dating settings, resolved through the tiers for any destination,
+    /// pair a zero age cap, under which every bookmark is stale, with
     /// `cleanup_stale_to_now`, so cleanup would re-date every bookmark on every run.
-    /// `cleanup` leaves linkding alone. With no accounts, the implicit CLI account is
-    /// checked.
+    /// With no accounts, the implicit CLI account is checked.
     fn check_stale_to_now_cap<T: Account>(&self, accounts: &[T]) -> Result<()> {
         let source = T::SOURCE;
-        let mut destinations = self.destinations_by_path();
-        destinations.retain(|(_, destination)| matches!(destination, Destination::Pinboard { .. }));
+        let destinations = self.destinations_by_path();
         let check = |account: Option<&T>, scope: String| {
             let tiers = SourceTiers::new(WriteSettings::default(), account, self);
             for (at, destination) in &destinations {

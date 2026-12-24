@@ -28,6 +28,26 @@ let
     (star "held" { description = "not this"; })
     (star "archived" { description = "not this"; })
   ];
+  # What a lookup of each repo answers: `cleanup` moves a bookmark to the name it has now.
+  repos =
+    lib.mapAttrs' (name: now: lib.nameValuePair "repos/o/${name}" (star now { }).repo) {
+      old = "renamed";
+      copied-old = "copied";
+      copied = "copied";
+      archived-old = "active-now";
+      active-now = "active-now";
+      merged-old = "spelled";
+      spelled = "spelled";
+      pair-a = "pair";
+      pair-b = "pair";
+      held = "held";
+      archived = "archived";
+    }
+    // {
+      "repos/o/new" = (lib.head stars).repo;
+      "repos/o/plain" = (star "plain" { }).repo;
+      "repos/o/ruled" = (star "ruled" { language = "Rust"; }).repo;
+    };
   jsonFile = name: value: pkgs.writeTextDir name (builtins.toJSON value);
 in
 {
@@ -53,8 +73,14 @@ in
         sslCertificate = "${githubCertificate}/cert.pem";
         sslCertificateKey = "${githubCertificate}/key.pem";
         extraConfig = "default_type application/json;";
-        locations."= /user/starred".alias = "${jsonFile "stars" stars}/stars";
-        locations."= /gists/starred".alias = "${jsonFile "gists" [ ]}/gists";
+        locations = {
+          "= /user/starred".alias = "${jsonFile "stars" stars}/stars";
+          "/repos/".root = pkgs.symlinkJoin {
+            name = "repos";
+            paths = lib.mapAttrsToList jsonFile repos;
+          };
+          "= /gists/starred".alias = "${jsonFile "gists" [ ]}/gists";
+        };
       };
     };
   };
@@ -284,6 +310,82 @@ in
 
           machine.succeed(f"{TOOL} sync --all")
           same(held(), after)
+
+      with subtest("cleanup moves and merges by id, loses nothing and settles"):
+          rule = (
+              "from bookmarks.models import User; "
+              "profile = User.objects.get(username='tester').profile; "
+              "profile.auto_tagging_rules = 'github.com/o/ruled lang:perl'; profile.save()"
+          )
+          machine.succeed(shlex.join(["linkding-manage", "shell", "-c", rule]))
+          machine.succeed("echo '<p>copy</p>' > /tmp/copy.html")
+          date = "2015-06-07T08:09:10Z"
+
+
+          def star(name: str, page_copy: bool = False, **fields: Any) -> int:
+              url = name if name.startswith("https:") else f"https://github.com/o/{name}"
+              fields = {"notes": f"{name} note", "date_added": date, **fields}
+              made = create(url, **fields)["id"]
+              if page_copy:
+                  upload = [
+                      "curl", "-sSf", "-H", f"Authorization: Token {TOKEN}",
+                      "-F", "file=@/tmp/copy.html", f"{BASE}{made}/assets/upload/",
+                  ]
+                  machine.succeed(shlex.join(upload))
+              return made
+
+
+          def copies(id: int) -> Any:
+              return expect(200, "GET", f"{id}/assets/")["results"]
+
+
+          def by_ids() -> Any:
+              return {b["id"]: b for b in held().values()}
+
+
+          renamed = star("old", page_copy=True, description="mine", unread=True, tag_names=["x"])
+          copied, there = star("copied-old", page_copy=True), star("copied")
+          archived = star("active-now", is_archived=True, title="archived title")
+          active = star("archived-old", title="active title")
+          spelled, merged = star("https://GitHub.com/o/spelled/"), star("merged-old")
+          first, second = star("pair-a"), star("pair-b", page_copy=True)
+          ruled = star("ruled", tag_names=["github-star"])
+          before, page_copies = by_ids(), copies(renamed)
+          same(len(page_copies), 1)
+
+          preview = machine.succeed(f"{TOOL} cleanup github --dry-run 2>&1")
+          assert "saved page copies on linkding would be lost" in preview, preview
+          same(by_ids(), before)
+
+          machine.succeed(f"{TOOL} cleanup github")
+          after = by_ids()
+          same(before.keys() - after.keys(), {active, merged, first})
+          same(after.keys() - before.keys(), set())
+
+          changed = {key for key in before[renamed] if before[renamed][key] != after[renamed][key]}
+          same(changed, {"url", "web_archive_snapshot_url", "date_modified"})
+          same(after[renamed]["url"], "https://github.com/o/renamed")
+          same(copies(renamed), page_copies)
+
+          same([after[id] for id in (copied, there)], [before[id] for id in (copied, there)])
+          same(len(copies(copied)), 1)
+
+          kept = after[archived]
+          same((kept["is_archived"], kept["title"]), (False, "active title"))
+          same(kept["notes"], "archived-old note\n\nactive-now note")
+
+          same(after[spelled]["url"], "https://GitHub.com/o/spelled/")
+          same(after[spelled]["notes"], "https://GitHub.com/o/spelled/ note\n\nmerged-old note")
+
+          same(after[second]["url"], "https://github.com/o/pair")
+          same(after[second]["notes"], "pair-a note\n\npair-b note")
+          same(len(copies(second)), 1)
+
+          tags = after[ruled]["tag_names"]
+          assert {"lang:perl", "lang:rust"} <= set(tags), tags
+
+          machine.succeed(f"{TOOL} cleanup github")
+          same(by_ids(), after)
 
       with subtest("pinboard-sync backs up every bookmark, archived ones too"):
           # One date for all, so linkding's sort by date leaves the order across pages open.

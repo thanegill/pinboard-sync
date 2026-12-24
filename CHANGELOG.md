@@ -11,9 +11,8 @@ All notable changes to this project are documented here. The format is based on
 - Several Pinboard accounts, one `[[pinboard]]` entry each. `sync`, `cleanup`, `backup`
   and `doctor` cover them all; `--destination NAME` narrows `sync` and `cleanup` to one,
   and `backup pinboard NAME` a backup.
-- `sync`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user, with its
-  `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
-  `cleanup` leaves it alone so far.
+- `sync`, `cleanup`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user,
+  with its `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
 - `[defaults.pinboard]` and `[defaults.linkding]`, for settings every entry of one shares.
 - A destination entry's `override` beats the sources' own settings, for every source or
   for one: `override = { public = false, github = { public = true } }`.
@@ -45,6 +44,8 @@ All notable changes to this project are documented here. The format is based on
 - `sync` no longer loses the bookmarks a failing Pinboard didn't take: it retries a
   failure right after the next success, and after three in a row goes on only if Pinboard
   takes the newest one.
+- `cleanup` no longer repeats a note's text when it merges two bookmarks whose notes differ
+  only in their line ends, as after saving one in a browser.
 
 ## [0.7.0] - 2026-11-11
 

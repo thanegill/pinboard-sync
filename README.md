@@ -7,8 +7,8 @@
 > quality. Reach out or report bugs the way you would for any other project.
 
 A Rust CLI that copies what you save on the web into [Pinboard](https://pinboard.in), a
-[linkding](https://linkding.link) server, or both, then tidies the bookmarks on Pinboard.
-It reads:
+[linkding](https://linkding.link) server, or both, then tidies the bookmarks there. It
+reads:
 
 - **Reddit**: your saved posts and comments.
 - **GitHub**: your starred repositories and starred gists.
@@ -16,7 +16,7 @@ It reads:
 
 Each run reads a source, skips what each destination already has, and writes the rest.
 The destinations are the only state, with no local database, so runs are idempotent and
-safe to schedule. `cleanup` works on Pinboard alone so far.
+safe to schedule.
 
 ## Install
 
@@ -135,11 +135,12 @@ twice at any level. `-v` adds up wherever it appears: `-v sync reddit -v` logs a
 
 **Exit status** is 0 on success and non-zero on failure. `sync` fails when a write or an
 account fails, `doctor` when any check fails, and `backup` when any target fails.
-`cleanup` fails when a write fails, when a source stops the pass (a dead credential, a
-rate limit, a block), or when most of its lookups fail. A blocked Reddit `/api/info`
-falls back to the saved listing instead (see [Troubleshooting](#troubleshooting)). A few
-failed lookups only log a warning, so one dead URL can't fail a scheduled run for good,
-and a refused rewrite doesn't fail the run.
+`cleanup` fails when a write fails, when a merge couldn't be checked, when a source stops
+the pass (a dead credential, a rate limit, a block), when a destination is given up on, or
+when most of its lookups fail. A blocked Reddit `/api/info` falls back to the saved listing
+instead (see [Troubleshooting](#troubleshooting)). A few failed lookups only log a warning,
+so one dead URL can't fail a scheduled run for good, and a refused rewrite doesn't fail the
+run.
 
 ### Logging
 
@@ -234,12 +235,12 @@ the first run fills it with everything the sources list. To try it on its own fi
 
 ## What `cleanup` does
 
-`cleanup` repairs the bookmarks already on Pinboard: URLs, tags and titles. It touches
-only bookmarks it recognizes as that source's, rewrites one only when a field changes,
-and takes `--dry-run` to preview. `cleanup --all` runs github, reddit and hackernews in
-turn over the shared bookmark set. It leaves linkding alone so far.
+`cleanup` repairs the bookmarks already on Pinboard and linkding: URLs, tags and titles.
+It touches only bookmarks it recognizes as that source's, rewrites one only when a field
+changes, and takes `--dry-run` to preview. `cleanup --all` runs github, reddit and
+hackernews in turn over each destination's bookmarks.
 
-**It can merge two of your bookmarks into one.** Pinboard keeps one record per URL, so
+**It can merge two of your bookmarks into one.** Each service keeps one record per URL, so
 when cleanup moves a bookmark onto a URL you saved separately (an HN story whose article
 you also bookmarked, a repo starred under its old and new names), the two are merged:
 tags are unioned, notes concatenated, and the bookmark already there keeps its title,
@@ -297,7 +298,7 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
   and notes are still the tool's. A deleted gist keeps its URL.
 - **HackerNews**: rewrites favorited story bookmarks on `news.ycombinator.com/item?id=…`
   to the linked article, re-deriving title, `HN Link:` notes and tags; comments keep
-  their permalink. It needs only the Pinboard token. `--link-discussions` goes the other
+  their permalink. It needs only the destinations' tokens. `--link-discussions` goes the other
   way: for each article bookmark you tagged with the marker (`find-hn`, or `--tag-link`
   / `tag_link`), it looks the URL up on HN and, if there is a discussion, adds an
   `HN Link:` line and swaps the marker for the HN base tags.
@@ -307,6 +308,48 @@ that links a Reddit post, and `cleanup github` canonicalizes and follows renames
 linking a repo. `sync hackernews` still recognizes those, except a renamed repo's: a
 sync reading that far back re-adds the story at the old URL, and the next
 `cleanup github` merges it back.
+
+### On linkding
+
+- **A bookmark keeps its identity.** Moving one to a new URL changes only the URL, so its
+  page copies, date and everything else stay. The one of `notes` and `description` that
+  `note_field` doesn't name is never written.
+- **Archived bookmarks** are cleaned up like any other. When an archived and an active one
+  merge, the active one's title, note, date and unread state lead, and the result is active.
+- **A merge is refused** when the bookmark it would delete has saved page copies or uploaded
+  files, or text in the field `cleanup` doesn't write, such as a description linkding
+  fetched. When several move to a new URL and one of them can take in the rest without such
+  a loss, that one is kept. Merge the others by hand.
+- **A merge waits for a page copy** linkding has yet to finish of the bookmark that is kept,
+  since linkding ends one by saving the bookmark as it was before. The next run merges them.
+  If the log names the same bookmark on every run, the copy is stuck: remove it in linkding.
+- **Changes made meanwhile win.** Each bookmark is read again just before it is changed or
+  deleted, and before a failed write is tried again, and left for the next run if it was
+  edited. Before a delete, so is the one it was merged into. linkding offers no way to rule
+  out an edit in the instant between those reads and the write. Its bulk action "Refresh from
+  website" also saves a bookmark as it was before, and nothing shows that it is running, so
+  don't use it during a `cleanup`.
+- **An outage ends the run on that linkding** after a few failures in a row, or five minutes
+  lost to failures in all, and the others are still cleaned up. So does a refused token. The
+  next run picks up what is left. Once linkding has taken one write, a failed one isn't tried
+  again until the next run, so a few bookmarks it never takes don't hold up the rest.
+- **A `>` quote that isn't the current description is yours.** On a star or a gist it could be
+  either, so `cleanup github` leaves such a note alone, and with it a star's date and a
+  gist's title. So a description `sync` saved with `quote_style = "markdown"`, the default,
+  doesn't follow later changes on GitHub. One saved as `<blockquote>` does, but with that
+  setting only once, as the refresh writes it as `>`. With `quote_style = "html"` it keeps
+  following them, as on Pinboard.
+- **Quotes stay as they are.** `cleanup` knows its own notes with `>` or `<blockquote>`, and
+  writes `quote_style` only where it writes new text.
+- **URLs that differ only as linkding ignores**, by the host's case, a trailing slash or the
+  order of the query, count as the same, so `cleanup` doesn't change one into the other.
+  Where the target is held under a rarer spelling, such as `https://example.com:443/`,
+  nothing is merged or moved there.
+- **A tag linkding adds itself**, by the auto-tagging rules in its settings, is left on. When
+  all `cleanup` would change is to remove a tag, it asks linkding whether the rules add it,
+  and linkding then loads the bookmarked page. After three such questions fail, it leaves
+  those tags on.
+- If the Internet Archive setting is on, linkding asks for a new snapshot of a moved URL.
 
 ### Several accounts of one source
 
@@ -441,14 +484,13 @@ destination insists. It takes `public`, `toread`, `limit`, `use_post_date`,
 `post_date_max_age_days` and `cleanup_stale_to_now`. The auth-failure hook is a source's
 alone: flag → account → `[defaults.<source>]` → `[hooks]`.
 
-**Several destinations.** `sync`, `backup --all` and `doctor` cover every `[[pinboard]]`
-and `[[linkding]]` entry, and `cleanup` every `[[pinboard]]` one. `--destination NAME`
-narrows `sync` or `cleanup` to one, and `backup pinboard NAME` or `backup linkding NAME` a
-backup. An entry with no `name` is called `pinboard` or `linkding`. If one can't be read,
-the others are still written and the run then fails, naming it. Each entry needs its own
-token, for its own account. With several `[[pinboard]]` entries, `--pinboard-token` is
-accepted only beside a destination's name. With only `[[linkding]]` entries, `sync` leaves
-Pinboard out.
+**Several destinations.** `sync`, `cleanup`, `backup --all` and `doctor` cover every
+`[[pinboard]]` and `[[linkding]]` entry. `--destination NAME` narrows `sync` or `cleanup`
+to one, and `backup pinboard NAME` or `backup linkding NAME` a backup. An entry with no
+`name` is called `pinboard` or `linkding`. If one can't be read, the others are still
+written and the run then fails, naming it. Each entry needs its own token, for its own
+account. With several `[[pinboard]]` entries, `--pinboard-token` is accepted only beside a
+destination's name. With only `[[linkding]]` entries, every command leaves Pinboard out.
 
 **Selecting accounts.** A command uses the account named, else the first of that source:
 
@@ -552,9 +594,7 @@ the unit's environment. A file that doesn't exist fails the unit before it start
 
 With one env file for every secret, set `environmentFile` to its path and name each
 variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The
-module requires a token, from one of the two, for every `pinboard` entry, and for every
-`linkding` one unless only `cleanup` runs. With no `pinboard` entry, `cleanup.enable` must
-be off.
+module requires a token, from one of the two, for every `pinboard` and `linkding` entry.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call

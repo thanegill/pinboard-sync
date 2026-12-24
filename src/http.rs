@@ -484,6 +484,14 @@ impl RetryingClient {
         self.client.get(url)
     }
 
+    pub fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        self.client.request(method, url)
+    }
+
     pub fn post(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.client.post(url)
     }
@@ -503,6 +511,19 @@ impl RetryingClient {
         build: impl FnOnce() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         self.send_with(label, backoff_if_transient, build).await
+    }
+
+    /// [`RetryingClient::send`] without any retry: the caller must look at what the request
+    /// did before it sends another. A failure to connect leaves the client's own
+    /// [`ConnectBudget`] alone, which has none to spend here.
+    pub async fn send_once(
+        &self,
+        label: &str,
+        build: impl FnOnce() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let once = LinearBackoff::new(1, Duration::ZERO);
+        let done = |_: &reqwest::Response| Verdict::Done;
+        send_with_connect_backoff(label, &ConnectBudget::default(), once, &[], done, build).await
     }
 
     /// [`RetryingClient::send`], with `classify` in place of [`backoff_if_transient`].

@@ -38,7 +38,7 @@ pub(super) fn merge_bookmarks(lead: &Bookmark, rest: &[&Bookmark]) -> Bookmark {
     // them off again.
     let mut note = lead.note.clone();
     for b in rest {
-        for block in b.note.split("\n\n") {
+        for block in blocks(&b.note) {
             if holds_block(&note, block) {
                 continue;
             }
@@ -69,11 +69,19 @@ pub(super) fn merge_bookmarks(lead: &Bookmark, rest: &[&Bookmark]) -> Bookmark {
     }
 }
 
-/// Whether `block` is blank or already a block of `note`, compared trimmed, as
-/// [`merge_bookmarks`] compares them.
-pub(super) fn holds_block(note: &str, block: &str) -> bool {
-    let candidate = block.trim();
-    candidate.is_empty() || note.split("\n\n").any(|have| have.trim() == candidate)
+/// The blocks of `note`, between its blank lines. A browser ends the lines of a note saved
+/// in it with a CRLF.
+fn blocks(note: &str) -> impl Iterator<Item = &str> {
+    note.split("\n\n").flat_map(|part| part.split("\r\n\r\n"))
+}
+
+/// Whether each block of `text` is blank or already a block of `note`, compared trimmed and
+/// whatever ends their lines, as [`merge_bookmarks`] compares them.
+pub(super) fn holds_block(note: &str, text: &str) -> bool {
+    let plain = |block: &str| block.trim().replace("\r\n", "\n");
+    blocks(text)
+        .map(plain)
+        .all(|wanted| wanted.is_empty() || blocks(note).any(|held| plain(held) == wanted))
 }
 
 #[cfg(test)]
@@ -107,6 +115,23 @@ mod tests {
         // Second run: the resident now holds the merged note, the mover still holds "M".
         let twice = merge_bookmarks(&once, &[&mover]);
         assert_eq!(twice.note, "R\n\nM", "the note must not grow on re-merge");
+    }
+
+    /// A note saved in a browser has CRLF line ends.
+    #[test]
+    fn merge_bookmarks_takes_a_note_with_other_line_ends_for_the_same() {
+        let noted = |note: &str| Bookmark {
+            note: note.into(),
+            ..bookmark("https://t/")
+        };
+        for (resident, mover, wanted) in [
+            ("R\r\n\r\nM\r\n2", "M\n2", "R\r\n\r\nM\r\n2"),
+            ("R\n\nM\n2", "M\r\n2\r\n\r\nN", "R\n\nM\n2\n\nN"),
+            ("R", "M\r\n2", "R\n\nM\r\n2"),
+        ] {
+            let merged = merge_bookmarks(&noted(resident), &[&noted(mover)]);
+            assert_eq!(merged.note, wanted);
+        }
     }
 
     #[test]

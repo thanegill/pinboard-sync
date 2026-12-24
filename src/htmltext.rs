@@ -83,6 +83,38 @@ pub fn quotes_to_markdown(note: &str) -> String {
     format!("{before}{}{after}", lines.join("\n"))
 }
 
+/// `note` with its first Markdown quote in a [`blockquote`]: undoes [`quotes_to_markdown`].
+/// A note that already holds a `<blockquote>` stays as it is.
+pub fn markdown_quote_to_html(note: &str) -> String {
+    let lines: Vec<&str> = note.split('\n').collect();
+    let is_quoted = |line: &&str| line.starts_with('>');
+    let Some(start) = lines.iter().position(is_quoted) else {
+        return note.to_owned();
+    };
+    if note.contains("<blockquote>") {
+        return note.to_owned();
+    }
+    let (before, quote_onward) = lines.split_at(start);
+    let length = quote_onward
+        .iter()
+        .take_while(|line| is_quoted(line))
+        .count();
+    let (quoted, after) = quote_onward.split_at(length);
+    let quoted: Vec<&str> = quoted
+        .iter()
+        .map(|line| {
+            let text = line.strip_prefix('>').unwrap_or(line);
+            text.strip_prefix(' ').unwrap_or(text)
+        })
+        .collect();
+    let quote = blockquote(&quoted.join("\n"));
+    let parts = before.iter().copied().chain([quote.as_str()]);
+    parts
+        .chain(after.iter().copied())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -109,6 +141,24 @@ mod tests {
             ("a <blockquote>cut sho", "a <blockquote>cut sho"),
         ] {
             assert_eq!(quotes_to_markdown(note), wanted);
+        }
+    }
+
+    #[test]
+    fn a_markdown_quote_becomes_html_and_the_rest_stays() {
+        for (note, wanted) in [
+            ("plain > text", "plain > text"),
+            ("> one", "<blockquote>one</blockquote>"),
+            (
+                "Thread: x\n\n> one\n>\n> > two\n\nend\n\n> three",
+                "Thread: x\n\n<blockquote>one\n\n> two</blockquote>\n\nend\n\n> three",
+            ),
+            (
+                "> one\n\n<blockquote>two</blockquote>",
+                "> one\n\n<blockquote>two</blockquote>",
+            ),
+        ] {
+            assert_eq!(markdown_quote_to_html(note), wanted);
         }
     }
 

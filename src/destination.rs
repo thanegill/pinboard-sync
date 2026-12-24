@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
-    AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+    AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome, WriteOutcome,
 };
 use crate::config::{Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults};
 use crate::linkding::LinkdingClient;
@@ -19,6 +19,7 @@ use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::DestinationTiers;
 use crate::source::SourceError;
+use crate::tags::Tags;
 
 /// `--pinboard-token`, as the command being run has it.
 #[derive(Clone, Copy)]
@@ -80,9 +81,9 @@ impl<'a> Destination<'a> {
             .collect()
     }
 
-    /// The destination `name`, or every one, for `sync`. `token_flag` must have exactly one
-    /// Pinboard account to be for, and no two entries may be for one account, where the
-    /// second's writes would undo the first's.
+    /// The destination `name`, or every one, for `sync` and `cleanup`. `token_flag` must have
+    /// exactly one Pinboard account to be for, and no two entries may be for one account,
+    /// where the second's writes would undo the first's.
     pub fn select(
         config: &'a Config,
         name: Option<&str>,
@@ -104,7 +105,7 @@ impl<'a> Destination<'a> {
             if config.linkding.iter().any(|entry| entry.name() == name) {
                 bail!(
                     "'{name}' is a `[[linkding]]` entry, not a Pinboard account: `backup \
-                     linkding` backs it up, and `cleanup` doesn't cover linkding yet"
+                     linkding` backs it up"
                 );
             }
         }
@@ -285,14 +286,18 @@ pub struct OpenDestination {
 }
 
 /// A destination's client.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one per destination, never many"
+)]
 pub enum DestinationClient {
     Pinboard(PinboardClient),
     Linkding(LinkdingClient),
 }
 
-/// `cleanup` never selects linkding ([`Destination::select_pinboard`]).
-fn no_linkding_cleanup<T>() -> Result<T> {
-    bail!("only `sync` writes to linkding so far")
+/// The driver moves and merges only through the `apply_*` writes, which linkding has its own.
+fn only_by_id<T>() -> Result<T> {
+    bail!("a linkding bookmark is written by its id, not its URL")
 }
 
 impl DestinationClient {
@@ -314,6 +319,10 @@ impl BackupSource for DestinationClient {
     }
 }
 
+#[warn(
+    clippy::missing_trait_methods,
+    reason = "a method not passed on would act as Pinboard's does"
+)]
 impl BookmarkStore for DestinationClient {
     async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         match self {
@@ -325,14 +334,131 @@ impl BookmarkStore for DestinationClient {
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         match self {
             Self::Pinboard(c) => c.update(b).await,
-            Self::Linkding(_) => no_linkding_cleanup(),
+            Self::Linkding(_) => only_by_id(),
         }
     }
 
     async fn delete(&self, url: &Url) -> Result<()> {
         match self {
             Self::Pinboard(c) => c.delete(url).await,
-            Self::Linkding(_) => no_linkding_cleanup(),
+            Self::Linkding(_) => only_by_id(),
+        }
+    }
+
+    async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
+        match self {
+            Self::Pinboard(c) => c.apply_update(update, old_url).await,
+            Self::Linkding(c) => c.merge(update, old_url.as_slice()).await,
+        }
+    }
+
+    async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        match self {
+            Self::Pinboard(c) => c.apply_merge(update, old_urls).await,
+            Self::Linkding(c) => c.merge(update, old_urls).await,
+        }
+    }
+
+    async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        match self {
+            Self::Pinboard(c) => c.apply_absorb(target, old_urls).await,
+            Self::Linkding(c) => c.absorb(target, old_urls).await,
+        }
+    }
+
+    fn preview_merge(&self, update: &Bookmark, old_urls: &[&Url]) {
+        match self {
+            Self::Pinboard(c) => c.preview_merge(update, old_urls),
+            Self::Linkding(c) => c.preview_merge(update, old_urls),
+        }
+    }
+
+    fn url_identity(&self, url: &Url) -> String {
+        match self {
+            Self::Pinboard(c) => c.url_identity(url),
+            Self::Linkding(_) => crate::linkding::surely_same(url.as_str()),
+        }
+    }
+
+    fn overwrites(&self) -> bool {
+        match self {
+            Self::Pinboard(c) => c.overwrites(),
+            Self::Linkding(_) => false,
+        }
+    }
+
+    fn is_archived(&self, url: &Url) -> bool {
+        match self {
+            Self::Pinboard(c) => c.is_archived(url),
+            Self::Linkding(c) => c.is_archived(url),
+        }
+    }
+
+    fn conflict_at(&self, target: &Url, moving: &[&Url]) -> Option<String> {
+        match self {
+            Self::Pinboard(c) => c.conflict_at(target, moving),
+            Self::Linkding(c) => c.conflict_at(target, moving),
+        }
+    }
+
+    fn has_given_up(&self) -> bool {
+        match self {
+            Self::Pinboard(c) => c.has_given_up(),
+            Self::Linkding(c) => c.has_given_up(),
+        }
+    }
+
+    async fn absorb_objection(
+        &self,
+        url: &Url,
+        into: &Url,
+        target: &Url,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::Pinboard(c) => c.absorb_objection(url, into, target).await,
+            Self::Linkding(c) => c.absorb_objection(url, into, target).await,
+        }
+    }
+
+    async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {
+        match self {
+            Self::Pinboard(c) => c.planned_tags(stored, planned).await,
+            Self::Linkding(c) => c.planned_tags(stored, planned).await,
+        }
+    }
+
+    fn write_objection(&self, b: &Bookmark) -> Option<String> {
+        match self {
+            Self::Pinboard(c) => c.write_objection(b),
+            Self::Linkding(_) => crate::linkding::over_limit(b),
+        }
+    }
+
+    fn note_for_sources(&self, note: &str) -> String {
+        match self {
+            Self::Pinboard(c) => c.note_for_sources(note),
+            Self::Linkding(_) => LinkdingClient::note_for_sources(note),
+        }
+    }
+
+    fn planned_note(&self, stored: &str, planned: String) -> String {
+        match self {
+            Self::Pinboard(c) => c.planned_note(stored, planned),
+            Self::Linkding(c) => c.planned_note(stored, &planned),
+        }
+    }
+
+    fn fit_new(&self, b: Bookmark) -> Bookmark {
+        match self {
+            Self::Pinboard(c) => c.fit_new(b),
+            Self::Linkding(c) => c.fit_new(b),
+        }
+    }
+
+    fn cuts_notes(&self) -> bool {
+        match self {
+            Self::Pinboard(c) => c.cuts_notes(),
+            Self::Linkding(_) => false,
         }
     }
 
@@ -510,6 +636,49 @@ mod tests {
         };
         assert_eq!(pauses(TWO, None), [7, 9]);
         assert_eq!(pauses("", Some("u:t")), [3]);
+    }
+
+    /// Pinboard writes over what is at a URL and cuts a long note, so a move there is an add
+    /// and a delete, and a merge that would cut a note is refused.
+    #[tokio::test]
+    async fn a_merge_on_pinboard_goes_by_its_own_rules() {
+        use crate::bookmark::{AccountView, CleanupStore, WriteMode};
+        use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+        use crate::source::SourceError;
+        use crate::test_support::{stored_at, NO_DATING};
+
+        struct ToOneUrl;
+        impl CleanupPass for ToOneUrl {
+            async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+                Ok(Plan::Bookmark(Bookmark {
+                    url: Url::parse("https://new.example/").unwrap(),
+                    ..bookmark.clone()
+                }))
+            }
+        }
+        let client = DestinationClient::Pinboard(
+            PinboardClient::with_base_url("user:tok".into(), "http://127.0.0.1:1".into()).unwrap(),
+        );
+        for (words, absorbed, refused) in [(1, 2, 0), (700, 0, 1)] {
+            let bookmarks = ["a", "b"].map(|name| Bookmark {
+                note: format!("{name} word ").repeat(words).trim().to_owned(),
+                ..stored_at(&format!("https://{name}.example/"))
+            });
+            let view = AccountView::new(bookmarks.to_vec());
+            let store = CleanupStore::new(&client, view, WriteMode::DryRun);
+            let outcome = run_pass(&store, &bookmarks, "test", NO_DATING, &ToOneUrl).await;
+            let preview = outcome.preview.join("\n");
+            assert_eq!(
+                preview.matches("absorb https").count(),
+                absorbed,
+                "{preview}"
+            );
+            assert_eq!(
+                (outcome.changed, outcome.refused),
+                (1, refused),
+                "{preview}"
+            );
+        }
     }
 
     #[test]

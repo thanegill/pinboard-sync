@@ -463,7 +463,7 @@ pub struct CleanupCmd {
     /// Run cleanup for every configured account across every cleanup-capable source.
     #[arg(long)]
     pub all: bool,
-    /// Show what would change without writing to Pinboard (with --all).
+    /// Show what would change without writing it (with --all).
     #[arg(long)]
     pub dry_run: bool,
     #[command(flatten)]
@@ -534,7 +534,7 @@ pub struct GitHubCleanupArgs {
     pub pinboard_token: Option<String>,
     #[command(flatten)]
     pub dates: DateFlags,
-    /// Show what would change without writing to Pinboard.
+    /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -557,7 +557,7 @@ pub struct HackerNewsCleanupArgs {
     pub link_tag: Option<String>,
     #[command(flatten)]
     pub dates: DateFlags,
-    /// Show what would change without writing to Pinboard.
+    /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -583,7 +583,7 @@ pub struct RedditCleanupArgs {
     pub no_titles: bool,
     #[command(flatten)]
     pub dates: DateFlags,
-    /// Show what would change without writing to Pinboard.
+    /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }

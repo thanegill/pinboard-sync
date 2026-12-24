@@ -216,6 +216,7 @@ async fn neither_pass_plans_the_others_bookmarks() {
         client: &client,
         starred: std::collections::HashMap::new(),
         configs: gist_configs(&client.config, &[]),
+        html_quotes: HashSet::new(),
     };
     let (plan, waits) = crate::http::recording_waits(gist_pass.plan(&star)).await;
     assert_eq!(plan.unwrap(), Plan::Skipped);
@@ -225,6 +226,7 @@ async fn neither_pass_plans_the_others_bookmarks() {
         client: &client,
         star_dates: std::collections::HashMap::new(),
         star_configs: super::super::star_configs(&client.config, &[]),
+        html_quotes: HashSet::new(),
     };
     let (plan, waits) = crate::http::recording_waits(repo_pass.plan(&synced_gist)).await;
     assert_eq!(plan.unwrap(), Plan::Skipped);

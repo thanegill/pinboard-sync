@@ -708,7 +708,7 @@ async fn destination_narrows_a_run_to_one() {
 }
 
 #[tokio::test]
-async fn sync_takes_a_linkding_destination_and_cleanup_refuses_it() {
+async fn sync_and_cleanup_take_a_linkding_destination() {
     const CONFIG: &str = "[[pinboard]]\n[[linkding]]\nname = \"home\"\n\
                           url = \"http://127.0.0.1:1\"\n[[hackernews]]\nusername = \"v\"\n";
     let config = Config::parse(CONFIG).unwrap();
@@ -719,10 +719,7 @@ async fn sync_takes_a_linkding_destination_and_cleanup_refuses_it() {
         "{error}"
     );
     let error = cleanup_error(CONFIG, &argv).await;
-    assert!(
-        error.starts_with("'home' is a `[[linkding]]` entry, not a Pinboard account"),
-        "{error}"
-    );
+    assert!(error.starts_with("missing linkding token"), "{error}");
     let argv = [
         "hackernews",
         "--destination",
@@ -1036,5 +1033,34 @@ mod net_tests {
         assert_eq!(updated.len(), 1, "{updated:?}");
         assert_eq!(updated[0].description, "o/r");
         assert_eq!(updated[0].tags, ["work-star", "language:rust", "owner:o"]);
+    }
+    /// Each destination has its own pass, and both hold the same repo.
+    #[tokio::test]
+    async fn github_is_asked_once_for_a_repo_two_destinations_hold() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/o/r"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "full_name": "o/r", "html_url": "https://github.com/o/r",
+                "description": "A repo", "language": null, "homepage": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let lookups = Lookups::default();
+        for _ in 0..2 {
+            let pinboard = FakePinboard {
+                all: vec![stored_at("https://github.com/o/r")],
+                ..Default::default()
+            };
+            let config = GitHubConfig::default();
+            let client = GitHubClient::with_base_url("tok".into(), config, server.uri());
+            GitHubCleanup::with_client(client.sharing(&lookups), NO_DATING, &Config::default())
+                .run(&pinboard.cleanup_store())
+                .await
+                .unwrap();
+            let updated = pinboard.updated.borrow();
+            assert_eq!(updated[0].extended, "<blockquote>A repo</blockquote>");
+        }
     }
 }

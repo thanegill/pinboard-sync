@@ -578,9 +578,7 @@ fn linkding_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
         token: Some("t".into()),
         ..Default::default()
     };
-    let client =
-        crate::linkding::LinkdingClient::new(&account, &crate::config::LinkdingDefaults::default())
-            .unwrap();
+    let client = crate::linkding::LinkdingClient::reusing_connections(&account);
     OpenDestination {
         client: DestinationClient::Linkding(client),
         ..open_destination(bookmarks)
@@ -826,15 +824,15 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
     for all in [false, true] {
         let (a, b) = (accepting_pinboard().await, accepting_pinboard().await);
         let open = opening(&a, &b, &stored);
-        let (result, _) = crate::http::recording_waits(async {
+        let run = async {
             if all {
                 let run = AllRun::default();
                 clean_up_all(&destinations, open, &[cleanup()], run, WriteMode::Live).await
             } else {
                 run_cleanup_source(&destinations, open, &cleanup(), WriteMode::Live).await
             }
-        })
-        .await;
+        };
+        let (result, _) = Box::pin(crate::http::recording_waits(run)).await;
 
         assert_eq!(
             result.unwrap_err().to_string(),
@@ -896,4 +894,228 @@ async fn a_failed_cleanup_pass_fails_a_run_over_several_destinations() {
     for result in [source, all] {
         assert_eq!(result.unwrap_err().to_string(), "1 account(s) failed");
     }
+}
+
+/// `/api/info` with one post, and an Algolia with one story, in one server.
+async fn reddit_and_algolia() -> MockServer {
+    use serde_json::json;
+    let sources = MockServer::start().await;
+    let post = json!({ "kind": "Listing", "data": { "after": null, "children": [{
+        "kind": "t3",
+        "data": { "name": "t3_abc", "title": "The post", "subreddit": "rust", "author": "ann",
+                  "permalink": "/r/rust/comments/abc/x/", "over_18": true },
+    }] } });
+    let story = json!({ "hits": [{
+        "objectID": "42", "title": "Cool", "url": "https://example.com/x", "author": "alice",
+        "_tags": ["story", "author_alice", "story_42"],
+    }] });
+    for (at, answer) in [("/api/info.json", post), ("/api/v1/search", story)] {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&sources)
+            .await;
+    }
+    sources
+}
+
+fn reddit_pass(sources: &MockServer) -> CleanupPass {
+    CleanupPass::Reddit(RedditCleanup {
+        opts: reddit::cleanup::RedditCleanupOpts {
+            mark_nsfw: true,
+            fix_titles: true,
+            config: RedditConfig::default(),
+            dates: NO_DATING,
+            configured: Vec::new(),
+        },
+        client: Some(RedditInfoClient::with_base_url(
+            Some("reddit_session=x".into()),
+            None,
+            sources.uri(),
+        )),
+    })
+}
+
+/// With `--link-discussions`.
+fn hackernews_pass(sources: &MockServer) -> CleanupPass {
+    CleanupPass::HackerNews(HackerNewsCleanup {
+        opts: HackerNewsCleanupOpts {
+            link_discussions: true,
+            dates: NO_DATING,
+            config: HackerNewsConfig {
+                link_tag: "to-link".into(),
+                ..HackerNewsConfig::default()
+            },
+        },
+        client: AlgoliaClient::with_base_url(sources.uri()),
+    })
+}
+
+/// A pass, what linkding holds, the changes wanted there, and the bookmark that stays.
+type LinkdingCase<'a> = (
+    &'a dyn Fn() -> CleanupPass,
+    Vec<serde_json::Value>,
+    &'a [&'a str],
+    i64,
+);
+
+/// Each source's own cleanup, over two linkdings and a Pinboard, the first of which takes no
+/// writes: the others are cleaned all the same, and a second run finds nothing to do.
+#[tokio::test]
+async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destination_fails() {
+    use crate::linkding::fake::{held, with, Fake, Fault};
+    use serde_json::json;
+
+    let sources = reddit_and_algolia().await;
+    let (reddit, hackernews) = (|| reddit_pass(&sources), || hackernews_pass(&sources));
+    let reddit_post = || {
+        let old = "https://www.reddit.com/r/rust/comments/abc/x/";
+        vec![with(held(1, old), &json!({ "title": "www.reddit.com" }))]
+    };
+    let item_article_and_other = || {
+        let tagged = json!({ "tag_names": ["to-link"] });
+        vec![
+            held(1, "https://news.ycombinator.com/item?id=42"),
+            with(held(2, "https://example.com/x"), &tagged),
+        ]
+    };
+    let only_article = || item_article_and_other().split_off(1);
+
+    let cases: [LinkdingCase<'_>; 3] = [
+        (&reddit, reddit_post(), &["PATCH 1"], 1),
+        (
+            &hackernews,
+            item_article_and_other(),
+            &["PATCH 2", "DELETE 1", "PATCH 2"],
+            2,
+        ),
+        (&hackernews, only_article(), &["PATCH 2"], 2),
+    ];
+    for (pass, bookmarks, wanted, kept) in cases {
+        let failing = Fake::holding(bookmarks.clone()).await;
+        failing.fail(Fault::unmade("PATCH", usize::MAX));
+        let working = Fake::holding(bookmarks).await;
+        let pinboard = accepting_pinboard().await;
+        let config = Config::parse(&format!(
+            "[[linkding]]\nname = \"a\"\nurl = \"{}\"\ntoken = \"t\"\n\
+             [[pinboard]]\n\
+             [[linkding]]\nname = \"b\"\nurl = \"{}\"\ntoken = \"t\"\n",
+            failing.server.uri(),
+            working.server.uri()
+        ))
+        .unwrap();
+        let destinations = Destination::all(&config);
+        let stored = failing.client().all().await.unwrap();
+        let open = async |destination: &Destination| {
+            let client = match destination.name() {
+                "a" => failing.client(),
+                "b" => working.client(),
+                _ => return Ok(destination_at(&pinboard, &stored)),
+            };
+            Ok(OpenDestination {
+                bookmarks: client.all().await?,
+                client,
+                ..open_destination(&[])
+            })
+        };
+        let cleanup = SourceCleanup {
+            hook: HookOnce::new(None),
+            passes: destinations.iter().map(|_| pass()).collect(),
+        };
+        let run = async || {
+            let run = run_cleanup_source(&destinations, open, &cleanup, WriteMode::Live);
+            Box::pin(crate::http::recording_waits(run)).await.0
+        };
+
+        let error = run().await.unwrap_err().to_string();
+
+        assert_eq!(error, "1 account(s) failed");
+        assert_eq!(failing.changes(), [""; 0]);
+        let changes = working.changes();
+        let made: Vec<&str> = changes
+            .iter()
+            .map(|change| change.split(" {").next().unwrap())
+            .collect();
+        assert_eq!(made, wanted, "{changes:?}");
+        assert_ne!(urls_sent(&pinboard, "/posts/add").await, [""; 0]);
+        let bookmark = working.bookmark(kept);
+        if wanted == ["PATCH 1"] {
+            assert_eq!(bookmark["title"], "The post");
+            assert_eq!(
+                bookmark["url"],
+                "https://old.reddit.com/r/rust/comments/abc/x/"
+            );
+            let tags = bookmark["tag_names"].to_string();
+            assert!(tags.contains("nsfw"), "{tags}");
+        } else {
+            let note = bookmark["notes"].as_str().unwrap();
+            assert!(note.contains("HN Link: "), "{note}");
+        }
+
+        run().await.unwrap_err();
+        assert_eq!(working.changes(), changes, "a second run");
+    }
+}
+
+/// With several destinations, a dry run says which one its lines are about, and one that
+/// stopped working gets no further source's pass.
+#[tokio::test]
+async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
+    use crate::linkding::fake::{held, Fake, Fault};
+
+    let sources = reddit_and_algolia().await;
+    let stored = || {
+        vec![
+            held(1, "https://www.reddit.com/r/rust/comments/abc/x/"),
+            held(2, "https://news.ycombinator.com/item?id=42"),
+        ]
+    };
+    let refusing = Fake::holding(stored()).await;
+    refusing.fail(Fault::unmade("PATCH", usize::MAX).answering(401));
+    let working = Fake::holding(stored()).await;
+    let config = Config::parse(
+        "[[linkding]]\nname = \"a\"\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n\
+         [[linkding]]\nname = \"b\"\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n",
+    )
+    .unwrap();
+    let destinations = Destination::all(&config);
+    let open = async |destination: &Destination| {
+        let client = match destination.name() {
+            "a" => refusing.client(),
+            _ => working.client(),
+        };
+        Ok(OpenDestination {
+            label: destination.label(),
+            bookmarks: client.all().await?,
+            client,
+            ..open_destination(&[])
+        })
+    };
+    let cleanups = [reddit_pass, hackernews_pass].map(|pass| SourceCleanup {
+        hook: HookOnce::new(None),
+        passes: destinations.iter().map(|_| pass(&sources)).collect(),
+    });
+    let run = |mode| clean_up_all(&destinations, open, &cleanups, AllRun::default(), mode);
+
+    let dry_run = crate::test_support::capturing_stdout(run(WriteMode::DryRun));
+    let (result, printed) = Box::pin(dry_run).await;
+    result.unwrap();
+    let [first, second] = ["linkding[a]:\n", "linkding[b]:\n"].map(|name| printed.find(name));
+    assert!(first == Some(0) && second > first, "{printed}");
+
+    let alone = clean_up_all(
+        &destinations[1..],
+        open,
+        &cleanups,
+        AllRun::default(),
+        WriteMode::DryRun,
+    );
+    let (result, printed) = Box::pin(crate::test_support::capturing_stdout(alone)).await;
+    result.unwrap();
+    assert!(!printed.contains("linkding["), "{printed}");
+
+    let live = crate::test_support::capturing_stdout(run(WriteMode::Live));
+    let (result, printed) = Box::pin(live).await;
+    assert_eq!(result.unwrap_err().to_string(), "1 account(s) failed");
+    assert_eq!(printed, "");
+    assert_eq!(working.changes().len(), 2);
 }

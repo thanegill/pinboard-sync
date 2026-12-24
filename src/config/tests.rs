@@ -1259,13 +1259,14 @@ fn a_linkding_entry_debug_prints_no_secret() {
     );
 }
 
-/// `cleanup` leaves linkding alone, so nothing there is re-dated.
 #[test]
-fn a_zero_cap_with_stale_to_now_is_allowed_on_linkding() {
+fn a_zero_cap_with_stale_to_now_is_refused_on_linkding() {
     let linkding = "[[linkding]]\nurl = \"https://links.example.com\"\n\
                     post_date_max_age_days = 0\ncleanup_stale_to_now = true\n";
     for pinboard in ["", "[[pinboard]]\n"] {
-        Config::parse(&format!("{pinboard}{linkding}")).unwrap();
+        let error = Config::parse(&format!("{pinboard}{linkding}")).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("the `[[linkding]]` entry"), "{error}");
     }
 }
 

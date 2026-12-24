@@ -49,26 +49,18 @@ let
     table: index: key:
     "${table}-${toString index}-${key}";
 
-  # The secret files `unit` reads. A missing one fails the unit, so cleanup, which leaves
-  # linkding alone, must not load its token.
-  secretFilesFor =
-    unit:
-    if unit == "pinboard-sync-cleanup" then removeAttrs secretFiles [ "linkding" ] else secretFiles;
-
-  # Every secret file `unit` reads, which systemd reads as root for the DynamicUser.
-  credentialsFor =
-    unit:
-    lib.concatMap (
-      table:
-      lib.concatLists (
-        lib.imap0 (
-          index: account:
-          lib.mapAttrsToList (
-            key: path: "${credentialName table index key}:${escapeSpecifiers (toString path)}"
-          ) (secretFilesOf table account)
-        ) (lib.toList (configSettings.${table} or [ ]))
-      )
-    ) (lib.attrNames (secretFilesFor unit));
+  # Every secret file, which systemd reads as root for the DynamicUser.
+  credentials = lib.concatMap (
+    table:
+    lib.concatLists (
+      lib.imap0 (
+        index: account:
+        lib.mapAttrsToList (
+          key: path: "${credentialName table index key}:${escapeSpecifiers (toString path)}"
+        ) (secretFilesOf table account)
+      ) (lib.toList (configSettings.${table} or [ ]))
+    )
+  ) (lib.attrNames secretFiles);
 
   # The settings with each secret file's path replaced by its credential's in `unit`. The
   # path differs per unit, and a TOML file can't refer to $CREDENTIALS_DIRECTORY.
@@ -84,7 +76,7 @@ let
     in
     configSettings
     // lib.mapAttrs (table: lib.imap0 (useCredentials table)) (
-      lib.intersectAttrs (secretFilesFor unit) configSettings
+      lib.intersectAttrs secretFiles configSettings
     );
 
   # An assertion refuses either if it is not a list.
@@ -102,7 +94,7 @@ let
     secretFilesOf "linkding" entry != { }
     || (cfg.environmentFile != null && entry.token_env or "" != "")
   ) linkdingEntries;
-  # `sync` and `backup` leave Pinboard out when only linkding is configured; `cleanup` can't.
+  # Every command leaves Pinboard out when only linkding is configured.
   linkdingAlone = pinboardEntries == [ ] && linkdingEntries != [ ];
 
   # "table.key" of each secret set more than one way, which the binary refuses.
@@ -177,8 +169,8 @@ let
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = escapeSpecifiers (toString cfg.environmentFile);
       }
-      // lib.optionalAttrs (credentialsFor name != [ ]) {
-        LoadCredential = credentialsFor name;
+      // lib.optionalAttrs (credentials != [ ]) {
+        LoadCredential = credentials;
       }
       // extraServiceConfig;
     };
@@ -340,11 +332,13 @@ in
       }
       {
         # Every command covers every entry, so one without a token fails every run.
-        assertion = pinboardTokensConfigured || (linkdingAlone && !cfg.cleanup.enable);
-        message = "services.pinboard-sync: a Pinboard token is required, unless `settings.linkding` has an entry and `cleanup.enable` is off: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
+        assertion = pinboardTokensConfigured || linkdingAlone;
+        message = "services.pinboard-sync: a Pinboard token is required, unless only `settings.linkding` has an entry: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
-        assertion = linkdingTokensConfigured || !(cfg.sync.enable || cfg.backup.enable);
+        # With no timer, nothing runs that would need one.
+        assertion =
+          linkdingTokensConfigured || !(cfg.sync.enable || cfg.cleanup.enable || cfg.backup.enable);
         message = "services.pinboard-sync: give each `settings.linkding` entry `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
@@ -373,7 +367,7 @@ in
 
         pinboard-sync-cleanup = lib.mkIf cfg.cleanup.enable (
           mkService "pinboard-sync-cleanup" {
-            description = "Normalize existing Pinboard bookmarks";
+            description = "Clean up the bookmarks on every destination";
             schedule = cfg.cleanup.schedule;
             args = [
               "cleanup"

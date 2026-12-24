@@ -18,7 +18,7 @@ fn client_with(server: &MockServer, account: LinkdingAccount) -> LinkdingClient 
         token: Some("SECRET".into()),
         ..account
     };
-    LinkdingClient::new(&account, &LinkdingDefaults::default()).unwrap()
+    LinkdingClient::reusing_connections(&account)
 }
 
 fn bookmark(id: usize, archived: bool) -> Value {

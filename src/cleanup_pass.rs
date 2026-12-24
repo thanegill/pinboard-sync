@@ -952,18 +952,7 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
                 reason = "`lead_of` returns a position, or 0 of the non-empty `members`"
             )]
             let mut merging: Vec<Member<'p>> = lead.map(|at| vec![members[at]]).unwrap_or_default();
-            let lead_sendable = match (resident, &members[..]) {
-                (None, [Member { stored, planned }]) => {
-                    let fitted = fit_plan(store, Some(stored), planned);
-                    if stores_nothing_new(store, stored, &fitted) {
-                        Ok(())
-                    } else {
-                        Unwritable::check(store, &fitted)
-                    }
-                }
-                _ => sendable(&merging),
-            };
-            if let Err(why) = lead_sendable {
+            if let Err(why) = sendable(&merging) {
                 self.refuse_unwritable(key, members, &why);
                 continue;
             }

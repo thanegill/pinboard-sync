@@ -162,7 +162,7 @@ fn flag_given_twice(
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Sync a source's saved/favorited items to Pinboard.
+    /// Sync a source's saved/favorited items to every destination.
     Sync(SyncCmd),
     /// Normalize existing bookmarks for a source.
     Cleanup(CleanupCmd),
@@ -346,7 +346,7 @@ pub struct SyncCmd {
     /// Run every configured account across every source (requires --config).
     #[arg(long)]
     pub all: bool,
-    /// Show what would be written without touching Pinboard (with --all).
+    /// Show what would be written without writing it (with --all).
     #[arg(long)]
     pub dry_run: bool,
     /// Shell command run when a source's credential needs refreshing (a 401/403; env
@@ -388,7 +388,7 @@ pub struct RedditSyncArgs {
     /// redirect to the login page).
     #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
-    /// Fetch and print what would be posted, without writing to Pinboard.
+    /// Fetch and print what would be written, without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -408,7 +408,7 @@ pub struct GitHubSyncArgs {
     /// Shell command run when the GitHub token needs refreshing (a 401).
     #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
-    /// Fetch and print what would be posted, without writing to Pinboard.
+    /// Fetch and print what would be written, without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -425,7 +425,7 @@ pub struct HackerNewsSyncArgs {
     pub username: Option<String>,
     #[command(flatten)]
     pub flags: SyncFlags,
-    /// Fetch and print what would be posted, without writing to Pinboard.
+    /// Fetch and print what would be written, without writing it.
     #[arg(long)]
     pub dry_run: bool,
 }

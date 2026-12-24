@@ -484,6 +484,10 @@ impl RetryingClient {
         self.client.get(url)
     }
 
+    pub fn post(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.client.post(url)
+    }
+
     /// Send a request, retrying transient failures. A connect failure (`is_connect`: DNS,
     /// TCP or TLS, past [`CONNECT_TIMEOUT`] included) waits out [`CONNECT_BACKOFF`] once
     /// per host ([`ConnectBudget`]); another transport error, a 429 or a 5xx retries on the

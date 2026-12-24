@@ -6,18 +6,17 @@
 > on, auditing, or forking this code, not because I think it lowers the bar on the
 > quality. Reach out or report bugs the way you would for any other project.
 
-A Rust CLI that copies what you save on the web into one [Pinboard](https://pinboard.in)
-account, then tidies those bookmarks. It reads:
+A Rust CLI that copies what you save on the web into [Pinboard](https://pinboard.in), a
+[linkding](https://linkding.link) server, or both, then tidies the bookmarks on Pinboard.
+It reads:
 
 - **Reddit**: your saved posts and comments.
 - **GitHub**: your starred repositories and starred gists.
 - **HackerNews**: your favorited stories and comments.
 
-Each run reads a source, skips what's already on Pinboard, and writes the rest. Pinboard
-is the only state, with no local database, so runs are idempotent and safe to schedule.
-
-It can also back up a [linkding](https://linkding.link) server's bookmarks, but doesn't
-write to one yet.
+Each run reads a source, skips what each destination already has, and writes the rest.
+The destinations are the only state, with no local database, so runs are idempotent and
+safe to schedule. `cleanup` works on Pinboard alone so far.
 
 ## Install
 
@@ -51,8 +50,8 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
   account permission **Starring: read**.
 - **HackerNews** needs only your **username**; favorites are public.
 
-Backing up **linkding** needs the server's address and an **API token**, from its Settings
-→ Integrations. The token can also write, though this tool only reads with it.
+**linkding** needs the server's address and an **API token**, from its Settings →
+Integrations.
 
 ### Where secrets come from
 
@@ -178,27 +177,67 @@ Reddit caps any listing at about 1000 items.
 default, stops reading a source at the first page with nothing new, so a caught-up run
 reads one page per source (one each for HN stories and comments, and for GitHub stars
 and gists). `all` reads every page. A number `N` caps the run at N new bookmarks and
-reads every page; `0` is rejected. New items are written oldest first, so the next run
-finishes one that was interrupted. `auto` has known limits, all fixed by one
-`sync <source> --limit all`:
+reads every page; `0` is rejected. New items are written oldest first, so an interrupted
+`auto` run is finished by the next one. When three writes in a row fail because the
+destination isn't working, `sync` tries the newest item. If that is written, it goes on
+with the rest; if not, it writes no more to that destination and the run fails. `auto` has
+known limits, and `sync <source> --limit all` reads past them:
 
-- An older item you deleted from Pinboard is not added back.
-- If a write fails and a page's worth of newer items in the same run succeed, later runs
-  don't reach the failed item.
-- A page whose items are all on Pinboard already stops the read, even when older items
+- An older item you deleted from a destination is not added back.
+- `sync` retries a failed write once, right after the next one that succeeds. If that fails
+  too, later runs don't reach the item once a page's worth of newer ones is written. The
+  log names it.
+- A run that adds items older than a page a destination already has, such as a first
+  `--limit all`, isn't finished by the next `auto` run if it is cut short, since that one
+  can stop at the page. Its error says to use `--limit all` again. With a number, run it
+  again with the same one.
+- A page whose items every destination already has stops the read, even when older items
   below it are missing. That happens on a first sync whose newest items you saved by
   hand or with another tool, or when such items move above an unwritten one.
 - GitHub doesn't document the order of starred gists, so they are assumed newest first.
   Under 100 gists fit on one page, where order doesn't matter.
+- After you remove a numeric `limit`, the older items it held back aren't read.
 
 `backup`, `doctor` and `cleanup github` with `use_post_date` always read every page.
+
+### Syncing to linkding
+
+```toml
+[[linkding]]
+url = "https://links.example.com"
+token_file = "/run/secrets/linkding-token"
+```
+
+Once an entry is in the config, `sync` writes to it beside every `[[pinboard]]` one, and
+the first run fills it with everything the sources list. To try it on its own first, use
+`sync --all --destination linkding --dry-run`.
+
+- **A bookmark linkding already has is left alone**, archived ones included. linkding
+  itself would replace its title, notes and tags, so `sync` reads the whole account again
+  just before its first write and skips every URL linkding counts as the same, which
+  ignores the host's case, a trailing slash and the order of the query. If one is saved
+  there while the writes are going on, `sync` can only report that it was replaced.
+- **Notes** go in linkding's Markdown notes, with quotes as `>` lines. `note_field =
+  "description"` puts them in the plain text under the title, and `quote_style = "html"`
+  keeps `<blockquote>`. linkding doesn't render a fenced code block inside a quote.
+- **`public`** marks the bookmark as shared, and **`toread`** as unread. Both are off by
+  default. Sharing does nothing until the user turns it on in linkding's settings; it is
+  then with the server's other users, or, with public sharing on too, with anyone, logged
+  in or not.
+- **Saving pages.** linkding isn't asked to fetch titles, nor to save a copy of each page;
+  `page_copies = true` lets it, if its own settings have it on. Its Internet Archive
+  setting can't be held back this way: when on, it applies to every bookmark `sync` adds.
+- **Limits.** A title over 512 characters is cut. A bookmark with a tag over 64 or a URL
+  over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as a
+  host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
+  turns that off). Each counts as a failed write.
 
 ## What `cleanup` does
 
 `cleanup` repairs the bookmarks already on Pinboard: URLs, tags and titles. It touches
 only bookmarks it recognizes as that source's, rewrites one only when a field changes,
 and takes `--dry-run` to preview. `cleanup --all` runs github, reddit and hackernews in
-turn over the shared bookmark set.
+turn over the shared bookmark set. It leaves linkding alone so far.
 
 **It can merge two of your bookmarks into one.** Pinboard keeps one record per URL, so
 when cleanup moves a bookmark onto a URL you saved separately (an HN story whose article
@@ -349,8 +388,8 @@ accounts in the config, so an account given only by flags isn't checked. With
 ## Config file
 
 A TOML file passed with `--config` (or `$PINBOARD_SYNC_CONFIG`) holds an array of
-accounts per source, a `[[pinboard]]` entry per destination, a `[[linkding]]` entry per
-linkding user to back up, and optional `[hooks]`, `[backup]` and
+accounts per source, a `[[pinboard]]` entry per Pinboard account and a `[[linkding]]` entry
+per linkding user to write to, and optional `[hooks]`, `[backup]` and
 `[defaults.<source or destination>]` tables. `pinboard-sync config example` prints every
 key with its default and a note on it, so start from it. Its source is
 [`src/config.example.toml`](src/config.example.toml).
@@ -393,8 +432,8 @@ error. The first of these that sets a value wins:
 3. the destination's `override`
 4. the source's account
 5. `[defaults.<source>]`
-6. the `[[pinboard]]` entry
-7. `[defaults.pinboard]`
+6. the `[[pinboard]]` or `[[linkding]]` entry
+7. `[defaults.pinboard]` or `[defaults.linkding]`
 8. the built-in default
 
 So a source's own settings beat a destination's plain ones, and `override` is how a
@@ -402,12 +441,14 @@ destination insists. It takes `public`, `toread`, `limit`, `use_post_date`,
 `post_date_max_age_days` and `cleanup_stale_to_now`. The auth-failure hook is a source's
 alone: flag → account → `[defaults.<source>]` → `[hooks]`.
 
-**Several destinations.** `sync`, `cleanup`, `backup --all` and `doctor` cover every
-`[[pinboard]]` entry; `--destination NAME` narrows `sync` or `cleanup` to one, and
-`backup pinboard NAME` a backup. An entry with no `name` is called `pinboard`. If one
-can't be read, the others are still written and the run then fails, naming it. Each entry
-needs its own token, for its own account. With several entries, `--pinboard-token` is
-accepted only beside a destination's name.
+**Several destinations.** `sync`, `backup --all` and `doctor` cover every `[[pinboard]]`
+and `[[linkding]]` entry, and `cleanup` every `[[pinboard]]` one. `--destination NAME`
+narrows `sync` or `cleanup` to one, and `backup pinboard NAME` or `backup linkding NAME` a
+backup. An entry with no `name` is called `pinboard` or `linkding`. If one can't be read,
+the others are still written and the run then fails, naming it. Each entry needs its own
+token, for its own account. With several `[[pinboard]]` entries, `--pinboard-token` is
+accepted only beside a destination's name. With only `[[linkding]]` entries, `sync` leaves
+Pinboard out.
 
 **Selecting accounts.** A command uses the account named, else the first of that source:
 
@@ -511,7 +552,9 @@ the unit's environment. A file that doesn't exist fails the unit before it start
 
 With one env file for every secret, set `environmentFile` to its path and name each
 variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The
-module requires a token, from one of the two, for every Pinboard entry.
+module requires a token, from one of the two, for every `pinboard` entry, and for every
+`linkding` one unless only `cleanup` runs. With no `pinboard` entry, `cleanup.enable` must
+be off.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
 use super::*;
@@ -234,7 +235,7 @@ async fn write_drafts_passes_each_drafts_toread_and_shared() {
         write_drafts(&pinboard, &drafts, WriteMode::Live).await,
         WriteTally {
             written: drafts.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
     let added = pinboard.added.borrow();
@@ -262,7 +263,7 @@ async fn write_drafts_sends_post_date_as_dt_when_set() {
         write_drafts(&pinboard, &drafts, WriteMode::Live).await,
         WriteTally {
             written: drafts.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
     let added = pinboard.added.borrow();
@@ -487,6 +488,273 @@ async fn write_drafts_logs_and_skips_a_failing_bookmark() {
     );
 }
 
+/// Writes a draft per letter of `names` to a store that answers each write in turn as
+/// `answers` say: `y` takes it, `h` already holds it, `n` refuses it, `f` does for now,
+/// `x` isn't working. Returns the store, the tally and the logs.
+async fn write_answered(names: &str, answers: &str) -> (FakePinboard, WriteTally, Vec<String>) {
+    let answers = answers.chars().map(|answer| match answer {
+        'y' => Ok(AddOutcome::Written),
+        'h' => Ok(AddOutcome::AlreadyExists),
+        'n' => Err(AddError::Refused(anyhow::anyhow!("no"))),
+        'f' => Err(AddError::RefusedForNow(anyhow::anyhow!("not now"))),
+        _ => Err(AddError::Service(anyhow::anyhow!("down"))),
+    });
+    let drafts: Vec<_> = names
+        .chars()
+        .map(|name| draft(&format!("https://{name}.test/")))
+        .collect();
+    let pinboard = FakePinboard {
+        add_answers: RefCell::new(answers.collect()),
+        ..Default::default()
+    };
+    let writing = write_drafts(&pinboard, &drafts, WriteMode::Live);
+    let (tally, logs) = crate::test_support::capturing_logs(writing).await;
+    (pinboard, tally, logs)
+}
+
+/// [`write_answered`], returning the names written in order in place of the store, and
+/// checking that every answer was asked for.
+async fn write_through(names: &str, answers: &str) -> (WriteTally, String, Vec<String>) {
+    let (pinboard, tally, logs) = write_answered(names, answers).await;
+    assert!(pinboard.add_answers.borrow().is_empty(), "too few writes");
+    let written = pinboard
+        .added_urls()
+        .iter()
+        .filter_map(|url| url.chars().nth("https://".len()))
+        .collect();
+    (tally, written, logs)
+}
+
+#[tokio::test]
+async fn a_write_that_failed_with_the_service_is_tried_again_after_the_next_success() {
+    for (names, answers, order) in [
+        ("abcde", "yxyyyy", "acbde"),
+        ("abcde", "yxxyyyy", "adbce"),
+        ("abcde", "yxnyyy", "adbe"),
+        ("abcdefg", "yxxyxyxxyyy", "adcgef"),
+    ] {
+        let (tally, written, _) = write_through(names, answers).await;
+        assert_eq!(written, order, "{answers}");
+        assert_eq!(tally.written, order.len(), "{answers}");
+        assert_eq!(tally.failed, names.len() - order.len(), "{answers}");
+        assert_eq!(tally.left, 0, "{answers}");
+    }
+}
+
+/// An outage costs one more try than the three. A second try counts towards them.
+#[tokio::test]
+async fn a_store_that_takes_nothing_after_three_failures_is_written_no_more() {
+    for (names, answers, written, failed, tried_once) in [
+        ("abcdef", "yxxxx", "a", 4, 4),
+        ("abcdefg", "yxnxxx", "a", 5, 4),
+        ("abcdef", "xyxxxx", "b", 4, 3),
+        ("abcdefg", "xxxnhx", "", 5, 4),
+    ] {
+        let (tally, order, logs) = write_through(names, answers).await;
+        assert_eq!(order, written, "{answers}");
+        let wanted = WriteTally {
+            written: written.len(),
+            failed,
+            tried_once,
+            left: 1,
+        };
+        assert_eq!(tally, wanted, "{answers}");
+        let stopped = "ERROR 3 writes failed in a row, and then the newest bookmark's, so 1 more \
+                       were not written";
+        assert!(logs.iter().any(|line| line == stopped), "{logs:?}");
+    }
+}
+
+#[tokio::test]
+async fn bookmarks_that_always_fail_stop_nothing_while_the_store_takes_the_newest() {
+    for (names, answers, order) in [
+        ("abcdef", "xxxyyyyyy", "fabcde"),
+        ("abcdefgh", "xxxyxxxyyyy", "hdefg"),
+        ("abcdefgh", "xxxnyxxxyyy", "gdef"),
+        ("abcdefgh", "xxxhyxxxyyy", "gdef"),
+        ("abcdefghi", "xxxyxxxxxxyxxxy", "ihg"),
+    ] {
+        let (tally, written, logs) = write_through(names, answers).await;
+        assert_eq!(written, order, "{answers}");
+        assert_eq!((tally.tried_once, tally.left), (0, 0), "{answers}");
+        let reported = logs.iter().filter(|line| line.starts_with("ERROR adding"));
+        assert_eq!(reported.count(), tally.failed, "{answers}");
+    }
+}
+
+#[tokio::test]
+async fn failures_with_no_draft_left_to_try_are_each_reported() {
+    for (names, answers, failed) in [("abc", "xxx", 3), ("abcd", "xxxn", 4)] {
+        let (tally, _, logs) = write_through(names, answers).await;
+        assert_eq!((tally.failed, tally.tried_once), (failed, 3), "{answers}");
+        assert_eq!(tally.left, 0, "{answers}");
+        for name in ["a", "b", "c"] {
+            let line = format!("ERROR https://{name}.test/ was not written");
+            assert!(logs.contains(&line), "{logs:?}");
+        }
+        let stopped = |line: &String| line.contains("in a row");
+        assert!(!logs.iter().any(stopped), "{logs:?}");
+    }
+}
+
+/// linkding's client says so from its own read, whether or not linkding takes a write.
+#[tokio::test]
+async fn a_bookmark_already_saved_is_no_sign_that_the_store_works() {
+    for (names, answers, order, tried_once) in [
+        ("abcd", "xhyyy", "cad", 0),
+        ("abcdef", "xhxhxx", "", 4),
+        ("abcdefg", "xyxhxxhx", "b", 3),
+    ] {
+        let (tally, written, _) = write_through(names, answers).await;
+        assert_eq!(written, order, "{answers}");
+        assert_eq!(tally.tried_once, tried_once, "{answers}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_bookmark_is_not_tried_again_and_stops_nothing() {
+    let (tally, written, _) = write_through("abcde", "nnnn").await;
+    assert_eq!(written, "e");
+    assert_eq!(
+        tally,
+        WriteTally {
+            written: 1,
+            failed: 4,
+            ..WriteTally::default()
+        }
+    );
+}
+
+#[tokio::test]
+async fn only_a_refusal_that_may_pass_says_how_to_reach_the_bookmark_again() {
+    for (answers, is_hinted) in [
+        ("nyy", false),
+        ("fyy", true),
+        ("xyny", false),
+        ("xyfy", true),
+    ] {
+        let (tally, written, logs) = write_through("abc", answers).await;
+        assert_eq!((written.as_str(), tally.failed), ("bc", 1), "{answers}");
+        let hint = "WARN later runs may not reach https://a.test/, but one with `--limit all` will";
+        assert_eq!(logs.iter().any(|line| line == hint), is_hinted, "{logs:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_bookmark_that_always_fails_is_reported_and_blocks_nothing() {
+    let (tally, written, logs) = write_through("abcde", "yxyxyy").await;
+    assert_eq!(written, "acde");
+    assert_eq!(
+        tally,
+        WriteTally {
+            written: 4,
+            failed: 1,
+            ..WriteTally::default()
+        }
+    );
+    let logged = |start: &str| logs.iter().any(|line| line.starts_with(start));
+    assert!(
+        logged("ERROR adding bookmark https://b.test/: down"),
+        "{logs:?}"
+    );
+    assert!(
+        logged("WARN later runs may not reach https://b.test/"),
+        "{logs:?}"
+    );
+}
+
+/// Whatever a first run's writes meet, the next run's read reaches each bookmark it left
+/// without a second try.
+#[tokio::test]
+async fn the_next_run_reaches_every_bookmark_left_without_a_second_try() {
+    const NAMES: [&str; 6] = ["f", "e", "d", "c", "b", "a"];
+    const ANSWERS: u32 = 8;
+    let url = |name: &str| format!("https://{name}.test/");
+    let pages = NAMES.chunks(2);
+    let source = PagedSource::single(
+        pages
+            .map(|page| page.iter().map(|name| draft(&url(name))).collect())
+            .collect(),
+    );
+    let mut unwritten = 0;
+    for case in 0..3_usize.pow(ANSWERS) {
+        let answers: String = (0..ANSWERS)
+            .map(|at| ['y', 'n', 'x'][case / 3_usize.pow(at) % 3])
+            .collect();
+        let (pinboard, _, logs) = write_answered("abcdef", &answers).await;
+        let account = replay(&[], &pinboard.ops.borrow());
+        let read = source
+            .fetch_incremental(&source.synced_keys(&account))
+            .await
+            .unwrap();
+        for name in NAMES {
+            let url = url(name);
+            let is_written = account.iter().any(|held| held.url.as_str() == url);
+            let is_final = logs
+                .iter()
+                .any(|line| line.starts_with(&format!("ERROR adding bookmark {url}:")));
+            if is_written || is_final {
+                continue;
+            }
+            let is_reached = read.iter().any(|draft| draft.bookmark.url.as_str() == url);
+            assert!(is_reached, "{url} after {answers}");
+            unwritten += 1;
+        }
+    }
+    assert_ne!(unwritten, 0);
+}
+
+proptest::proptest! {
+    #![proptest_config(crate::test_support::proptest_config())]
+
+    /// Runs through any outages, with new items arriving and up to six that always fail,
+    /// lose nothing they don't name.
+    #[test]
+    fn whatever_is_still_missing_after_several_runs_was_named(
+        runs in proptest::collection::vec(
+            (0..8_usize, proptest::collection::vec(proptest::bool::weighted(0.6), 0..30)),
+            1..5,
+        ),
+        always_failing in proptest::collection::hash_set(0..45_usize, 0..=6),
+    ) {
+        const PAGE: usize = 20;
+        let url = |number: usize| format!("https://{number}.test/");
+        let healthy = [(1, Vec::new()), (1, Vec::new())];
+        let (mut count, mut account, mut named) = (40, Vec::new(), String::new());
+        for (arrivals, downs) in runs.into_iter().chain(healthy) {
+            count += arrivals;
+            let newest_first: Vec<_> = (0..count).rev().map(|n| draft(&url(n))).collect();
+            let source = PagedSource::single(newest_first.chunks(PAGE).map(<[_]>::to_vec).collect());
+            let answers = downs.into_iter().map(|is_down| {
+                if is_down {
+                    Err(AddError::Service(anyhow::anyhow!("down")))
+                } else {
+                    Ok(AddOutcome::Written)
+                }
+            });
+            let pinboard = FakePinboard {
+                add_answers: RefCell::new(answers.collect()),
+                fail_add_urls: always_failing.iter().map(|&number| url(number)).collect(),
+                ..Default::default()
+            };
+            let logs = futures::executor::block_on(async {
+                let keys = source.synced_keys(&account);
+                let read = source.fetch_incremental(&keys).await.unwrap();
+                let new =
+                    prepare_new_drafts(&source, read, &account, &settings(false, 30, None), EPOCH);
+                let writing = write_drafts(&pinboard, &new, WriteMode::Live);
+                crate::test_support::capturing_logs(writing).await.1
+            });
+            named.extend(logs.into_iter().filter(|line| line.starts_with("ERROR")));
+            account = replay(&account, &pinboard.ops.borrow());
+        }
+        for missing in (0..count).map(url) {
+            let is_held = account.iter().any(|held| held.url.as_str() == missing);
+            proptest::prop_assert!(is_held || named.contains(&missing), "{missing}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn new_drafts_are_written_oldest_first() {
     let source = PagedSource::single(vec![
@@ -505,7 +773,7 @@ async fn new_drafts_are_written_oldest_first() {
         write_drafts(&pinboard, &new, WriteMode::Live).await,
         WriteTally {
             written: new.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
     assert_eq!(
@@ -534,7 +802,7 @@ async fn a_capped_job_writes_its_newest_drafts_oldest_first() {
         write_drafts(&pinboard, &new, WriteMode::Live).await,
         WriteTally {
             written: new.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
     assert_eq!(
@@ -580,7 +848,7 @@ async fn write_after_interrupting(source: &PagedSource, killed_after: usize) -> 
         write_drafts(&pinboard, &first_run[..killed_after], WriteMode::Live).await,
         WriteTally {
             written: killed_after,
-            failed: 0
+            ..WriteTally::default()
         }
     );
 
@@ -599,7 +867,7 @@ async fn write_after_interrupting(source: &PagedSource, killed_after: usize) -> 
         write_drafts(&pinboard, &second_run, WriteMode::Live).await,
         WriteTally {
             written: second_run.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
 
@@ -663,7 +931,7 @@ async fn jobs_are_written_in_turn_each_oldest_first_and_the_earlier_keeps_a_shar
         write_drafts(&pinboard, &merged, WriteMode::Live).await,
         WriteTally {
             written: merged.len(),
-            failed: 0
+            ..WriteTally::default()
         }
     );
 

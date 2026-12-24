@@ -1,24 +1,30 @@
-//! The linkding client: every bookmark of one user, archived ones included, for `backup`
-//! and `doctor`. It only reads.
+//! The linkding client: every bookmark of one user, archived ones included, and adding a new
+//! one, never over one already there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
-use crate::config::LinkdingAccount;
+use crate::bookmark::{AddError, AddOutcome, Bookmark};
+use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, QuoteStyle};
+use crate::htmltext::quotes_to_markdown;
 use crate::http::{
-    client_builder, error_with_body, redact, LinearBackoff, RetryingClient, USER_AGENT,
+    client_builder, error_with_body, redact, LinearBackoff, RetryingClient, ELLIPSIS, USER_AGENT,
 };
 use crate::secrets::SecretSpec;
 use crate::source::SourceError;
 use crate::tags::Tags;
+use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 const BACKOFF: LinearBackoff = LinearBackoff::new(5, std::time::Duration::from_secs(3));
 /// Bookmarks per request. linkding sets no maximum, but a page is one response to wait for.
@@ -35,6 +41,11 @@ const PAGE_SIZES: [usize; 5] = [
     WHOLE_LISTING,
     WHOLE_LISTING,
 ];
+
+/// The most characters linkding takes in a URL, a title and a tag.
+const MAX_URL_CHARS: usize = 2048;
+const MAX_TITLE_CHARS: usize = 512;
+const MAX_TAG_CHARS: usize = 64;
 
 /// The stream archived bookmarks are backed up under, ending their file's name.
 pub const ARCHIVED_STREAM: &str = "archived";
@@ -87,9 +98,17 @@ struct LinkdingBookmark {
     date_added: String,
 }
 
+/// What linkding stored for a write: the bookmark it made, or the one it overwrote, which
+/// keeps its own URL and date.
+#[derive(Deserialize)]
+struct Written {
+    url: String,
+    date_added: String,
+}
+
 impl From<LinkdingBookmark> for ExportBookmark {
     fn from(b: LinkdingBookmark) -> Self {
-        let timestamp = crate::timefmt::parse_rfc3339(&b.date_added);
+        let timestamp = parse_rfc3339(&b.date_added);
         if timestamp.is_none() {
             warn!(
                 "bookmark {}: unparseable date {:?}, dropping it",
@@ -105,7 +124,7 @@ impl From<LinkdingBookmark> for ExportBookmark {
                 b.notes
             },
             tags: b.tag_names.into_iter().collect::<Tags>().to_vec(),
-            timestamp: timestamp.and_then(crate::timefmt::to_rfc3339),
+            timestamp: timestamp.and_then(to_rfc3339),
             public: b.shared,
             read_later: b.unread,
             archived: Some(b.is_archived),
@@ -140,14 +159,113 @@ pub fn parse_server_url(text: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// How a `[[linkding]]` entry wants its bookmarks written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WriteStyle {
+    note_field: NoteField,
+    quote_style: QuoteStyle,
+    page_copies: bool,
+}
+
+impl WriteStyle {
+    fn new(account: &LinkdingAccount, defaults: &LinkdingDefaults) -> Self {
+        Self {
+            note_field: account
+                .note_field
+                .or(defaults.note_field)
+                .unwrap_or_default(),
+            quote_style: account
+                .quote_style
+                .or(defaults.quote_style)
+                .unwrap_or_default(),
+            page_copies: account
+                .page_copies
+                .or(defaults.page_copies)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// What linkding tells bookmarks apart by: a new bookmark whose URL matches a stored one in
+/// this overwrites it. It drops at least what linkding's `normalize_url` does: the host's
+/// case, trailing slashes and the query's order, and the odd cases below. [`Url`] folds a
+/// few spellings more, so a URL may match one linkding would keep apart, which only leaves
+/// a bookmark out.
+fn url_identity(text: &str) -> String {
+    let text = text.trim().replace(['\t', '\n', '\r'], "");
+    let (before_query, query_onward) = text.split_at(text.find(['?', '#']).unwrap_or(text.len()));
+    let Some((scheme, host_onward)) = before_query.split_once("://") else {
+        return text;
+    };
+    let (host, path) =
+        host_onward.split_at(host_onward.find(['/', '\\']).unwrap_or(host_onward.len()));
+    // Python splits a last segment's `;parameters` off the path before linkding drops the
+    // path's trailing slashes, and drops a `;` with nothing after it. So one slash goes
+    // before each `;`, and this comes before `Url` resolves a `..`, which `..;` isn't.
+    let mut path = path.to_owned();
+    while path.contains("/;") {
+        path = path.replace("/;", ";");
+    }
+    let path = path.replace(';', "/;");
+    let path = path.trim_end_matches(['/', ';']);
+    // `Url` drops a space only from the very end, so the fragment is always there to end it.
+    let end = if query_onward.contains('#') { "" } else { "#" };
+    let Ok(url) = Url::parse(&format!("{scheme}://{host}{path}{query_onward}{end}")) else {
+        return text;
+    };
+    let mut query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    query.sort();
+    format!(
+        "{:?}",
+        (
+            url.scheme(),
+            url.username(),
+            // Python reads a password with no user, and port 0, as neither.
+            url.password().filter(|_| !url.username().is_empty()),
+            url.host_str(),
+            url.port().filter(|port| *port != 0),
+            url.path(),
+            query,
+            url.fragment().unwrap_or_default(),
+        )
+    )
+}
+
+/// `title` within linkding's limit, its end cut.
+fn fitted_title(title: String) -> String {
+    if title.chars().count() <= MAX_TITLE_CHARS {
+        return title;
+    }
+    let kept = title.chars().take(MAX_TITLE_CHARS - 1);
+    kept.chain(ELLIPSIS.chars()).collect()
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    /// linkding answers a bad token 401, so a 403 is about the bookmark sent.
+    Write,
+}
+
+/// What came of a POST.
+enum PostOutcome {
+    Written,
+    /// linkding held the URL after all, and replaced what it could of that bookmark.
+    Replaced,
+}
+
 pub struct LinkdingClient {
     http: RetryingClient,
     token: String,
     server: Url,
+    style: WriteStyle,
+    /// The [`url_identity`] of every bookmark, read before the first write and again after
+    /// one that failed.
+    held: RefCell<Option<HashSet<String>>>,
 }
 
 impl LinkdingClient {
-    pub fn new(account: &LinkdingAccount) -> Result<Self> {
+    pub fn new(account: &LinkdingAccount, defaults: &LinkdingDefaults) -> Result<Self> {
         let token = SecretSpec::LINKDING_TOKEN.require(None, account.token_setting())?;
         let server = parse_server_url(&account.url)
             .map_err(|problem| anyhow!("a `[[linkding]]` entry's `url` {problem}"))?;
@@ -155,13 +273,203 @@ impl LinkdingClient {
         let http = client_builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
+            // linkding's own web server closes each connection after one answer unannounced,
+            // so a second request on it fails and waits out a retry.
+            .pool_max_idle_per_host(0)
             .build()
             .context("building HTTP client")?;
         Ok(Self {
             http: RetryingClient::new(http, BACKOFF),
             token: token.value,
             server,
+            style: WriteStyle::new(account, defaults),
+            held: RefCell::new(None),
         })
+    }
+
+    /// Every bookmark, archived ones included, but any whose URL doesn't parse.
+    pub async fn all(&self) -> Result<Vec<Bookmark>> {
+        let mut bookmarks = Vec::new();
+        for (id, stored) in self
+            .read_all()
+            .await?
+            .into_iter()
+            .flat_map(|(_, held)| held)
+        {
+            let stored = self.parse(id, stored)?;
+            match Url::parse(&stored.url) {
+                Ok(url) => bookmarks.push(self.bookmark(url, stored)),
+                Err(e) => warn!("skipping linkding bookmark {id} with an unparseable URL: {e}"),
+            }
+        }
+        Ok(bookmarks)
+    }
+
+    fn bookmark(&self, url: Url, stored: LinkdingBookmark) -> Bookmark {
+        Bookmark {
+            url,
+            title: stored.title,
+            note: match self.style.note_field {
+                NoteField::Notes => stored.notes,
+                NoteField::Description => stored.description,
+            },
+            tags: stored.tag_names.into_iter().collect(),
+            timestamp: parse_rfc3339(&stored.date_added),
+            public: stored.shared,
+            read_later: stored.unread,
+        }
+    }
+
+    fn parse(&self, id: i64, stored: Value) -> Result<LinkdingBookmark> {
+        serde_json::from_value(stored).map_err(|e| {
+            let problem = redact(&e.to_string(), &[&self.token]);
+            anyhow!("parsing linkding bookmark {id}: {problem}")
+        })
+    }
+
+    /// Add `b`, unless linkding holds its URL. linkding has no way to ask for that: it
+    /// overwrites the title, notes and tags of the bookmark already there. So the first add
+    /// reads every bookmark again, as the run's own read is as old as its sources' reads.
+    pub async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
+        if self.held.borrow().is_none() {
+            let held = self
+                .read_held()
+                .await
+                .context("checking what linkding holds before writing")?;
+            self.held.replace(Some(held));
+        }
+        let identity = url_identity(b.url.as_str());
+        let is_held = |held: &HashSet<String>| held.contains(&identity);
+        if self.held.borrow().as_ref().is_some_and(is_held) {
+            return Ok(AddOutcome::AlreadyExists);
+        }
+        let posted = self.post(b).await;
+        if matches!(posted, Err(AddError::Service(_))) {
+            // It may have been stored all the same, and trying again would replace it.
+            self.held.replace(None);
+        }
+        let outcome = posted?;
+        self.held
+            .borrow_mut()
+            .get_or_insert_default()
+            .insert(identity);
+        match outcome {
+            PostOutcome::Written => Ok(AddOutcome::Written),
+            PostOutcome::Replaced => Err(AddError::Refused(anyhow!(
+                "linkding already held it, saved since the run checked, and replaced its title, \
+                 notes and tags"
+            ))),
+        }
+    }
+
+    /// The [`url_identity`] of every bookmark. One whose URL can't be read is an error, since
+    /// a write could then replace it unnoticed.
+    async fn read_held(&self) -> Result<HashSet<String>> {
+        let listings = self.read_all().await?;
+        listings
+            .iter()
+            .flat_map(|(_, bookmarks)| bookmarks)
+            .map(|(id, stored)| {
+                stored
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(url_identity)
+                    .with_context(|| format!("linkding bookmark {id} has no readable `url`"))
+            })
+            .collect()
+    }
+
+    /// `b` as [`Self::add`] writes it: its title cut to fit, its quotes in the entry's style.
+    pub fn fit(&self, mut b: Bookmark) -> Bookmark {
+        b.title = fitted_title(b.title);
+        if self.style.quote_style == QuoteStyle::Markdown {
+            b.note = quotes_to_markdown(&b.note);
+        }
+        b
+    }
+
+    async fn post(&self, b: &Bookmark) -> Result<PostOutcome, AddError> {
+        if b.url.as_str().chars().count() > MAX_URL_CHARS {
+            return Err(AddError::Refused(anyhow!(
+                "its URL is over linkding's {MAX_URL_CHARS} characters"
+            )));
+        }
+        if let Some(tag) = b.tags.iter().find(|t| t.chars().count() > MAX_TAG_CHARS) {
+            return Err(AddError::Refused(anyhow!(
+                "its tag `{tag}` is over linkding's {MAX_TAG_CHARS} characters"
+            )));
+        }
+        let added = utc_whole_seconds(b.timestamp.unwrap_or_else(OffsetDateTime::now_utc))
+            .context("its date can't be written")
+            .map_err(AddError::Refused)?;
+        let Bookmark { title, note, .. } = self.fit(b.clone());
+        if title != b.title {
+            warn!(
+                "title of {} cut to linkding's {MAX_TITLE_CHARS} characters",
+                b.url
+            );
+        }
+        let (notes, description) = match self.style.note_field {
+            NoteField::Notes => (note, String::new()),
+            NoteField::Description => (String::new(), note),
+        };
+        let body = json!({
+            "url": b.url.as_str(),
+            "title": title,
+            "notes": notes,
+            "description": description,
+            "tag_names": b.tags.to_vec(),
+            "unread": b.read_later,
+            "shared": b.public,
+            "date_added": to_rfc3339(added),
+        });
+
+        let endpoint = self.endpoint(Listing::Active)?;
+        // linkding looks only at whether these are there, not at their values.
+        let mut query = vec![("disable_scraping", "true")];
+        if !self.style.page_copies {
+            query.push(("disable_html_snapshot", "true"));
+        }
+        let authorization = self.authorization()?;
+        let resp = self
+            .http
+            .send(endpoint.as_str(), || {
+                self.http
+                    .post(endpoint.clone())
+                    .header(AUTHORIZATION, authorization)
+                    .query(&query)
+                    .json(&body)
+            })
+            .await?;
+        let status = resp.status();
+        let stored: Written =
+            self.answer(&endpoint, resp, Access::Write)
+                .await
+                .map_err(|error| match status {
+                    StatusCode::FORBIDDEN => AddError::RefusedForNow(error),
+                    _ => AddError::for_status(status, error),
+                })?;
+        // A retry of a lost answer finds what the first attempt stored, which matches.
+        let is_new =
+            stored.url == b.url.as_str() && parse_rfc3339(&stored.date_added) == Some(added);
+        Ok(if is_new {
+            PostOutcome::Written
+        } else {
+            PostOutcome::Replaced
+        })
+    }
+
+    fn endpoint(&self, listing: Listing) -> Result<Url> {
+        self.server
+            .join(listing.path())
+            .context("building the linkding URL")
+    }
+
+    fn authorization(&self) -> Result<HeaderValue> {
+        let mut authorization = HeaderValue::try_from(format!("Token {}", self.token))
+            .context("the linkding token holds characters a header can't")?;
+        authorization.set_sensitive(true);
+        Ok(authorization)
     }
 
     /// How many bookmarks the user holds, without reading them.
@@ -173,13 +481,8 @@ impl LinkdingClient {
     }
 
     async fn page(&self, listing: Listing, offset: usize, limit: usize) -> Result<Page> {
-        let endpoint = self
-            .server
-            .join(listing.path())
-            .context("building the linkding URL")?;
-        let mut authorization = HeaderValue::try_from(format!("Token {}", self.token))
-            .context("the linkding token holds characters a header can't")?;
-        authorization.set_sensitive(true);
+        let endpoint = self.endpoint(listing)?;
+        let authorization = self.authorization()?;
         let query = [
             ("limit", limit.to_string()),
             ("offset", offset.to_string()),
@@ -194,6 +497,16 @@ impl LinkdingClient {
                     .query(&query)
             })
             .await?;
+        self.answer(&endpoint, resp, Access::Read).await
+    }
+
+    /// The JSON `endpoint` answered, else an error saying what to check.
+    async fn answer<T: DeserializeOwned>(
+        &self,
+        endpoint: &Url,
+        resp: reqwest::Response,
+        access: Access,
+    ) -> Result<T> {
         let status = resp.status();
         let what = format!("linkding {endpoint} returned {status}");
         if status.is_redirection() {
@@ -205,9 +518,11 @@ impl LinkdingClient {
             .map_err(reqwest::Error::without_url)
             .with_context(|| format!("reading linkding {endpoint}"))?;
         if !status.is_success() {
-            let advice = match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ", so check the token",
-                StatusCode::NOT_FOUND => ", so check `url`",
+            let advice = match (status, access) {
+                (StatusCode::UNAUTHORIZED, _) | (StatusCode::FORBIDDEN, Access::Read) => {
+                    ", so check the token"
+                }
+                (StatusCode::NOT_FOUND, _) => ", so check `url`",
                 _ => "",
             };
             return Err(error_with_body(
@@ -305,14 +620,7 @@ impl BackupSource for LinkdingClient {
             sink.push(listing.stream(), RawKind::Json, &body);
             let parsed = bookmarks
                 .into_iter()
-                .map(|(id, bookmark)| {
-                    serde_json::from_value::<LinkdingBookmark>(bookmark)
-                        .map(ExportBookmark::from)
-                        .map_err(|e| {
-                            let problem = redact(&e.to_string(), &[&self.token]);
-                            anyhow!("parsing linkding bookmark {id}: {problem}")
-                        })
-                })
+                .map(|(id, bookmark)| self.parse(id, bookmark).map(ExportBookmark::from))
                 .collect::<Result<Vec<_>>>();
             records = records.and_then(|mut all: Vec<ExportBookmark>| {
                 all.extend(parsed?);
@@ -338,6 +646,57 @@ mod tests {
             ),
         ] {
             assert_eq!(parse_server_url(text).unwrap().as_str(), wanted);
+        }
+    }
+
+    #[test]
+    fn a_write_style_comes_from_the_entry_then_the_defaults() {
+        let defaults = LinkdingDefaults {
+            note_field: Some(NoteField::Description),
+            quote_style: Some(QuoteStyle::Html),
+            page_copies: Some(true),
+            ..LinkdingDefaults::default()
+        };
+        let entry = LinkdingAccount {
+            note_field: Some(NoteField::Notes),
+            quote_style: Some(QuoteStyle::Markdown),
+            page_copies: Some(false),
+            ..LinkdingAccount::default()
+        };
+        let built_in = WriteStyle {
+            note_field: NoteField::Notes,
+            quote_style: QuoteStyle::Markdown,
+            page_copies: false,
+        };
+        let from_defaults = WriteStyle {
+            note_field: NoteField::Description,
+            quote_style: QuoteStyle::Html,
+            page_copies: true,
+        };
+        let (no_entry, no_defaults) = (LinkdingAccount::default(), LinkdingDefaults::default());
+        assert_eq!(WriteStyle::new(&no_entry, &no_defaults), built_in);
+        assert_eq!(WriteStyle::new(&no_entry, &defaults), from_defaults);
+        assert_eq!(WriteStyle::new(&entry, &defaults), built_in);
+    }
+
+    /// The linkding VM test holds the same pairs against linkding's own `normalize_url`.
+    #[test]
+    fn urls_linkding_reads_as_one_have_one_identity() {
+        #[derive(Deserialize)]
+        struct Pairs {
+            same: Vec<Vec<String>>,
+            apart: Vec<Vec<String>>,
+        }
+        let Pairs { same, apart } =
+            serde_json::from_str(include_str!("linkding/url_pairs.json")).unwrap();
+        let identities = |urls: &[String]| -> HashSet<String> {
+            urls.iter().map(|url| url_identity(url)).collect()
+        };
+        for urls in same {
+            assert_eq!(identities(&urls).len(), 1, "{urls:?}");
+        }
+        for urls in apart {
+            assert_eq!(identities(&urls).len(), urls.len(), "{urls:?}");
         }
     }
 

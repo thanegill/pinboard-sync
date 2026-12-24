@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
 use crate::bookmark::{
-    warn_note_cut, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+    warn_note_cut, AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
 };
 use crate::http::{
     answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
@@ -65,6 +65,9 @@ enum PostOutcome {
 
 /// The `result_code` of a `replace=no` for a URL the account holds.
 const ALREADY_EXISTS: &str = "item already exists";
+/// The `result_code` of a failure Pinboard doesn't explain, which may be its own; any other
+/// says what is wrong with the bookmark.
+const UNEXPLAINED: &str = "something went wrong";
 
 /// Half of `budget`, or `None` below [`MIN_URL_BYTES`].
 fn halved(budget: usize) -> Option<usize> {
@@ -73,13 +76,13 @@ fn halved(budget: usize) -> Option<usize> {
 }
 
 /// `post_add` giving up the write to `url`, unsent, for `why`.
-fn unfittable(url: &Url, why: &str, purpose: Purpose) -> Result<PostOutcome> {
+fn unfittable(url: &Url, why: &str, purpose: Purpose) -> Result<PostOutcome, AddError> {
     match purpose {
         Purpose::Update => {
             debug!("{url}: {why}; nothing written");
             Ok(PostOutcome::TooLong)
         }
-        Purpose::Add => Err(anyhow!("{why}")),
+        Purpose::Add => Err(AddError::Refused(anyhow!("{why}"))),
     }
 }
 
@@ -237,7 +240,7 @@ impl PinboardClient {
     /// `extended` trimmed to fit ([`Self::fitted_note`]); `replace` and what a 414 does are
     /// `purpose`'s call. Nothing is sent ([`unfittable`]) when the URL is over the limit
     /// even with no note.
-    async fn post_add(&self, b: &Bookmark, purpose: Purpose) -> Result<PostOutcome> {
+    async fn post_add(&self, b: &Bookmark, purpose: Purpose) -> Result<PostOutcome, AddError> {
         if let Err(too_long_to_send) = self.can_write(b) {
             let why = format!(
                 "the posts/add URL without the note is {} bytes, over Pinboard's {}-byte \
@@ -274,13 +277,12 @@ impl PinboardClient {
                     }
                     (Purpose::Add, Some(half)) if measured_without_note > half => {
                         let why = format!(
-                            "the posts/add fields other than the note measure \
+                            "Pinboard answered 414 at a {budget}-byte budget: \
+                             the posts/add fields other than the note measure \
                              {measured_without_note} bytes, over the next {half}-byte budget, \
                              so a smaller budget can't shorten the URL"
                         );
-                        return unfittable(&b.url, &why, purpose).with_context(|| {
-                            format!("Pinboard answered 414 at a {budget}-byte budget")
-                        });
+                        return unfittable(&b.url, &why, purpose);
                     }
                     (Purpose::Add, Some(half)) => {
                         budget = half;
@@ -290,7 +292,9 @@ impl PinboardClient {
                 }
             }
             if !resp.status().is_success() {
-                return Err(self.status_error(&endpoint, resp).await);
+                let status = resp.status();
+                let error = self.status_error(&endpoint, resp).await;
+                return Err(AddError::for_status(status, error));
             }
             let retried = answered_a_retry(&resp);
             let parsed: AddResponse = resp
@@ -298,7 +302,16 @@ impl PinboardClient {
                 .await
                 .context("parsing Pinboard posts/add response")?;
             let posted = if parsed.result_code != ALREADY_EXISTS {
-                parsed.into_result("Pinboard posts/add failed", &self.auth_token)?;
+                let is_refusal = parsed.result_code != UNEXPLAINED;
+                parsed
+                    .into_result("Pinboard posts/add failed", &self.auth_token)
+                    .map_err(|error| {
+                        if is_refusal {
+                            AddError::Refused(error)
+                        } else {
+                            AddError::Service(error)
+                        }
+                    })?;
                 PostOutcome::Written
             } else if retried {
                 PostOutcome::Unconfirmed
@@ -538,12 +551,12 @@ impl BookmarkStore for PinboardClient {
         parsed.into_result("Pinboard posts/delete failed", &self.auth_token)
     }
 
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         match self.post_add(b, Purpose::Add).await? {
             PostOutcome::Written => Ok(AddOutcome::Written),
             PostOutcome::AlreadyExists => Ok(AddOutcome::AlreadyExists),
             PostOutcome::Unconfirmed => Ok(AddOutcome::Unconfirmed),
-            PostOutcome::TooLong => bail!("too long to send"),
+            PostOutcome::TooLong => Err(AddError::Refused(anyhow!("too long to send"))),
         }
     }
 

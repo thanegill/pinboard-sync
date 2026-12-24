@@ -1,5 +1,5 @@
-//! The source port: every service yields [`BookmarkDraft`]s and keys an existing Pinboard
-//! URL ([`UrlKey`]), so the sync loop is service-agnostic.
+//! The source port: every service yields [`BookmarkDraft`]s and keys the URL of an existing
+//! bookmark ([`UrlKey`]), so the sync loop is service-agnostic.
 
 use std::collections::HashSet;
 
@@ -65,13 +65,13 @@ impl SourceError {
     }
 }
 
-/// A bookmark to write, with the key that tells whether it is already on Pinboard. A source
+/// A bookmark to write, with the key that tells whether a destination holds it. A source
 /// leaves `public`/`read_later` false and sets the post date it knows; the sync loop stamps
 /// the flags and applies the age cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookmarkDraft {
     pub bookmark: Bookmark,
-    /// Key matched against existing Pinboard bookmarks via [`UrlKey::dedup_key`].
+    /// Key matched against existing bookmarks via [`UrlKey::dedup_key`].
     pub dedup_key: DedupKey,
 }
 
@@ -112,7 +112,7 @@ impl PartialEq<String> for DedupKey {
     }
 }
 
-/// Maps an existing Pinboard URL to a source's dedup key (matched against the `dedup_key`
+/// Maps an existing bookmark's URL to a source's dedup key (matched against the `dedup_key`
 /// of fresh drafts), or `None` if the source doesn't manage that URL. Each source's scheme
 /// is a type in [`crate::keys`] that its client delegates to.
 pub trait UrlKey {

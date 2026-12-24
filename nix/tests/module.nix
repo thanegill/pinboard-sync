@@ -91,7 +91,7 @@ in
                 "username_file: bob",
             ]:
                 assert line in journal, f"{line!r} not in {journal}"
-            reads_linkding = unit == "pinboard-sync-backup"
+            reads_linkding = unit != "pinboard-sync-cleanup"
             assert ("token_file: l" in journal) == reads_linkding, f"{journal}"
   '';
 }

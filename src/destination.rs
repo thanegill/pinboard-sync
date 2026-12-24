@@ -10,8 +10,11 @@ use log::{debug, info};
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
-use crate::bookmark::{AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome};
-use crate::config::{Config, PinboardAccount, PinboardDefaults};
+use crate::bookmark::{
+    AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+};
+use crate::config::{Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults};
+use crate::linkding::LinkdingClient;
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::DestinationTiers;
@@ -26,23 +29,43 @@ pub enum TokenFlag<'a> {
     NotTaken,
 }
 
-/// A destination a run can write to: a `[[pinboard]]` entry, or the implicit one whose
-/// token a flag gives when the config has no entry.
+/// A destination a run can write to: a configured entry, or the implicit Pinboard one whose
+/// token a flag gives when the config has none.
 #[derive(Clone, Copy)]
-pub struct Destination<'a> {
-    entry: Option<&'a PinboardAccount>,
-    defaults: &'a PinboardDefaults,
+pub enum Destination<'a> {
+    Pinboard {
+        entry: Option<&'a PinboardAccount>,
+        defaults: &'a PinboardDefaults,
+    },
+    Linkding {
+        entry: &'a LinkdingAccount,
+        defaults: &'a LinkdingDefaults,
+    },
 }
 
 impl<'a> Destination<'a> {
-    /// The config key of the entries, and the name of one that has none of its own.
-    const KIND: &'static str = "pinboard";
+    /// The config key of the Pinboard entries, and the name of one that has none of its own.
+    const PINBOARD: &'static str = "pinboard";
 
-    /// Every configured destination, else the implicit one.
+    /// Every configured destination, else the implicit Pinboard one.
     pub fn all(config: &'a Config) -> Vec<Self> {
+        let mut all = if config.means_pinboard() {
+            Self::pinboard(config)
+        } else {
+            Vec::new()
+        };
+        all.extend(config.linkding.iter().map(|entry| Self::Linkding {
+            entry,
+            defaults: &config.defaults.linkding,
+        }));
+        all
+    }
+
+    /// Every configured Pinboard account, else the implicit one.
+    fn pinboard(config: &'a Config) -> Vec<Self> {
         let defaults = &config.defaults.pinboard;
         if config.pinboard.is_empty() {
-            return vec![Self {
+            return vec![Self::Pinboard {
                 entry: None,
                 defaults,
             }];
@@ -50,53 +73,85 @@ impl<'a> Destination<'a> {
         config
             .pinboard
             .iter()
-            .map(|entry| Self {
+            .map(|entry| Self::Pinboard {
                 entry: Some(entry),
                 defaults,
             })
             .collect()
     }
 
-    /// The destination `name`, or every one. With several selected, refuses `token_flag`,
-    /// which would send every one's bookmarks to one account, and two entries for one
-    /// account, where the second's writes would undo the first's.
+    /// The destination `name`, or every one, for `sync`. `token_flag` must have exactly one
+    /// Pinboard account to be for, and no two entries may be for one account, where the
+    /// second's writes would undo the first's.
     pub fn select(
         config: &'a Config,
         name: Option<&str>,
         token_flag: Option<&str>,
     ) -> Result<Vec<Self>> {
-        let mut selected = Self::all(config);
-        if let Some(name) = name {
-            selected.retain(|destination| destination.name() == name);
-            if config.linkding.iter().any(|entry| entry.name() == name) {
-                bail!(
-                    "'{name}' is a `[[linkding]]` entry, which only `backup linkding` and \
-                     `doctor` use so far"
-                );
-            }
-            if selected.is_empty() {
-                bail!("no destination named '{name}' configured");
-            }
-        }
-        if selected.len() > 1 {
-            if token_flag.is_some_and(|token| SecretSpec::PINBOARD_TOKEN.accepts(token)) {
-                bail!(
-                    "--pinboard-token is one account's token, and there are {} `[[pinboard]]` \
-                     entries; name the one it is for, with `--destination NAME` or `backup \
-                     pinboard NAME`",
-                    selected.len()
-                );
-            }
-            Self::check_accounts_differ(&selected)?;
-        }
+        let selected = Self::named(Self::all(config), name)?;
+        Self::check_pinboard_accounts(&selected, token_flag)?;
         Ok(selected)
     }
 
-    /// Error if two of `selected` hold tokens (`user:TOKEN`) of one user.
+    /// [`Self::select`] among the Pinboard accounts alone, for a command that leaves
+    /// linkding out or covers it another way.
+    pub fn select_pinboard(
+        config: &'a Config,
+        name: Option<&str>,
+        token_flag: Option<&str>,
+    ) -> Result<Vec<Self>> {
+        if let Some(name) = name {
+            if config.linkding.iter().any(|entry| entry.name() == name) {
+                bail!(
+                    "'{name}' is a `[[linkding]]` entry, not a Pinboard account: `backup \
+                     linkding` backs it up, and `cleanup` doesn't cover linkding yet"
+                );
+            }
+        }
+        let selected = Self::named(Self::pinboard(config), name)?;
+        Self::check_pinboard_accounts(&selected, token_flag)?;
+        Ok(selected)
+    }
+
+    fn named(mut destinations: Vec<Self>, name: Option<&str>) -> Result<Vec<Self>> {
+        if let Some(name) = name {
+            destinations.retain(|destination| destination.name() == name);
+            if destinations.is_empty() {
+                bail!("no destination named '{name}' configured");
+            }
+        }
+        Ok(destinations)
+    }
+
+    fn check_pinboard_accounts(selected: &[Self], token_flag: Option<&str>) -> Result<()> {
+        let pinboard = selected
+            .iter()
+            .filter(|destination| matches!(destination, Self::Pinboard { .. }))
+            .count();
+        let has_flag = token_flag.is_some_and(|token| SecretSpec::PINBOARD_TOKEN.accepts(token));
+        match pinboard {
+            0 if has_flag => {
+                bail!("--pinboard-token is given, but this run writes to no Pinboard account")
+            }
+            0 | 1 => Ok(()),
+            several if has_flag => bail!(
+                "--pinboard-token is one account's token, and there are {several} \
+                 `[[pinboard]]` entries; name the one it is for, with `--destination NAME` or \
+                 `backup pinboard NAME`"
+            ),
+            _ => Self::check_accounts_differ(selected),
+        }
+    }
+
+    /// Error if two of `selected` hold Pinboard tokens (`user:TOKEN`) of one user.
     fn check_accounts_differ(selected: &[Self]) -> Result<()> {
         let mut first_of_user = HashMap::new();
         for destination in selected {
-            let Some(token) = SecretSpec::PINBOARD_TOKEN.peek(destination.token_setting()) else {
+            let Self::Pinboard { entry, .. } = destination else {
+                continue;
+            };
+            let setting = pinboard_token_setting(*entry);
+            let Some(token) = SecretSpec::PINBOARD_TOKEN.peek(setting) else {
                 continue;
             };
             let user = token.split(':').next().unwrap_or_default().to_owned();
@@ -111,55 +166,73 @@ impl<'a> Destination<'a> {
         Ok(())
     }
 
+    /// The config key of its entries.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Pinboard { .. } => Self::PINBOARD,
+            Self::Linkding { .. } => LinkdingAccount::KIND,
+        }
+    }
+
+    /// The name its entry gives it, if any.
+    fn own_name(&self) -> Option<&'a str> {
+        match self {
+            Self::Pinboard { entry, .. } => entry.and_then(|entry| entry.name.as_deref()),
+            Self::Linkding { entry, .. } => entry.name.as_deref(),
+        }
+    }
+
     /// What `--destination` takes.
     pub fn name(&self) -> &'a str {
-        self.entry
-            .and_then(|entry| entry.name.as_deref())
-            .unwrap_or(Self::KIND)
+        self.own_name().unwrap_or(self.kind())
     }
 
     /// The label in logs: `pinboard[main]`, or `pinboard` with no name.
     pub fn label(&self) -> String {
-        self.entry
-            .and_then(|entry| entry.name.as_deref())
-            .map_or_else(
-                || Self::KIND.to_owned(),
-                |name| format!("{}[{name}]", Self::KIND),
-            )
+        let kind = self.kind();
+        self.own_name()
+            .map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
     }
 
     /// The backup file name stem: `pinboard-main`, or `pinboard` with no name.
     pub fn backup_stem(&self) -> String {
-        self.entry
-            .and_then(|entry| entry.name.as_deref())
-            .map_or_else(
-                || Self::KIND.to_owned(),
-                |name| format!("{}-{}", Self::KIND, crate::backup::slug(Some(name))),
-            )
+        let kind = self.kind();
+        self.own_name().map_or_else(
+            || kind.to_owned(),
+            |name| format!("{kind}-{}", crate::backup::slug(Some(name))),
+        )
     }
 
     /// The settings it brings to the ladder of each source writing to it.
     pub fn tiers(&self) -> DestinationTiers {
-        DestinationTiers {
-            kind: Self::KIND,
-            overrides: self.entry.map(|entry| entry.overrides).unwrap_or_default(),
-            entry: self
-                .entry
-                .map(PinboardAccount::settings)
-                .unwrap_or_default(),
-            defaults: self.defaults.settings(),
+        let kind = self.kind();
+        match self {
+            Self::Pinboard { entry, defaults } => DestinationTiers {
+                kind,
+                overrides: entry.map(|entry| entry.overrides).unwrap_or_default(),
+                entry: entry.map(PinboardAccount::settings).unwrap_or_default(),
+                defaults: defaults.settings(),
+            },
+            Self::Linkding { entry, defaults } => DestinationTiers {
+                kind,
+                overrides: entry.overrides,
+                entry: entry.settings(),
+                defaults: defaults.settings(),
+            },
         }
     }
 
-    fn token_setting(&self) -> SecretSetting<'a> {
-        self.entry
-            .map(PinboardAccount::token_setting)
-            .unwrap_or_default()
-    }
-
-    /// Its client, at the configured write pacing; no token is an error.
+    /// Its client; no token is an error. `flag` is for a Pinboard account alone.
     pub fn client(&self, flag: TokenFlag) -> Result<DestinationClient> {
-        let setting = self.token_setting();
+        let (entry, defaults) = match *self {
+            Self::Pinboard { entry, defaults } => (entry, defaults),
+            Self::Linkding { entry, defaults } => {
+                return Ok(DestinationClient::Linkding(LinkdingClient::new(
+                    entry, defaults,
+                )?));
+            }
+        };
+        let setting = pinboard_token_setting(entry);
         let spec = SecretSpec::PINBOARD_TOKEN;
         let token = match flag {
             TokenFlag::Taken(value) => spec.require(value.map(str::to_owned), setting)?,
@@ -167,17 +240,14 @@ impl<'a> Destination<'a> {
                 .resolve(None, setting)
                 .ok_or_else(|| anyhow!(spec.missing_without_flag(setting)))?,
         };
+        let rate_limit = entry
+            .and_then(|entry| entry.rate_limit_secs)
+            .or(defaults.rate_limit_secs)
+            .map_or(RATE_LIMIT, Duration::from_secs);
         Ok(DestinationClient::Pinboard(PinboardClient::new(
             token.value,
-            self.rate_limit(),
+            rate_limit,
         )?))
-    }
-
-    fn rate_limit(&self) -> Duration {
-        self.entry
-            .and_then(|entry| entry.rate_limit_secs)
-            .or(self.defaults.rate_limit_secs)
-            .map_or(RATE_LIMIT, Duration::from_secs)
     }
 
     /// Its client and bookmarks, read once for the whole run: `posts/all` is Pinboard's
@@ -186,7 +256,10 @@ impl<'a> Destination<'a> {
         let label = self.label();
         let client = self.client(flag)?;
         debug!("{label}: fetching existing bookmarks");
-        let bookmarks = client.all().await.context("listing Pinboard bookmarks")?;
+        let bookmarks = client
+            .all()
+            .await
+            .with_context(|| format!("listing the bookmarks of {label}"))?;
         info!("{label}: {} existing bookmark(s)", bookmarks.len());
         Ok(OpenDestination {
             label,
@@ -195,6 +268,12 @@ impl<'a> Destination<'a> {
             bookmarks,
         })
     }
+}
+
+fn pinboard_token_setting(entry: Option<&PinboardAccount>) -> SecretSetting<'_> {
+    entry
+        .map(PinboardAccount::token_setting)
+        .unwrap_or_default()
 }
 
 /// A destination whose bookmarks have been read.
@@ -208,6 +287,12 @@ pub struct OpenDestination {
 /// A destination's client.
 pub enum DestinationClient {
     Pinboard(PinboardClient),
+    Linkding(LinkdingClient),
+}
+
+/// `cleanup` never selects linkding ([`Destination::select_pinboard`]).
+fn no_linkding_cleanup<T>() -> Result<T> {
+    bail!("only `sync` writes to linkding so far")
 }
 
 impl DestinationClient {
@@ -215,6 +300,7 @@ impl DestinationClient {
     pub async fn all(&self) -> Result<Vec<Bookmark>> {
         match self {
             Self::Pinboard(c) => c.all().await,
+            Self::Linkding(c) => c.all().await,
         }
     }
 }
@@ -223,44 +309,51 @@ impl BackupSource for DestinationClient {
     async fn dump(&self) -> Result<BackupDump, SourceError> {
         match self {
             Self::Pinboard(c) => c.dump().await,
+            Self::Linkding(c) => c.dump().await,
         }
     }
 }
 
 impl BookmarkStore for DestinationClient {
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         match self {
             Self::Pinboard(c) => c.add(b).await,
+            Self::Linkding(c) => c.add(b).await,
         }
     }
 
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
         match self {
             Self::Pinboard(c) => c.update(b).await,
+            Self::Linkding(_) => no_linkding_cleanup(),
         }
     }
 
     async fn delete(&self, url: &Url) -> Result<()> {
         match self {
             Self::Pinboard(c) => c.delete(url).await,
+            Self::Linkding(_) => no_linkding_cleanup(),
         }
     }
 
     fn fit(&self, b: Bookmark) -> Bookmark {
         match self {
             Self::Pinboard(c) => c.fit(b),
+            Self::Linkding(c) => c.fit(b),
         }
     }
 
     fn kept_of_cut<'n>(&self, note: &'n str) -> Option<&'n str> {
         match self {
             Self::Pinboard(c) => c.kept_of_cut(note),
+            Self::Linkding(_) => None,
         }
     }
 
     fn can_write(&self, b: &Bookmark) -> Result<(), TooLongToSend> {
         match self {
             Self::Pinboard(c) => c.can_write(b),
+            Self::Linkding(_) => Ok(()),
         }
     }
 }
@@ -404,7 +497,10 @@ mod tests {
             let config = Config::parse(text).unwrap();
             let pause = |destination: &Destination| {
                 let DestinationClient::Pinboard(client) =
-                    destination.client(TokenFlag::Taken(token_flag)).unwrap();
+                    destination.client(TokenFlag::Taken(token_flag)).unwrap()
+                else {
+                    panic!("not a Pinboard client");
+                };
                 client.rate_limit().as_secs()
             };
             Destination::all(&config)
@@ -414,6 +510,91 @@ mod tests {
         };
         assert_eq!(pauses(TWO, None), [7, 9]);
         assert_eq!(pauses("", Some("u:t")), [3]);
+    }
+
+    #[test]
+    fn sync_covers_linkding_with_its_own_settings() {
+        let config = Config::parse(
+            "[defaults.linkding]\npublic = true\ntoread = true\n\
+             [[linkding]]\nurl = \"https://links.example.com\"\npublic = false\n\
+             override = { reddit = { limit = 5 } }\n\
+             [[linkding]]\nname = \"b\"\nurl = \"https://links.example.com\"\n",
+        )
+        .unwrap();
+        let selected = Destination::select(&config, None, None).unwrap();
+        let resolved: Vec<_> = selected
+            .iter()
+            .map(|destination| {
+                let ladder = crate::settings::SourceTiers::new::<crate::config::RedditAccount>(
+                    crate::config::WriteSettings::default(),
+                    None,
+                    &config,
+                )
+                .on(&destination.tiers());
+                let settings = ladder.job_settings();
+                let limit = settings.limit.write_cap().map(std::num::NonZeroUsize::get);
+                (
+                    destination.label(),
+                    settings.public,
+                    settings.read_later,
+                    limit,
+                )
+            })
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                ("linkding".to_owned(), false, true, Some(5)),
+                ("linkding[b]".to_owned(), true, true, None),
+            ],
+            "with no `[[pinboard]]` entry, Pinboard is left out"
+        );
+        let both = Config::parse(
+            "[[pinboard]]\ntoken = \"u:t\"\n[[linkding]]\nurl = \"https://links.example.com\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            names(Destination::select(&both, None, Some("v:t"))),
+            ["pinboard", "linkding"]
+        );
+        assert_eq!(
+            names(Destination::select_pinboard(&both, None, None)),
+            ["pinboard"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_shows_a_bookmark_as_linkding_would_keep_it() {
+        let config = Config::parse(
+            "[[linkding]]\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n\
+             [[linkding]]\nname = \"html\"\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n\
+             quote_style = \"html\"\n",
+        )
+        .unwrap();
+        let bookmark = Bookmark {
+            title: "t".repeat(600),
+            note: "<blockquote>quoted</blockquote>".into(),
+            ..crate::test_support::stored_at("https://example.com/")
+        };
+        let draft = crate::source::BookmarkDraft {
+            dedup_key: bookmark.url.as_str().into(),
+            bookmark,
+        };
+        for (destination, note) in Destination::all(&config)
+            .iter()
+            .zip(["> quoted", "<blockquote>quoted</blockquote>"])
+        {
+            let client = destination.client(TokenFlag::NotTaken).unwrap();
+            let drafts = std::slice::from_ref(&draft);
+            let dry_run =
+                crate::sync::write_drafts(&client, drafts, crate::bookmark::WriteMode::DryRun);
+            let (_, out) = crate::test_support::capturing_stdout(dry_run).await;
+            assert!(out.contains(&format!("notes: {note}\n")), "{out}");
+            assert!(
+                out.contains(&format!("title: {}…\n", "t".repeat(511))),
+                "{out}"
+            );
+        }
     }
 
     #[test]
@@ -442,6 +623,22 @@ mod net_tests {
     use crate::test_support::stored_at;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// When it is the only destination, nothing else in the error says which it was.
+    #[tokio::test]
+    async fn a_destination_that_cannot_be_read_is_named() {
+        let server = MockServer::start().await;
+        let config = Config::parse(&format!(
+            "[[linkding]]\nname = \"home\"\nurl = \"{}\"\ntoken = \"t\"\n",
+            server.uri()
+        ))
+        .unwrap();
+        let opened = Destination::all(&config)[0].open(TokenFlag::NotTaken).await;
+        assert_eq!(
+            opened.err().unwrap().to_string(),
+            "listing the bookmarks of linkding[home]"
+        );
+    }
 
     /// Every forward reaches the Pinboard client, whose own tests cover what each does.
     #[tokio::test]

@@ -23,7 +23,7 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
     }
     for entry in &config.linkding {
         let label = entry.label();
-        let counts = match LinkdingClient::new(entry) {
+        let counts = match LinkdingClient::new(entry, &config.defaults.linkding) {
             Ok(client) => client.counts().await,
             Err(e) => Err(e),
         };
@@ -68,7 +68,7 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
 
 /// Read every Pinboard account, returning how many checks failed.
 async fn check_pinboard(config: &Config) -> usize {
-    let destinations = match Destination::select(config, None, None) {
+    let destinations = match Destination::select_pinboard(config, None, None) {
         Ok(destinations) => destinations,
         Err(e) => {
             outln!("✗ pinboard — {e:#}");

@@ -33,26 +33,36 @@ cleanup_stale_to_now = false             # true: cleanup re-dates older posts to
 # inside `reddit`, `github` or `hackernews` for one, which wins.
 # override = { public = false, github = { public = true } }
 
-# A user of a linkding server. Repeat [[linkding]] per user. Only `backup` and `doctor` use
-# it so far: `sync` and `cleanup` leave it alone. Remove the table if you have none; `url`
-# is the one key an entry can't leave out.
+# A user of a linkding server to write to, beside or instead of Pinboard. Repeat
+# [[linkding]] per user; `--destination <name>` picks one for `sync`. `cleanup` leaves
+# linkding alone so far. Remove the table if you have none; `url` is the one key an entry
+# can't leave out.
 [[linkding]]
 # name = "home"                          # optional; "linkding" if left out
 url = "https://links.example.com"        # the server's address, with its path if it has one
 # token = "0123456789abcdef"             # from linkding's Settings > Integrations; or one of:
 # token_env = "LINKDING_TOKEN"
 # token_file = "/run/secrets/linkding-token"
+note_field = "notes"                     # "notes" (Markdown) or "description" (plain text)
+quote_style = "markdown"                 # quotes as "markdown" (`> `) or "html" (<blockquote>)
+page_copies = false                      # true: let linkding save each page, if its settings do
+public = false                           # share bookmarks, once sharing is on in linkding's
+                                         # settings; with public sharing on, with anyone
+toread = false                           # mark new bookmarks unread
+# As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, override, and
+# cleanup_stale_to_now, which does nothing until `cleanup` covers linkding.
 
 # Where `backup` writes `raw/` (API responses, every field kept), `normalized/` and
 # `manifest.json`. Each run overwrites the last snapshot. `--out` overrides this.
 [backup]
 # directory = "/var/lib/pinboard-sync/backup"
 
-# Defaults for every account of a source, and for every [[pinboard]]. The first of these
-# that sets a value wins: CLI > the destination's override for the source > its override >
-# account > [defaults.<source>] > [[pinboard]] > [defaults.pinboard] > built-in. A source
-# takes toread, public, limit, on_auth_failure, use_post_date, post_date_max_age_days and
-# cleanup_stale_to_now. A github post date is the star date.
+# Defaults for every account of a source, and for every entry of a destination. The first
+# of these that sets a value wins: CLI > the destination's override for the source > its
+# override > account > [defaults.<source>] > the destination's entry >
+# [defaults.<destination>] > built-in. A source takes toread, public, limit,
+# on_auth_failure, use_post_date, post_date_max_age_days and cleanup_stale_to_now. A
+# github post date is the star date.
 [defaults.reddit]
 # use_post_date = true
 [defaults.github]
@@ -62,6 +72,8 @@ url = "https://links.example.com"        # the server's address, with its path i
 # use_post_date = true
 [defaults.pinboard]
 # rate_limit_secs = 3
+[defaults.linkding]
+# note_field = "notes"
 
 # A reddit account. Repeat [[reddit]] per account; pick one with `sync reddit <name>`,
 # or run all with `sync reddit --all`. The same goes for [[github]] and [[hackernews]].

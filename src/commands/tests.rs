@@ -708,17 +708,32 @@ async fn destination_narrows_a_run_to_one() {
 }
 
 #[tokio::test]
-async fn a_linkding_destination_is_refused_as_one_not_written_yet() {
-    let config = Config::parse(
-        "[[pinboard]]\n[[linkding]]\nname = \"home\"\nurl = \"http://127.0.0.1:1\"\n\
-         [[hackernews]]\nusername = \"v\"\n",
-    )
-    .unwrap();
-    let cmd = parse_sync(&["--all", "--destination", "home"]);
+async fn sync_takes_a_linkding_destination_and_cleanup_refuses_it() {
+    const CONFIG: &str = "[[pinboard]]\n[[linkding]]\nname = \"home\"\n\
+                          url = \"http://127.0.0.1:1\"\n[[hackernews]]\nusername = \"v\"\n";
+    let config = Config::parse(CONFIG).unwrap();
+    let argv = ["--all", "--destination", "home"];
+    let error = run_sync(parse_sync(&argv), &config).await.unwrap_err();
+    assert!(
+        error.to_string().starts_with("missing linkding token"),
+        "{error}"
+    );
+    let error = cleanup_error(CONFIG, &argv).await;
+    assert!(
+        error.starts_with("'home' is a `[[linkding]]` entry, not a Pinboard account"),
+        "{error}"
+    );
+    let argv = [
+        "hackernews",
+        "--destination",
+        "home",
+        "--pinboard-token",
+        "u:SECRET",
+    ];
+    let error = run_sync(parse_sync(&argv), &config).await.unwrap_err();
     assert_eq!(
-        run_sync(cmd, &config).await.unwrap_err().to_string(),
-        "'home' is a `[[linkding]]` entry, which only `backup linkding` and `doctor` use \
-         so far"
+        error.to_string(),
+        "--pinboard-token is given, but this run writes to no Pinboard account"
     );
 }
 

@@ -49,11 +49,11 @@ let
     table: index: key:
     "${table}-${toString index}-${key}";
 
-  # The secret files `unit` reads. A missing one fails the unit, so sync and cleanup, which
-  # leave linkding alone, must not load its token.
+  # The secret files `unit` reads. A missing one fails the unit, so cleanup, which leaves
+  # linkding alone, must not load its token.
   secretFilesFor =
     unit:
-    if unit == "pinboard-sync-backup" then secretFiles else removeAttrs secretFiles [ "linkding" ];
+    if unit == "pinboard-sync-cleanup" then removeAttrs secretFiles [ "linkding" ] else secretFiles;
 
   # Every secret file `unit` reads, which systemd reads as root for the DynamicUser.
   credentialsFor =
@@ -87,7 +87,7 @@ let
       lib.intersectAttrs (secretFilesFor unit) configSettings
     );
 
-  # Not a list only in the old single-table form, which an assertion refuses.
+  # An assertion refuses either if it is not a list.
   pinboardEntries = lib.toList (configSettings.pinboard or [ ]);
   pinboardTokensConfigured =
     pinboardEntries != [ ]
@@ -96,6 +96,14 @@ let
       secretFilesOf "pinboard" entry != { }
       || (cfg.environmentFile != null && entry.token_env or "" != "")
     ) pinboardEntries;
+  linkdingEntries = lib.toList (configSettings.linkding or [ ]);
+  linkdingTokensConfigured = lib.all (
+    entry:
+    secretFilesOf "linkding" entry != { }
+    || (cfg.environmentFile != null && entry.token_env or "" != "")
+  ) linkdingEntries;
+  # `sync` and `backup` leave Pinboard out when only linkding is configured; `cleanup` can't.
+  linkdingAlone = pinboardEntries == [ ] && linkdingEntries != [ ];
 
   # "table.key" of each secret set more than one way, which the binary refuses.
   secretsSetTwice = lib.unique (
@@ -189,7 +197,7 @@ in
   ];
 
   options.services.pinboard-sync = {
-    enable = lib.mkEnableOption "pinboard-sync: sync saved/favorited items to Pinboard";
+    enable = lib.mkEnableOption "pinboard-sync: sync saved/favorited items to Pinboard and linkding";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -230,7 +238,7 @@ in
     renderedSettings = lib.mkOption {
       inherit (tomlFormat) type;
       default = settingsFor "pinboard-sync";
-      defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and the path of each secret file the sync unit loads replaced by its credential's";
+      defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and each secret file's path replaced by its credential's";
       internal = true;
       readOnly = true;
       description = "`settings` as rendered to the sync unit's `--config` file.";
@@ -327,9 +335,17 @@ in
         message = "services.pinboard-sync: `settings.pinboard` is now a list, one entry per Pinboard account: write `settings.pinboard = [ { ... } ];`.";
       }
       {
+        assertion = lib.isList (cfg.settings.linkding or [ ]);
+        message = "services.pinboard-sync: `settings.linkding` is a list, one entry per linkding user: write `settings.linkding = [ { ... } ];`.";
+      }
+      {
         # Every command covers every entry, so one without a token fails every run.
-        assertion = pinboardTokensConfigured;
-        message = "services.pinboard-sync: a Pinboard token is required: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
+        assertion = pinboardTokensConfigured || (linkdingAlone && !cfg.cleanup.enable);
+        message = "services.pinboard-sync: a Pinboard token is required, unless `settings.linkding` has an entry and `cleanup.enable` is off: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
+      }
+      {
+        assertion = linkdingTokensConfigured || !(cfg.sync.enable || cfg.backup.enable);
+        message = "services.pinboard-sync: give each `settings.linkding` entry `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
         assertion = secretsSetTwice == [ ];
@@ -346,7 +362,7 @@ in
         # PINBOARD_SYNC_CONFIG supplies `--config`; `--all` runs every enabled account.
         pinboard-sync = lib.mkIf cfg.sync.enable (
           mkService "pinboard-sync" {
-            description = "Sync saved/favorited items to Pinboard";
+            description = "Sync saved/favorited items to every destination";
             schedule = cfg.sync.schedule;
             args = [
               "sync"

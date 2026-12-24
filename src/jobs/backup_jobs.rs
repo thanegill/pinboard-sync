@@ -105,7 +105,8 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
         }
         (false, Some(BackupTarget::Pinboard(args))) => {
             let token_flag = args.pinboard_token.as_deref();
-            let destinations = Destination::select(config, args.account.as_deref(), token_flag)?;
+            let destinations =
+                Destination::select_pinboard(config, args.account.as_deref(), token_flag)?;
             let Built { targets, skipped } = match destinations.as_slice() {
                 [only] => Built::one(build_destination_backup_job(
                     only,
@@ -135,8 +136,8 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let Built { targets, skipped } = match (entries.as_slice(), args.account) {
                 ([], Some(name)) => bail!("no linkding account named '{name}' configured"),
                 ([], None) => bail!("no `[[linkding]]` entry is configured"),
-                ([only], _) => Built::one(build_linkding_backup_job(only)?),
-                (several, _) => build_linkding_backup_jobs(several),
+                ([only], _) => Built::one(build_linkding_backup_job(only, config)?),
+                (several, _) => build_linkding_backup_jobs(several, config),
             };
             Ok(BackupPlan {
                 jobs: targets,
@@ -174,7 +175,7 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
         mode: WriteMode::Live,
     };
     let destinations = if config.means_pinboard() {
-        Destination::select(config, None, None).unwrap_or_else(|reason| {
+        Destination::select_pinboard(config, None, None).unwrap_or_else(|reason| {
             plan.skipped.push(SkippedTarget {
                 label: "pinboard".into(),
                 reason,
@@ -187,7 +188,7 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     let linkding: Vec<&LinkdingAccount> = config.linkding.iter().collect();
     let built =
         build_destination_backup_jobs(&destinations, |each| each.client(TokenFlag::NotTaken))
-            .and(build_linkding_backup_jobs(&linkding));
+            .and(build_linkding_backup_jobs(&linkding, config));
     let nothing_configured = config.pinboard.is_empty() && config.linkding.is_empty();
     if nothing_configured && plan.jobs.is_empty() && plan.skipped.is_empty() {
         if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
@@ -266,10 +267,10 @@ fn build_destination_backup_jobs(
 }
 
 /// A backup job per linkding entry; one with no token is skipped, so the rest still run.
-fn build_linkding_backup_jobs(entries: &[&LinkdingAccount]) -> Built<BackupJob> {
+fn build_linkding_backup_jobs(entries: &[&LinkdingAccount], config: &Config) -> Built<BackupJob> {
     let mut built = Built::none();
     for entry in entries {
-        match build_linkding_backup_job(entry) {
+        match build_linkding_backup_job(entry, config) {
             Ok(job) => built.targets.push(job),
             Err(reason) => built.skipped.push(SkippedTarget {
                 label: entry.label(),
@@ -280,9 +281,9 @@ fn build_linkding_backup_jobs(entries: &[&LinkdingAccount]) -> Built<BackupJob> 
     built
 }
 
-fn build_linkding_backup_job(entry: &LinkdingAccount) -> Result<BackupJob> {
+fn build_linkding_backup_job(entry: &LinkdingAccount, config: &Config) -> Result<BackupJob> {
     Ok(BackupJob {
-        client: BackupClient::Linkding(LinkdingClient::new(entry)?),
+        client: BackupClient::Linkding(LinkdingClient::new(entry, &config.defaults.linkding)?),
         stem: entry.backup_stem(),
         label: entry.label(),
         hook: None,

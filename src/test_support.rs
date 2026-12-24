@@ -14,8 +14,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    AccountView, AddOutcome, Bookmark, BookmarkStore, CleanupStore, TooLongToSend, UpdateOutcome,
-    WriteMode,
+    AccountView, AddError, AddOutcome, Bookmark, BookmarkStore, CleanupStore, TooLongToSend,
+    UpdateOutcome, WriteMode,
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
@@ -419,6 +419,8 @@ pub struct FakePinboard {
     pub deleted: RefCell<Vec<String>>,
     /// URLs whose `add` should fail, to exercise log-and-skip behavior.
     pub fail_add_urls: HashSet<String>,
+    /// The answer to each `add` in turn; a `Written`, and those past the end, go through.
+    pub add_answers: RefCell<std::collections::VecDeque<Result<AddOutcome, AddError>>>,
     /// URLs whose `update` should fail, to exercise cleanup log-and-skip behavior.
     pub fail_update_urls: HashSet<String>,
     /// URLs whose `delete` should fail: the only way to a half-applied merge, written but
@@ -522,10 +524,14 @@ impl BookmarkStore for FakePinboard {
         self.trimming_client().can_write(b)
     }
 
-    async fn add(&self, b: &Bookmark) -> Result<AddOutcome> {
+    async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         let b = &self.as_sent(b);
+        match self.add_answers.borrow_mut().pop_front() {
+            None | Some(Ok(AddOutcome::Written)) => {}
+            Some(answer) => return answer,
+        }
         if self.fail_add_urls.contains(b.url.as_str()) {
-            return Err(anyhow!("simulated add failure for {}", b.url));
+            return Err(anyhow!("simulated add failure for {}", b.url).into());
         }
         self.added.borrow_mut().push(AddCall {
             url: b.url.to_string(),

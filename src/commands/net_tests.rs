@@ -578,9 +578,7 @@ fn linkding_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
         token: Some("t".into()),
         ..Default::default()
     };
-    let client =
-        crate::linkding::LinkdingClient::new(&account, &crate::config::LinkdingDefaults::default())
-            .unwrap();
+    let client = crate::linkding::LinkdingClient::reusing_connections(&account);
     OpenDestination {
         client: DestinationClient::Linkding(client),
         ..open_destination(bookmarks)

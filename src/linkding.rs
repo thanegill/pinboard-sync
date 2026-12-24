@@ -266,6 +266,24 @@ pub struct LinkdingClient {
 
 impl LinkdingClient {
     pub fn new(account: &LinkdingAccount, defaults: &LinkdingDefaults) -> Result<Self> {
+        // linkding's own web server closes each connection after one answer unannounced, so
+        // a second request on it fails and waits out a retry.
+        Self::keeping_connections(0, account, defaults)
+    }
+
+    /// [`Self::new`] for a fake linkding, which does answer again on a connection. A test
+    /// that opened one per request would use up the machine's ports.
+    #[cfg(test)]
+    pub fn reusing_connections(account: &LinkdingAccount) -> Self {
+        Self::keeping_connections(usize::MAX, account, &LinkdingDefaults::default()).unwrap()
+    }
+
+    /// Keeps up to `idle` connections open for further requests.
+    fn keeping_connections(
+        idle: usize,
+        account: &LinkdingAccount,
+        defaults: &LinkdingDefaults,
+    ) -> Result<Self> {
         let token = SecretSpec::LINKDING_TOKEN.require(None, account.token_setting())?;
         let server = parse_server_url(&account.url)
             .map_err(|problem| anyhow!("a `[[linkding]]` entry's `url` {problem}"))?;
@@ -273,9 +291,7 @@ impl LinkdingClient {
         let http = client_builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
-            // linkding's own web server closes each connection after one answer unannounced,
-            // so a second request on it fails and waits out a retry.
-            .pool_max_idle_per_host(0)
+            .pool_max_idle_per_host(idle)
             .build()
             .context("building HTTP client")?;
         Ok(Self {

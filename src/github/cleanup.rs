@@ -4,7 +4,7 @@
 //! date of a bookmark carrying a configured account's base tag (a gist's markers, for a
 //! gist). [`run`] gives the rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 use time::OffsetDateTime;
@@ -60,6 +60,7 @@ pub async fn run<S: BookmarkStore + AccountState>(
         client,
         star_dates,
         star_configs: star_configs(&client.config, configured),
+        html_quotes: html_quotes(&gh_bms),
     };
     let repos = run_pass(store, &gh_bms, "github", dates, &pass)
         .await
@@ -68,8 +69,20 @@ pub async fn run<S: BookmarkStore + AccountState>(
     if let Err(halt @ SourceError::Halted(_)) = repos {
         return Err(halt);
     }
+    if store.has_given_up() {
+        return repos;
+    }
     let gists = gists::run(store, client, dates, configured).await;
     two_pass_verdict(("repos", repos), ("gists", gists))
+}
+
+/// The bookmarks whose stored note starts with a `<blockquote>`, which hardly anyone types
+/// by hand. A Markdown quote (`> text`), which linkding may hold, says nothing of who wrote
+/// it, so it is the tool's only while it is the current description.
+fn html_quotes(bookmarks: &[Bookmark]) -> HashSet<Url> {
+    let is_html = |note: &str| note.trim_start().starts_with("<blockquote>");
+    let quoting = bookmarks.iter().filter(|bookmark| is_html(&bookmark.note));
+    quoting.map(|bookmark| bookmark.url.clone()).collect()
 }
 
 /// `own`, then each of `configured` with a base tag no earlier one has, so each base tag is
@@ -93,6 +106,8 @@ struct GitHubCleanupPass<'a> {
     star_dates: HashMap<String, OffsetDateTime>,
     /// One per distinct base tag, from [`star_configs`].
     star_configs: Vec<GitHubConfig>,
+    /// From [`html_quotes`].
+    html_quotes: HashSet<Url>,
 }
 
 impl CleanupPass for GitHubCleanupPass<'_> {
@@ -118,9 +133,10 @@ impl CleanupPass for GitHubCleanupPass<'_> {
         // A rename can merge a star into another source's bookmark, leaving the base tag on
         // that source's title or notes, which are not the star's to change.
         let star_owns_title = synced && title_is_tool_generated(&title, &names);
-        let note_is_tools = lookup
-            .as_ref()
-            .is_some_and(|info| note_is_tool_generated(&bookmark.note, info, &names, synced));
+        let may_quote_old_text = synced && self.html_quotes.contains(&bookmark.url);
+        let note_is_tools = lookup.as_ref().is_some_and(|info| {
+            note_is_tool_generated(&bookmark.note, info, &names, may_quote_old_text)
+        });
         let star_owns_date = star_owns_title && note_is_tools;
         if let Some(info) = lookup {
             if note_is_tools {
@@ -209,10 +225,16 @@ fn base_tag(cfg: &GitHubConfig) -> Option<&str> {
 /// Whether a repo bookmark's `note` is the tool's, so a rebuild may replace it, rather than
 /// the user's or another source's (an HN `HN Link:`). The tool's shapes, each with or
 /// without its `Project homepage:` line: empty, the current description in a `<blockquote>`
-/// or bare (a legacy shape), or a bare link to the repo (the no-description fallback). On a
-/// `synced` star any lone `<blockquote>` counts, so an upstream description edit still
-/// refreshes; elsewhere it may be a passage the user quoted.
-fn note_is_tool_generated(note: &str, repo: &GitHubRepo, names: &[RepoName], synced: bool) -> bool {
+/// or bare (a legacy shape), or a bare link to the repo (the no-description fallback). When it
+/// `may_quote_old_text`, as a synced star's stored in HTML may ([`html_quotes`]), any lone
+/// `<blockquote>` counts, so an upstream description edit still refreshes; elsewhere it may be
+/// a passage the user quoted.
+fn note_is_tool_generated(
+    note: &str,
+    repo: &GitHubRepo,
+    names: &[RepoName],
+    may_quote_old_text: bool,
+) -> bool {
     let body = match note.rsplit_once(HOMEPAGE_SEPARATOR) {
         Some((body, homepage)) if !homepage.contains('\n') => body,
         _ => note,
@@ -224,7 +246,7 @@ fn note_is_tool_generated(note: &str, repo: &GitHubRepo, names: &[RepoName], syn
         .map(str::trim)
         .filter(|description| !description.is_empty());
     body.is_empty()
-        || (synced && is_lone_blockquote(body))
+        || (may_quote_old_text && is_lone_blockquote(body))
         || description.is_some_and(|description| {
             body == description || body == crate::htmltext::blockquote(description)
         })
@@ -324,6 +346,7 @@ mod tests {
             client: &client,
             star_dates: HashMap::new(),
             star_configs: Vec::new(),
+            html_quotes: HashSet::new(),
         };
         for stored in [
             "https://github.com/o/r/issues/5",

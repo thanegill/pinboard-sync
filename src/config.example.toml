@@ -34,9 +34,8 @@ cleanup_stale_to_now = false             # true: cleanup re-dates older posts to
 # override = { public = false, github = { public = true } }
 
 # A user of a linkding server to write to, beside or instead of Pinboard. Repeat
-# [[linkding]] per user; `--destination <name>` picks one for `sync`. `cleanup` leaves
-# linkding alone so far. Remove the table if you have none; `url` is the one key an entry
-# can't leave out.
+# [[linkding]] per user; `--destination <name>` picks one for `sync` and `cleanup`. Remove
+# the table if you have none; `url` is the one key an entry can't leave out.
 [[linkding]]
 # name = "home"                          # optional; "linkding" if left out
 url = "https://links.example.com"        # the server's address, with its path if it has one
@@ -49,8 +48,8 @@ page_copies = false                      # true: let linkding save each page, if
 public = false                           # share bookmarks, once sharing is on in linkding's
                                          # settings; with public sharing on, with anyone
 toread = false                           # mark new bookmarks unread
-# As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, override, and
-# cleanup_stale_to_now, which does nothing until `cleanup` covers linkding.
+# As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, cleanup_stale_to_now
+# and override.
 
 # Where `backup` writes `raw/` (API responses, every field kept), `normalized/` and
 # `manifest.json`. Each run overwrites the last snapshot. `--out` overrides this.

@@ -1,5 +1,5 @@
-//! The linkding client: every bookmark of one user, archived ones included, and adding a new
-//! one, never over one already there.
+//! The linkding client: every bookmark of one user, archived ones included, adding a new
+//! one, never over one already there, and rewriting those there ([`cleanup`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,7 +17,6 @@ use url::Url;
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
 use crate::bookmark::{AddError, AddOutcome, Bookmark};
 use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, QuoteStyle};
-use crate::htmltext::quotes_to_markdown;
 use crate::http::{
     client_builder, error_with_body, redact, LinearBackoff, RetryingClient, ELLIPSIS, USER_AGENT,
 };
@@ -26,7 +25,13 @@ use crate::source::SourceError;
 use crate::tags::Tags;
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
-const BACKOFF: LinearBackoff = LinearBackoff::new(5, std::time::Duration::from_secs(3));
+mod cleanup;
+#[cfg(test)]
+pub mod fake;
+
+const ATTEMPTS: u32 = 5;
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+const BACKOFF: LinearBackoff = LinearBackoff::new(ATTEMPTS, RETRY_DELAY);
 /// Bookmarks per request. linkding sets no maximum, but a page is one response to wait for.
 const PAGE_SIZE: usize = 250;
 /// More than any listing holds, to ask for a whole one at once.
@@ -84,8 +89,43 @@ struct Page {
     results: Vec<Value>,
 }
 
+type Listings = Vec<(Listing, BTreeMap<i64, Value>)>;
+
+/// Every bookmark, as [`LinkdingClient::read_all`] read it.
+struct ReadAll {
+    listings: Listings,
+    /// The latest change made before the read began: any it missed is later.
+    latest_change: Option<OffsetDateTime>,
+}
+
+fn page_query(offset: usize, limit: usize) -> Vec<(&'static str, String)> {
+    vec![
+        ("limit", limit.to_string()),
+        ("offset", offset.to_string()),
+        ("sort", "added_asc".to_owned()),
+    ]
+}
+
+fn id_of(bookmark: &Value) -> Result<i64> {
+    bookmark
+        .get("id")
+        .and_then(Value::as_i64)
+        .context("a linkding bookmark has no `id`")
+}
+
+/// When the last of `bookmarks` changed, by linkding's clock. One dated ahead of time says
+/// nothing of when it was, and would hide every change until then.
+fn latest_change_among<'v>(bookmarks: impl Iterator<Item = &'v Value>) -> Option<OffsetDateTime> {
+    let now = OffsetDateTime::now_utc();
+    bookmarks
+        .filter_map(|bookmark| bookmark.get("date_modified")?.as_str())
+        .filter_map(parse_rfc3339)
+        .filter(|changed| *changed <= now)
+        .max()
+}
+
 /// A bookmark as linkding returns it, less the fields nothing here uses.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct LinkdingBookmark {
     url: String,
     title: String,
@@ -191,7 +231,7 @@ impl WriteStyle {
 /// case, trailing slashes and the query's order, and the odd cases below. [`Url`] folds a
 /// few spellings more, so a URL may match one linkding would keep apart, which only leaves
 /// a bookmark out.
-fn url_identity(text: &str) -> String {
+pub fn url_identity(text: &str) -> String {
     let text = text.trim().replace(['\t', '\n', '\r'], "");
     let (before_query, query_onward) = text.split_at(text.find(['?', '#']).unwrap_or(text.len()));
     let Some((scheme, host_onward)) = before_query.split_once("://") else {
@@ -231,6 +271,39 @@ fn url_identity(text: &str) -> String {
     )
 }
 
+/// A form of `text` that two URLs share only when linkding surely reads them as one: the
+/// host's case, trailing slashes and the order of the query are all it leaves out, and only
+/// from a URL with nothing odd in it. [`url_identity`] errs the other way. A merge deletes a
+/// bookmark, so it goes by this one.
+pub fn surely_same(text: &str) -> String {
+    let is_odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\\' | ';');
+    if text.contains(is_odd) {
+        return text.to_owned();
+    }
+    let (before_fragment, fragment) = text.split_at(text.find('#').unwrap_or(text.len()));
+    let (address, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    let Some((scheme, host_onward)) = address.split_once("://") else {
+        return text.to_owned();
+    };
+    let (host, path) = host_onward.split_at(host_onward.find('/').unwrap_or(host_onward.len()));
+    let (name, port) = host.split_once(':').unwrap_or((host, "1"));
+    let is_plain_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    let is_plain_port = !port.starts_with(['0', '+']) && port.parse::<u16>().is_ok();
+    if name.is_empty() || !name.chars().all(is_plain_name) || !is_plain_port {
+        return text.to_owned();
+    }
+    let mut parameters: Vec<&str> = query.split('&').collect();
+    parameters.sort_unstable();
+    format!(
+        "{scheme}://{}{}?{}{fragment}",
+        host.to_ascii_lowercase(),
+        path.trim_end_matches('/'),
+        parameters.join("&")
+    )
+}
+
 /// `title` within linkding's limit, its end cut.
 fn fitted_title(title: String) -> String {
     if title.chars().count() <= MAX_TITLE_CHARS {
@@ -238,6 +311,19 @@ fn fitted_title(title: String) -> String {
     }
     let kept = title.chars().take(MAX_TITLE_CHARS - 1);
     kept.chain(ELLIPSIS.chars()).collect()
+}
+
+/// Which of linkding's limits `b` is over, for a write of it.
+pub fn over_limit(b: &Bookmark) -> Option<String> {
+    if b.url.as_str().chars().count() > MAX_URL_CHARS {
+        return Some(format!(
+            "its URL is over linkding's {MAX_URL_CHARS} characters"
+        ));
+    }
+    let tag = b.tags.iter().find(|t| t.chars().count() > MAX_TAG_CHARS)?;
+    Some(format!(
+        "its tag `{tag}` is over linkding's {MAX_TAG_CHARS} characters"
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -262,6 +348,9 @@ pub struct LinkdingClient {
     /// The [`url_identity`] of every bookmark, read before the first write and again after
     /// one that failed.
     held: RefCell<Option<HashSet<String>>>,
+    /// What [`Self::all`] read, as the writes since left it.
+    records: RefCell<cleanup::Records>,
+    failures: cleanup::Failures,
 }
 
 impl LinkdingClient {
@@ -300,24 +389,27 @@ impl LinkdingClient {
             server,
             style: WriteStyle::new(account, defaults),
             held: RefCell::new(None),
+            records: RefCell::default(),
+            failures: cleanup::Failures::default(),
         })
     }
 
     /// Every bookmark, archived ones included, but any whose URL doesn't parse.
     pub async fn all(&self) -> Result<Vec<Bookmark>> {
         let mut bookmarks = Vec::new();
-        for (id, stored) in self
-            .read_all()
-            .await?
-            .into_iter()
-            .flat_map(|(_, held)| held)
-        {
-            let stored = self.parse(id, stored)?;
-            match Url::parse(&stored.url) {
-                Ok(url) => bookmarks.push(self.bookmark(url, stored)),
-                Err(e) => warn!("skipping linkding bookmark {id} with an unparseable URL: {e}"),
-            }
+        let read = self.read_all().await?;
+        let mut records = cleanup::Records::up_to(read.latest_change);
+        for (id, raw) in read.listings.into_iter().flat_map(|(_, held)| held) {
+            let stored = self.parse(id, raw.clone())?;
+            let url = Url::parse(&stored.url)
+                .inspect_err(|e| {
+                    warn!("skipping linkding bookmark {id} with an unparseable URL: {e}");
+                })
+                .ok();
+            records.read(id, url.clone(), &raw, stored.clone());
+            bookmarks.extend(url.map(|url| self.bookmark(url, stored)));
         }
+        self.records.replace(records);
         Ok(bookmarks)
     }
 
@@ -381,8 +473,8 @@ impl LinkdingClient {
     /// The [`url_identity`] of every bookmark. One whose URL can't be read is an error, since
     /// a write could then replace it unnoticed.
     async fn read_held(&self) -> Result<HashSet<String>> {
-        let listings = self.read_all().await?;
-        listings
+        let read = self.read_all().await?;
+        read.listings
             .iter()
             .flat_map(|(_, bookmarks)| bookmarks)
             .map(|(id, stored)| {
@@ -396,29 +488,20 @@ impl LinkdingClient {
     }
 
     /// `b` as [`Self::add`] writes it: its title cut to fit, its quotes in the entry's style.
-    pub fn fit(&self, mut b: Bookmark) -> Bookmark {
+    pub fn fit_new(&self, mut b: Bookmark) -> Bookmark {
         b.title = fitted_title(b.title);
-        if self.style.quote_style == QuoteStyle::Markdown {
-            b.note = quotes_to_markdown(&b.note);
-        }
+        b.note = self.styled(&b.note);
         b
     }
 
     async fn post(&self, b: &Bookmark) -> Result<PostOutcome, AddError> {
-        if b.url.as_str().chars().count() > MAX_URL_CHARS {
-            return Err(AddError::Refused(anyhow!(
-                "its URL is over linkding's {MAX_URL_CHARS} characters"
-            )));
-        }
-        if let Some(tag) = b.tags.iter().find(|t| t.chars().count() > MAX_TAG_CHARS) {
-            return Err(AddError::Refused(anyhow!(
-                "its tag `{tag}` is over linkding's {MAX_TAG_CHARS} characters"
-            )));
+        if let Some(why) = over_limit(b) {
+            return Err(AddError::Refused(anyhow!(why)));
         }
         let added = utc_whole_seconds(b.timestamp.unwrap_or_else(OffsetDateTime::now_utc))
             .context("its date can't be written")
             .map_err(AddError::Refused)?;
-        let Bookmark { title, note, .. } = self.fit(b.clone());
+        let Bookmark { title, note, .. } = self.fit_new(b.clone());
         if title != b.title {
             warn!(
                 "title of {} cut to linkding's {MAX_TITLE_CHARS} characters",
@@ -498,22 +581,24 @@ impl LinkdingClient {
 
     async fn page(&self, listing: Listing, offset: usize, limit: usize) -> Result<Page> {
         let endpoint = self.endpoint(listing)?;
+        let resp = self.get(&endpoint, &page_query(offset, limit)).await?;
+        self.answer(&endpoint, resp, Access::Read).await
+    }
+
+    async fn get(
+        &self,
+        endpoint: &Url,
+        query: &[(&'static str, String)],
+    ) -> Result<reqwest::Response> {
         let authorization = self.authorization()?;
-        let query = [
-            ("limit", limit.to_string()),
-            ("offset", offset.to_string()),
-            ("sort", "added_asc".to_owned()),
-        ];
-        let resp = self
-            .http
+        self.http
             .send(endpoint.as_str(), || {
                 self.http
                     .get(endpoint.clone())
                     .header(AUTHORIZATION, authorization)
-                    .query(&query)
+                    .query(query)
             })
-            .await?;
-        self.answer(&endpoint, resp, Access::Read).await
+            .await
     }
 
     /// The JSON `endpoint` answered, else an error saying what to check.
@@ -574,11 +659,7 @@ impl LinkdingClient {
             offset += page.results.len();
             let is_last = page.results.is_empty() || offset >= page.count;
             for bookmark in page.results {
-                let id = bookmark
-                    .get("id")
-                    .and_then(Value::as_i64)
-                    .context("a linkding bookmark has no `id`")?;
-                bookmarks.insert(id, bookmark);
+                bookmarks.insert(id_of(&bookmark)?, bookmark);
             }
             if is_last {
                 return Ok((bookmarks.len() == page.count).then_some(bookmarks));
@@ -589,8 +670,9 @@ impl LinkdingClient {
     /// Every bookmark, each listing on its own. A bookmark added, deleted, moved or archived
     /// during a read can hide another from it, and several such changes can cancel out in
     /// every count, so a read is believed only once the next one finds the same bookmarks.
-    async fn read_all(&self) -> Result<Vec<(Listing, BTreeMap<i64, Value>)>> {
+    async fn read_all(&self) -> Result<ReadAll> {
         let mut previous_ids: Option<Vec<BTreeSet<i64>>> = None;
+        let mut latest_change = None;
         for page_size in PAGE_SIZES {
             let read = self.read_all_once(page_size).await?;
             let ids = read.as_ref().map(|listings| {
@@ -601,8 +683,13 @@ impl LinkdingClient {
             });
             if let Some(listings) = read {
                 if ids == previous_ids {
-                    return Ok(listings);
+                    return Ok(ReadAll {
+                        listings,
+                        latest_change,
+                    });
                 }
+                let all = listings.iter().flat_map(|(_, held)| held.values());
+                latest_change = latest_change_among(all);
             }
             debug!("no two reads of linkding's bookmarks agree yet");
             previous_ids = ids;
@@ -610,10 +697,7 @@ impl LinkdingClient {
         bail!("linkding's bookmarks kept changing while they were read; try again later")
     }
 
-    async fn read_all_once(
-        &self,
-        page_size: usize,
-    ) -> Result<Option<Vec<(Listing, BTreeMap<i64, Value>)>>> {
+    async fn read_all_once(&self, page_size: usize) -> Result<Option<Listings>> {
         let mut listings = Vec::new();
         for listing in Listing::ALL {
             let Some(bookmarks) = self.read_listing(listing, page_size).await? else {
@@ -627,7 +711,7 @@ impl LinkdingClient {
 
 impl BackupSource for LinkdingClient {
     async fn dump(&self) -> Result<BackupDump, SourceError> {
-        let listings = self.read_all().await?;
+        let ReadAll { listings, .. } = self.read_all().await?;
         let mut sink = RawSink::collecting();
         let mut records = Ok(Vec::new());
         for (listing, bookmarks) in listings {
@@ -693,6 +777,63 @@ mod tests {
         assert_eq!(WriteStyle::new(&no_entry, &no_defaults), built_in);
         assert_eq!(WriteStyle::new(&no_entry, &defaults), from_defaults);
         assert_eq!(WriteStyle::new(&entry, &defaults), built_in);
+    }
+
+    #[test]
+    fn a_merge_takes_only_urls_linkding_surely_reads_as_one() {
+        for [one, other] in [
+            ["https://example.com/a", "https://EXAMPLE.com/a//"],
+            ["https://example.com", "https://example.com/"],
+            ["https://example.com:81/a", "https://Example.com:81/a/"],
+            [
+                "https://example.com/?b=2&a=%20",
+                "https://example.com?a=%20&b=2",
+            ],
+        ] {
+            assert_eq!(surely_same(one), surely_same(other), "{one} {other}");
+        }
+        for [one, other] in [
+            ["https://example.com/a", "http://example.com/a"],
+            ["https://example.com/a", "https://example.com/a#part"],
+            ["https://example.com/a", "https://example.com/a/b"],
+            ["https://example.com/a", "https://example.com/A"],
+            ["https://EXAMPLE.com:99999/", "https://example.com:99999/"],
+            ["https://User@example.com/", "https://user@example.com/"],
+            // Python drops both of these from the end of the second alone.
+            ["https://example.com/a /", "https://example.com/a "],
+            [
+                "https://example.com/a\u{1f}/",
+                "https://example.com/a\u{1f}",
+            ],
+        ] {
+            assert_ne!(surely_same(one), surely_same(other), "{one} {other}");
+        }
+    }
+
+    /// linkding keeps the first of these apart, and reads the last ones as one only once
+    /// decoded.
+    #[test]
+    fn an_add_takes_more_urls_for_one_than_a_merge() {
+        for [one, other] in [
+            ["https://example.com/a", "https://example.com:443/a"],
+            ["https://example.com/a", "https://example.com/b/../a"],
+            ["https://example.com/a%20b", "https://example.com/a b"],
+            ["https://example.com/%C3%A9", "https://example.com/\u{e9}"],
+            ["https://example.com/a/b", "https://example.com/a\\b"],
+            [
+                "https://xn--bcher-kva.example/",
+                "https://b\u{fc}cher.example/",
+            ],
+            ["http://127.0.0.1/", "http://127.1/"],
+            ["https://example.com/a", "https://example.com/a;"],
+            [
+                "https://example.com/a?q=a+b",
+                "https://example.com/a?q=a%20b",
+            ],
+        ] {
+            assert_eq!(url_identity(one), url_identity(other), "{one} {other}");
+            assert_ne!(surely_same(one), surely_same(other), "{one} {other}");
+        }
     }
 
     /// The linkding VM test holds the same pairs against linkding's own `normalize_url`.

@@ -708,7 +708,7 @@ async fn destination_narrows_a_run_to_one() {
 }
 
 #[tokio::test]
-async fn sync_takes_a_linkding_destination_and_cleanup_refuses_it() {
+async fn sync_and_cleanup_take_a_linkding_destination() {
     const CONFIG: &str = "[[pinboard]]\n[[linkding]]\nname = \"home\"\n\
                           url = \"http://127.0.0.1:1\"\n[[hackernews]]\nusername = \"v\"\n";
     let config = Config::parse(CONFIG).unwrap();
@@ -719,10 +719,7 @@ async fn sync_takes_a_linkding_destination_and_cleanup_refuses_it() {
         "{error}"
     );
     let error = cleanup_error(CONFIG, &argv).await;
-    assert!(
-        error.starts_with("'home' is a `[[linkding]]` entry, not a Pinboard account"),
-        "{error}"
-    );
+    assert!(error.starts_with("missing linkding token"), "{error}");
     let argv = [
         "hackernews",
         "--destination",

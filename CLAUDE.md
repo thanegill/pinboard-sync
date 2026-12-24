@@ -1,9 +1,9 @@
 # CLAUDE.md
 
 `pinboard-sync` is a Rust CLI that syncs saved and favorited items from Reddit, GitHub and
-HackerNews to Pinboard and linkding; its `cleanup` subcommand normalizes the bookmarks on
-Pinboard. Don't duplicate [README.md](README.md), which covers what it does,
-authentication and usage.
+HackerNews to Pinboard and linkding; its `cleanup` subcommand normalizes the bookmarks
+there. Don't duplicate [README.md](README.md), which covers what it does, authentication
+and usage.
 
 The rules below are the ones no test or lint catches for a new change. Each names the hazard
 and where the full reason lives; the module docs (`//!`) describe everything else.
@@ -82,6 +82,21 @@ base, language and owner tags of bookmarks with a configured account's base tag 
 account's tag config), the title while it is still `owner/repo`, and the star date while the
 title and notes are both still the tool's (`github::cleanup::run`). Never widen that: a repo
 root may be another source's bookmark, like an HN story, or one a rename merged a star into.
+A synced star's or gist's lone `<blockquote>` is the tool's whatever it says; a Markdown
+quote, which only linkding stores and a user may have typed, only while it is the current
+description (`github::cleanup::html_quotes`).
+
+**A linkding bookmark is written by id, never re-added.** linkding has no conditional write,
+so `linkding::cleanup` makes the read of a bookmark the last request before its PATCH or
+DELETE, retries included, with the one merged into read just before a DELETE, and declines
+(`WriteOutcome::declined`) rather than lose something. A new check goes in `look`, before
+those reads, so that every try makes it.
+What a merge doesn't carry is checked up front by `BookmarkStore::absorb_objection`, so a
+dry run shows it: a field `Bookmark` drops that a user can fill in belongs there.
+
+**A merge on linkding goes by `linkding::surely_same`, an add by `url_identity`.** The first
+may only miss URLs linkding reads as one, since a merge deletes; the second may only match
+too many, since an add overwrites. Don't use one for the other.
 
 ## Sources and sync
 

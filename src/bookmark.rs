@@ -79,6 +79,71 @@ pub trait BookmarkStore {
         url.as_str().to_owned()
     }
 
+    /// Whether a write to a URL replaces the bookmark stored there. A store where it doesn't
+    /// has to have the old bookmark moved away or deleted first.
+    fn overwrites(&self) -> bool {
+        true
+    }
+
+    /// The bookmark besides `moving` that keeps one from moving to `target`, as in "linkding
+    /// holds {url} there", for a store that doesn't write over it.
+    fn conflict_at(&self, _target: &Url, _moving: &[&Url]) -> Option<String> {
+        None
+    }
+
+    /// Whether the store failed so often that it is sent nothing more this run.
+    fn has_given_up(&self) -> bool {
+        false
+    }
+
+    /// Whether the bookmark at `url` is archived. An active one leads a merge with it.
+    fn is_archived(&self, _url: &Url) -> bool {
+        false
+    }
+
+    /// Why a merge at `target`, into the bookmark now at `into`, may not delete the one at
+    /// `url`, as in "not merging it: {why}". Asked before any write, in a dry run too.
+    async fn absorb_objection(
+        &self,
+        _url: &Url,
+        _into: &Url,
+        _target: &Url,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// The tags to store for `planned`, a new state of `stored`: with those the store would
+    /// put back if they were removed.
+    async fn planned_tags(&self, _stored: &Bookmark, planned: &Bookmark) -> Tags {
+        planned.tags.clone()
+    }
+
+    /// Why the store refuses `b` whatever else happens, besides [`Self::can_write`].
+    fn write_objection(&self, _b: &Bookmark) -> Option<String> {
+        None
+    }
+
+    /// A stored `note` in the form the sources write theirs in, for a pass to know its own by.
+    fn note_for_sources(&self, note: &str) -> String {
+        note.to_owned()
+    }
+
+    /// The note to store for `planned`, which a pass made from [`Self::note_for_sources`] of
+    /// `stored`.
+    fn planned_note(&self, _stored: &str, planned: String) -> String {
+        planned
+    }
+
+    /// `b` as [`Self::add`] would store it.
+    fn fit_new(&self, b: Bookmark) -> Bookmark {
+        self.fit(b)
+    }
+
+    /// Whether [`Self::fit`] ever cuts a note.
+    fn cuts_notes(&self) -> bool {
+        true
+    }
+
     /// `b` as a write would store it, its note cut to fit the request URL. The driver diffs
     /// in this form, so a note stored cut reads as unchanged, not rewritten every run.
     fn fit(&self, b: Bookmark) -> Bookmark;
@@ -256,14 +321,17 @@ pub struct WriteOutcome {
     /// The store refused the write as too long ([`UpdateOutcome::TooLong`]), so nothing was
     /// written or deleted.
     pub too_long: bool,
-    /// URLs the store confirmed it removed.
+    /// Why the store left everything as it was, though it is working: nothing was written or
+    /// deleted.
+    pub declined: Option<String>,
+    /// URLs the store confirmed hold no bookmark any more: deleted, or moved.
     pub deleted: Vec<Url>,
     /// The first failure, if any. Later deletes are still attempted.
     pub error: Option<anyhow::Error>,
 }
 
 impl WriteOutcome {
-    fn wrote() -> Self {
+    pub fn wrote() -> Self {
         Self {
             wrote: true,
             ..Self::default()
@@ -277,7 +345,17 @@ impl WriteOutcome {
         }
     }
 
-    fn failed(error: anyhow::Error) -> Self {
+    pub const fn declined(why: String) -> Self {
+        Self {
+            wrote: false,
+            too_long: false,
+            declined: Some(why),
+            deleted: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub fn failed(error: anyhow::Error) -> Self {
         Self {
             error: Some(error),
             ..Self::default()
@@ -293,7 +371,7 @@ impl WriteOutcome {
         }
     }
 
-    fn record_delete(&mut self, url: &Url, result: Result<()>) {
+    pub fn record_delete(&mut self, url: &Url, result: Result<()>) {
         match result {
             Ok(()) => self.deleted.push(url.clone()),
             Err(e) => {
@@ -501,6 +579,10 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
     }
 }
 
+#[warn(
+    clippy::missing_trait_methods,
+    reason = "a method not passed on would act as Pinboard's does"
+)]
 impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
         let added = if self.mode.is_dry_run() {
@@ -564,8 +646,61 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.follow(None, outcome)
     }
 
+    fn preview_merge(&self, update: &Bookmark, old_urls: &[&Url]) {
+        self.inner.preview_merge(update, old_urls);
+    }
+
     fn url_identity(&self, url: &Url) -> String {
         self.inner.url_identity(url)
+    }
+
+    fn overwrites(&self) -> bool {
+        self.inner.overwrites()
+    }
+
+    fn is_archived(&self, url: &Url) -> bool {
+        self.inner.is_archived(url)
+    }
+
+    fn conflict_at(&self, target: &Url, moving: &[&Url]) -> Option<String> {
+        self.inner.conflict_at(target, moving)
+    }
+
+    fn has_given_up(&self) -> bool {
+        self.inner.has_given_up()
+    }
+
+    async fn absorb_objection(
+        &self,
+        url: &Url,
+        into: &Url,
+        target: &Url,
+    ) -> Result<Option<String>> {
+        self.inner.absorb_objection(url, into, target).await
+    }
+
+    async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {
+        self.inner.planned_tags(stored, planned).await
+    }
+
+    fn write_objection(&self, b: &Bookmark) -> Option<String> {
+        self.inner.write_objection(b)
+    }
+
+    fn note_for_sources(&self, note: &str) -> String {
+        self.inner.note_for_sources(note)
+    }
+
+    fn planned_note(&self, stored: &str, planned: String) -> String {
+        self.inner.planned_note(stored, planned)
+    }
+
+    fn fit_new(&self, b: Bookmark) -> Bookmark {
+        self.inner.fit_new(b)
+    }
+
+    fn cuts_notes(&self) -> bool {
+        self.inner.cuts_notes()
     }
 
     fn fit(&self, b: Bookmark) -> Bookmark {

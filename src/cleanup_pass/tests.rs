@@ -194,23 +194,31 @@ async fn a_majority_of_lookups_failing_fails_the_run() {
 
 #[test]
 fn a_halt_reports_the_lookups_and_writes_that_failed_before_it() {
-    let message = |plan_failed, write_failed| {
+    let message = |plan_failed, write_failed, unchecked| {
         let outcome = PassOutcome {
             halted: Some(Halt::Reauth("cookie expired".into())),
             plan_failed,
             write_failed,
+            unchecked,
             ..PassOutcome::default()
         };
         outcome.into_result().unwrap_err().to_string()
     };
-    assert_eq!(message(0, 0), "re-authentication required: cookie expired");
     assert_eq!(
-        message(2, 1),
+        message(0, 0, 0),
+        "re-authentication required: cookie expired"
+    );
+    assert_eq!(
+        message(2, 1, 0),
         "re-authentication required: cookie expired (also failed: 2 lookup(s), 1 write(s))"
     );
     assert_eq!(
-        message(0, 3),
+        message(0, 3, 0),
         "re-authentication required: cookie expired (also failed: 3 write(s))"
+    );
+    assert_eq!(
+        message(0, 0, 2),
+        "re-authentication required: cookie expired (also failed: checking 2 merge(s))"
     );
 }
 
@@ -4707,7 +4715,7 @@ async fn a_refused_rewrite_is_counted_in_the_closing_warning() {
 async fn a_half_applied_merge_names_how_many_absorbed_urls_remain() {
     let mut resident = bookmark("https://target/");
     resident.note = "resident".into();
-    let movers: Vec<Bookmark> = ["https://mover-1/", "https://mover-2/"]
+    let movers: Vec<Bookmark> = ["https://mover-1/", "https://mover-2/", "https://mover-3/"]
         .into_iter()
         .map(|url| Bookmark {
             note: format!("from {url}"),

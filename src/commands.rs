@@ -193,9 +193,7 @@ async fn run_sync_jobs(
             merged.len(),
             if mode.is_dry_run() { " (dry run)" } else { "" }
         );
-        if mode.is_dry_run() && destinations.len() > 1 {
-            outln!("{}:", destination.label);
-        }
+        print_heading(mode, destinations.len(), &destination.label);
         let outcome = sync::write_drafts(&destination.client, &merged, mode).await;
         if !mode.is_dry_run() {
             info!(
@@ -335,15 +333,13 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
     match (cmd.all, cmd.source) {
         (true, Some(_)) => bail!("--all cannot be combined with a source subcommand"),
         (true, None) => {
-            let destinations =
-                Destination::select_pinboard(config, top_destination.as_deref(), None)?;
+            let destinations = Destination::select(config, top_destination.as_deref(), None)?;
             run_cleanup_all(&destinations, mode, &cmd.dates, config).await
         }
         (false, Some(CleanupSource::Reddit(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations =
-                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<RedditAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),
@@ -363,8 +359,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
         (false, Some(CleanupSource::Github(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations =
-                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<GitHubAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),
@@ -385,8 +380,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
         (false, Some(CleanupSource::Hackernews(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
             let token_flag = args.pinboard_token.take();
-            let destinations =
-                Destination::select_pinboard(config, name.as_deref(), token_flag.as_deref())?;
+            let destinations = Destination::select(config, name.as_deref(), token_flag.as_deref())?;
             let target = source_cleanup_target::<HackerNewsAccount>(
                 args.account.as_deref(),
                 &args.dates.with_top_level(&cmd.dates),
@@ -473,11 +467,23 @@ async fn clean_up_all(
         };
         // One view for all the passes: each plans against what the one before left.
         let store = CleanupStore::new(&open.client, AccountView::new(open.bookmarks), mode);
+        print_heading(mode, destinations.len(), &open.label);
         for cleanup in cleanups {
+            // The pass it gave up in has failed the run already.
+            if store.has_given_up() {
+                break;
+            }
             run.record(cleanup.run(index, &open.label, &store).await);
         }
     }
     run.finish()
+}
+
+/// Name the destination a dry run's lines are about, when it covers several.
+fn print_heading(mode: WriteMode, selected: usize, label: &str) {
+    if mode.is_dry_run() && selected > 1 {
+        outln!("{label}:");
+    }
 }
 
 /// `cleanup <source>` over `destinations`, each read with `open` just before its pass. With
@@ -495,6 +501,7 @@ async fn run_cleanup_source(
             continue;
         };
         let store = CleanupStore::new(&open.client, AccountView::new(open.bookmarks), mode);
+        print_heading(mode, destinations.len(), &open.label);
         let result = cleanup.run(index, &open.label, &store).await;
         if destinations.len() == 1 {
             return result;

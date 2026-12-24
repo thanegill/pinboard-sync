@@ -1,9 +1,11 @@
 //! `cleanup github`'s gist pass: each gist moves to `gist.github.com/<owner>/<id>`, and
 //! what `sync github` wrote of it is refreshed, under the repo pass's ownership rules.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::{is_lone_blockquote, retag};
+use url::Url;
+
+use super::{html_quotes, is_lone_blockquote, retag};
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
 use crate::config::own_then_configured;
@@ -42,6 +44,7 @@ pub(super) async fn run<S: BookmarkStore + AccountState>(
         client,
         starred,
         configs: gist_configs(&client.config, configured),
+        html_quotes: html_quotes(&gist_bookmarks),
     };
     run_pass(store, &gist_bookmarks, "github gists", dates, &pass)
         .await
@@ -98,6 +101,8 @@ struct GistCleanupPass<'a> {
     starred: HashMap<String, GitHubGist>,
     /// One per distinct set of marker tags, from [`gist_configs`].
     configs: Vec<MarkedGistConfig>,
+    /// From [`html_quotes`].
+    html_quotes: HashSet<Url>,
 }
 
 impl CleanupPass for GistCleanupPass<'_> {
@@ -127,8 +132,11 @@ impl CleanupPass for GistCleanupPass<'_> {
         let mut title = collapse_whitespace(&bookmark.title, " ");
         let mut note = bookmark.note.clone();
         let mut tags = bookmark.tags.clone();
-        let owns_title = synced && title_is_tool_generated(&title, &bookmark.note, gist);
-        let owns_note = note_is_tool_generated(&bookmark.note, gist, synced);
+        let is_users_quote =
+            !self.html_quotes.contains(&bookmark.url) && !note_is_current(&bookmark.note, gist);
+        let quoting_note = if is_users_quote { "" } else { &bookmark.note };
+        let owns_title = synced && title_is_tool_generated(&title, quoting_note, gist);
+        let owns_note = !is_users_quote && note_is_tool_generated(&bookmark.note, gist, synced);
         if owns_note {
             note = gist.note();
         }
@@ -177,19 +185,22 @@ fn without_files_line(note: &str) -> &str {
 /// the quote may be the user's and the list must be the current one.
 fn note_is_tool_generated(note: &str, gist: &GitHubGist, synced: bool) -> bool {
     let (body, files) = split_files_line(note);
-    let body = body.trim();
     let current_files = gist.filenames().collect::<Vec<_>>().join(", ");
     if !synced && files.is_some_and(|files| files != current_files) {
         return false;
     }
+    (synced && is_lone_blockquote(body.trim())) || note_is_current(note, gist)
+}
+
+/// Whether `note`, less its `Files:` line, is empty or the current description quoted.
+fn note_is_current(note: &str, gist: &GitHubGist) -> bool {
+    let body = without_files_line(note).trim();
     let description = gist
         .description
         .as_deref()
         .map(str::trim)
         .filter(|description| !description.is_empty());
-    body.is_empty()
-        || (synced && is_lone_blockquote(body))
-        || description.is_some_and(|description| body == blockquote(description))
+    body.is_empty() || description.is_some_and(|description| body == blockquote(description))
 }
 
 /// Whether a synced gist's `title` is still one sync gave it: empty, its current title, a

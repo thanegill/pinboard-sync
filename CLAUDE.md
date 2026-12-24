@@ -94,6 +94,11 @@ those reads, so that every try makes it.
 What a merge doesn't carry is checked up front by `BookmarkStore::absorb_objection`, so a
 dry run shows it: a field `Bookmark` drops that a user can fill in belongs there.
 
+**A note is converted only when it is what the source says today** (`CleanupPass::own_note`),
+in whichever style or field. A field is cleared only when its text is stored whole in the
+other in the same PATCH (`LinkdingClient::cleared_by`), so a new shape of note goes in
+`own_note`, never in a looser comparison.
+
 **A merge on linkding goes by `linkding::surely_same`, an add by `url_identity`.** The first
 may only miss URLs linkding reads as one, since a merge deletes; the second may only match
 too many, since an add overwrites. Don't use one for the other.

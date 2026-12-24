@@ -416,13 +416,14 @@ impl BookmarkStore for DestinationClient {
     async fn absorb_objection(
         &self,
         url: &Url,
+        note: &str,
         into: &Url,
         target: &Url,
     ) -> Result<Option<String>> {
         log_context::expect_destination();
         match self {
-            Self::Pinboard(c) => c.absorb_objection(url, into, target).await,
-            Self::Linkding(c) => c.absorb_objection(url, into, target).await,
+            Self::Pinboard(c) => c.absorb_objection(url, note, into, target).await,
+            Self::Linkding(c) => c.absorb_objection(url, note, into, target).await,
         }
     }
 
@@ -444,14 +445,35 @@ impl BookmarkStore for DestinationClient {
     fn note_for_sources(&self, stored: &Bookmark) -> String {
         match self {
             Self::Pinboard(c) => c.note_for_sources(stored),
-            Self::Linkding(_) => LinkdingClient::note_for_sources(stored),
+            Self::Linkding(c) => c.note_for_sources(stored),
         }
     }
 
-    fn planned_note(&self, stored: &Bookmark, planned: String) -> String {
+    fn may_convert(&self, stored: &Bookmark) -> bool {
         match self {
-            Self::Pinboard(c) => c.planned_note(stored, planned),
-            Self::Linkding(c) => c.planned_note(stored, &planned),
+            Self::Pinboard(c) => c.may_convert(stored),
+            Self::Linkding(c) => c.may_convert(stored),
+        }
+    }
+
+    fn planned_note(&self, stored: &Bookmark, planned: String, own: Option<&str>) -> String {
+        match self {
+            Self::Pinboard(c) => c.planned_note(stored, planned, own),
+            Self::Linkding(c) => c.planned_note(stored, &planned, own),
+        }
+    }
+
+    fn moves_note(&self, stored: &Bookmark, note: &str) -> Option<[&'static str; 2]> {
+        match self {
+            Self::Pinboard(c) => c.moves_note(stored, note),
+            Self::Linkding(c) => c.moves_note(stored, note),
+        }
+    }
+
+    fn note_to_merge(&self, note: &str, lead: &str) -> String {
+        match self {
+            Self::Pinboard(c) => c.note_to_merge(note, lead),
+            Self::Linkding(_) => crate::linkding::note_to_merge(note, lead),
         }
     }
 

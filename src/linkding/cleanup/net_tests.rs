@@ -7,6 +7,7 @@ use wiremock::{Mock, MockServer};
 use super::*;
 use crate::bookmark::{AccountState, AccountView, CleanupStore, WriteMode};
 use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
+use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
 use crate::linkding::fake::{held, json_answer, with, Change, Fake, Fault, Held};
 use crate::log_context::naming_destination;
@@ -530,6 +531,232 @@ async fn a_note_is_known_in_either_quote_style_and_never_only_restyled() {
     }
 }
 
+/// Plans nothing, and says its own note is `0`.
+struct Owns(&'static str);
+
+impl CleanupPass for Owns {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        Ok(Plan::Bookmark(bookmark.clone()))
+    }
+
+    async fn own_note(&self, _bookmark: &Bookmark) -> Option<String> {
+        Some(self.0.to_owned())
+    }
+}
+
+fn notes_kept(note_field: NoteField, quote_style: QuoteStyle) -> LinkdingAccount {
+    LinkdingAccount {
+        note_field: Some(note_field),
+        quote_style: Some(quote_style),
+        ..LinkdingAccount::default()
+    }
+}
+
+#[tokio::test]
+async fn a_changed_setting_converts_the_tools_own_notes_alone() {
+    const HTML: &str = "<blockquote>one\n\ntwo</blockquote>\n\nFiles: a";
+    const MARKDOWN: &str = "> one\n>\n> two\n\nFiles: a";
+    const LINK: &str = "HN Link: https://news.ycombinator.com/item?id=1";
+    use NoteField::{Description, Notes};
+    use QuoteStyle::{Html, Markdown};
+
+    let annotated = format!("{MARKDOWN}\n\nand a thought");
+    let others = MARKDOWN.replace("two", "three");
+    // The settings, the notes and description held, the tool's own note, and what is sent.
+    let cases = [
+        (
+            (Notes, Markdown),
+            (HTML, ""),
+            HTML,
+            Some(json!({ "notes": MARKDOWN })),
+        ),
+        (
+            (Notes, Html),
+            (MARKDOWN, ""),
+            HTML,
+            Some(json!({ "notes": HTML })),
+        ),
+        (
+            (Description, Markdown),
+            (MARKDOWN, ""),
+            HTML,
+            Some(json!({ "description": MARKDOWN, "notes": "" })),
+        ),
+        (
+            (Notes, Markdown),
+            ("", MARKDOWN),
+            HTML,
+            Some(json!({ "description": "", "notes": MARKDOWN })),
+        ),
+        (
+            (Description, Html),
+            (MARKDOWN, ""),
+            HTML,
+            Some(json!({ "description": HTML, "notes": "" })),
+        ),
+        (
+            (Description, Markdown),
+            (LINK, ""),
+            LINK,
+            Some(json!({ "description": LINK, "notes": "" })),
+        ),
+        // The user's, or no longer what the source says.
+        ((Notes, Html), (&annotated, ""), HTML, None),
+        ((Notes, Html), (&others, ""), HTML, None),
+        ((Description, Markdown), (&annotated, ""), HTML, None),
+        ((Description, Markdown), (&others, ""), HTML, None),
+        // Text in both fields.
+        (
+            (Description, Markdown),
+            (MARKDOWN, "a page's own"),
+            HTML,
+            None,
+        ),
+        // A description linkding fetched.
+        ((Notes, Markdown), ("", "one two"), HTML, None),
+    ];
+    for ((field, style), (notes, description), own, wanted) in cases {
+        let texts = json!({ "notes": notes, "description": description });
+        let fake = Fake::holding(vec![with(held(1, A), &texts)]).await;
+        let client = || fake.client_with(notes_kept(field, style));
+
+        let preview = clean_with(&client(), &Owns(own), WriteMode::DryRun).await;
+        assert_eq!(fake.changes(), [""; 0]);
+        let live = clean_with(&client(), &Owns(own), WriteMode::Live).await;
+
+        let case = format!("{field:?} {style:?} {texts}");
+        assert_eq!(counts(&preview), counts(&live), "{case}");
+        let says = preview
+            .preview
+            .iter()
+            .any(|line| line.contains("move the note from "));
+        let moves = wanted
+            .as_ref()
+            .is_some_and(|sent| sent.as_object().unwrap().len() == 2);
+        assert_eq!(says, moves, "{case} {:?}", preview.preview);
+        let changes: Vec<_> = wanted
+            .map(|sent| format!("PATCH 1 {sent}"))
+            .into_iter()
+            .collect();
+        assert_eq!(fake.changes(), changes, "{case}");
+        let again = clean_with(&client(), &Owns(own), WriteMode::Live).await;
+        assert_eq!(counts(&again), (0, 0, 0), "a second run of {case}");
+    }
+}
+
+/// Moves [`A`] to [`B`], and says its own note of either is `0`.
+struct OwnsAndMoves(&'static str);
+
+impl CleanupPass for OwnsAndMoves {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        Ok(Plan::Bookmark(Bookmark {
+            url: Url::parse(B).unwrap(),
+            ..bookmark.clone()
+        }))
+    }
+
+    async fn own_note(&self, _bookmark: &Bookmark) -> Option<String> {
+        Some(self.0.to_owned())
+    }
+}
+
+/// The preview names both fields, and a note that is moved is left in one place.
+#[tokio::test]
+async fn a_merge_converts_the_note_of_the_bookmark_that_stays() {
+    const OWN: &str = "<blockquote>own</blockquote>";
+    let texts =
+        |notes: &str, description: &str| json!({ "notes": notes, "description": description });
+    let (old, new, bare) = (texts("> own", ""), texts("", "> own"), texts("", ""));
+    let (more, both) = (texts("", "more"), texts("> own", "> own"));
+    let other = texts("other", "");
+    let merged = "> own\n\nmore";
+    // What the bookmarks held say, all of which end up at `B`; the texts of the one that is
+    // left, and whether it is said that its note is moved.
+    for (held_texts, description, notes, moves) in [
+        (vec![(A, &old), (B, &old)], "> own", "", true),
+        (vec![(A, &bare), (B, &old)], "> own", "", true),
+        (vec![(A, &old), (B, &new)], "> own", "", false),
+        (vec![(A, &more), (B, &old)], merged, "", true),
+        (vec![(A, &more), (B, &both)], merged, "> own", false),
+        (vec![(A, &old)], "> own", "", true),
+        (vec![(A, &old), (C, &bare)], "> own", "", true),
+        (vec![(A, &bare), (C, &old)], "> own", "", false),
+        (vec![(A, &old), (B, &bare)], "> own", "", false),
+        (vec![(A, &old), (B, &more)], "more\n\n> own", "", false),
+        (vec![(A, &old), (B, &other)], "> own", "other", false),
+    ] {
+        let bookmarks: Vec<_> = (1..)
+            .zip(&held_texts)
+            .map(|(id, (url, texts))| with(held(id, url), texts))
+            .collect();
+        let fake = Fake::holding(bookmarks).await;
+        let client = || fake.client_with(notes_kept(NoteField::Description, QuoteStyle::Markdown));
+
+        let preview = clean_with(&client(), &OwnsAndMoves(OWN), WriteMode::DryRun).await;
+        let live = clean_with(&client(), &OwnsAndMoves(OWN), WriteMode::Live).await;
+
+        assert_eq!(counts(&preview), counts(&live), "{held_texts:?}");
+        assert_eq!((live.refused, live.write_failed), (0, 0), "{held_texts:?}");
+        let mut lines = preview.preview.iter();
+        let says = lines.any(|line| line.contains("move the note from notes to description"));
+        assert_eq!(says, moves, "{held_texts:?} {:?}", preview.preview);
+        let held = fake.held.lock().unwrap().bookmarks.clone();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0]["url"], B);
+        let kept = (&held[0]["description"], &held[0]["notes"]);
+        assert_eq!(kept, (&json!(description), &json!(notes)), "{held_texts:?}");
+        let changes = fake.changes();
+        let again = clean_with(&client(), &OwnsAndMoves(OWN), WriteMode::Live).await;
+        assert_eq!(
+            (counts(&again), fake.changes()),
+            ((0, 0, 0), changes),
+            "{held_texts:?}"
+        );
+    }
+}
+
+/// A user's word that also comes up in the new note is not a copy of it.
+#[tokio::test]
+async fn a_text_that_is_only_part_of_the_new_note_is_not_cleared() {
+    let texts = json!({ "notes": "Link", "description": "" });
+    let fake = Fake::holding(vec![with(held(1, A), &texts)]).await;
+    let client = fake.client_with(notes_kept(NoteField::Description, QuoteStyle::Markdown));
+
+    let outcome = clean_with(&client, &Rebuilds, WriteMode::Live).await;
+
+    assert_eq!(counts(&outcome), (1, 0, 0));
+    let stored = fake.bookmark(1);
+    assert_eq!(stored["notes"], "Link");
+    assert!(stored["description"]
+        .as_str()
+        .unwrap()
+        .ends_with("HN Link: x"));
+}
+
+/// The note stays where the user added to it, so a source that finds the field in use empty
+/// must not write a second copy there, only what is new.
+#[tokio::test]
+async fn an_annotated_note_in_the_other_field_gets_no_second_copy() {
+    for (notes, wanted) in [
+        ("> new\n\nmine\n\nHN Link: x", None),
+        ("<blockquote>old</blockquote>", None),
+        (
+            "> new\n\nmine",
+            Some(json!({ "description": "HN Link: x" })),
+        ),
+    ] {
+        let fake = Fake::holding(vec![with(held(1, A), &json!({ "notes": notes }))]).await;
+        let client = fake.client_with(notes_kept(NoteField::Description, QuoteStyle::Markdown));
+        let outcome = clean_with(&client, &Rebuilds, WriteMode::Live).await;
+        assert_eq!(outcome.write_failed, 0);
+        let wanted: Vec<_> = wanted
+            .map(|sent| format!("PATCH 1 {sent}"))
+            .into_iter()
+            .collect();
+        assert_eq!(fake.changes(), wanted, "{notes}");
+    }
+}
+
 /// A Markdown quote that isn't the current description may be the user's, so it stays, with
 /// the title and date it says are the tool's; one in HTML is the tool's.
 #[tokio::test]
@@ -593,7 +820,15 @@ async fn cleanup_github_leaves_a_markdown_quote_that_is_not_the_description() {
             star(&format!("<blockquote>old</blockquote>\n\n{homepage}")),
             Some(json!({ "date_added": starred_at, "notes": format!("> new\n\n{homepage}") })),
         ),
+        (
+            star(&format!("<blockquote>new</blockquote>\n\n{homepage}")),
+            Some(json!({ "date_added": starred_at, "notes": format!("> new\n\n{homepage}") })),
+        ),
         (gist("old", "> old\n\nFiles: a.md"), None),
+        (
+            gist("new", "<blockquote>new</blockquote>\n\nFiles: a.md"),
+            Some(json!({ "notes": "> new\n\nFiles: a.md" })),
+        ),
         (
             gist("new", "> new\n\nFiles: b.md"),
             Some(json!({ "notes": "> new\n\nFiles: a.md" })),
@@ -619,6 +854,63 @@ async fn cleanup_github_leaves_a_markdown_quote_that_is_not_the_description() {
             wanted.into_iter().collect::<Vec<_>>(),
             "{note}"
         );
+    }
+}
+
+/// linkding fills only the description itself, so whatever is in `notes` is a note, and a star
+/// with one gets no other beside it.
+#[tokio::test]
+async fn cleanup_github_adds_no_note_beside_one_in_the_field_no_longer_in_use() {
+    const URL: &str = "https://github.com/o/r";
+    use NoteField::{Description, Notes};
+    let github = MockServer::start().await;
+    let repo = json!({ "full_name": "o/r", "html_url": URL });
+    for (path, body) in [("/repos/o/r", &repo), ("/user/starred", &json!([]))] {
+        Mock::given(wiremock::matchers::path(path))
+            .respond_with(json_answer(200, body))
+            .mount(&github)
+            .await;
+    }
+    let config = crate::github::GitHubConfig::default();
+    let client =
+        crate::github::GitHubClient::with_base_url("t".into(), config.clone(), github.uri());
+    for (field, notes, description, wanted) in [
+        (Description, "my words", "", None),
+        (Notes, "", "> a quote\n\nmy words", None),
+        (Notes, "", "<blockquote>a quote</blockquote> my words", None),
+        (Description, "", "", Some(json!({ "description": URL }))),
+        (
+            Description,
+            URL,
+            "",
+            Some(json!({ "description": URL, "notes": "" })),
+        ),
+        (Notes, "", "a page's own", Some(json!({ "notes": URL }))),
+        (
+            Notes,
+            "",
+            URL,
+            Some(json!({ "description": "", "notes": URL })),
+        ),
+    ] {
+        let texts = json!({ "notes": notes, "description": description });
+        let fake = Fake::holding(vec![with(held(1, URL), &texts)]).await;
+        let store = fake.client_with(notes_kept(field, QuoteStyle::Markdown));
+        let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
+        let store = CleanupStore::new(&store, AccountView::new(bookmarks), WriteMode::Live);
+        let accounts = std::slice::from_ref(&config);
+        let dates = crate::timefmt::DateOpts {
+            use_post_date: false,
+            max_age_days: 1,
+            stale_to_now: false,
+        };
+
+        let run = crate::github::cleanup::run(&store, &client, dates, accounts);
+        naming_destination(LABEL, run).await.unwrap();
+
+        let wanted = wanted.map(|sent| format!("PATCH 1 {sent}"));
+        let wanted: Vec<_> = wanted.into_iter().collect();
+        assert_eq!(fake.changes(), wanted, "{field:?} {texts}");
     }
 }
 
@@ -1048,6 +1340,209 @@ async fn a_merge_loses_nothing_a_user_does_meanwhile() {
     }
     let every_kind = ["GET", "PATCH", "DELETE"].map(str::to_owned);
     assert_eq!(unguarded, every_kind.into());
+}
+
+/// What a user does to a bookmark while the run converts its note from `notes` to
+/// `description`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewording {
+    AddToTheNote,
+    ReplaceTheNote,
+    FillTheOtherField,
+    Delete,
+}
+
+impl Rewording {
+    const ALL: [Self; 4] = [
+        Self::AddToTheNote,
+        Self::ReplaceTheNote,
+        Self::FillTheOtherField,
+        Self::Delete,
+    ];
+
+    fn with(self, held: &mut Held) {
+        let Some(bookmark) = held.at(1) else {
+            return;
+        };
+        let note_at = ["notes", "description"].into_iter().find(|field| {
+            let text = bookmark[*field].as_str().unwrap();
+            text.contains("own")
+        });
+        let note_at = note_at.unwrap();
+        match self {
+            Self::AddToTheNote => {
+                let note = bookmark[note_at].as_str().unwrap();
+                bookmark[note_at] = json!(format!("{note}\n\nmine"));
+            }
+            Self::ReplaceTheNote => bookmark[note_at] = json!("mine"),
+            Self::FillTheOtherField => {
+                let other = if note_at == "notes" {
+                    "description"
+                } else {
+                    "notes"
+                };
+                bookmark[other] = json!("mine");
+            }
+            Self::Delete => held.bookmarks.clear(),
+        }
+    }
+}
+
+/// How often `text` is a paragraph of either field of a bookmark held.
+fn times_held(held: &Held, text: &str) -> usize {
+    let fields = held.bookmarks.iter().flat_map(|held| {
+        ["notes", "description"].map(|field| held[field].as_str().unwrap().to_owned())
+    });
+    fields
+        .map(|field| field.split("\n\n").filter(|part| *part == text).count())
+        .sum()
+}
+
+/// A user rewords the bookmark before each request of a conversion, some of them right after a
+/// 502 or an answer that was lost, and a second run follows. Only what is done between the
+/// last look and the PATCH is unguarded.
+#[tokio::test]
+async fn a_conversion_loses_and_doubles_nothing_a_user_writes_meanwhile() {
+    const HTML: &str = "<blockquote>own</blockquote>";
+    let conversions = [
+        ((NoteField::Description, QuoteStyle::Markdown), "> own"),
+        ((NoteField::Description, QuoteStyle::Html), "> own"),
+        ((NoteField::Notes, QuoteStyle::Markdown), HTML),
+    ];
+    let mut unguarded = HashSet::new();
+    let mut reworded = 0;
+    for ((field, style), note) in conversions {
+        let fake = Fake::holding(Vec::new()).await;
+        let clean = async || {
+            let client = fake.client_with(notes_kept(field, style));
+            let run = Box::pin(clean_with(&client, &Owns(HTML), WriteMode::Live));
+            let (outcome, _) = crate::http::recording_waits(run).await;
+            assert!(!outcome.gave_up);
+        };
+        for (rewording, fault) in Rewording::ALL
+            .into_iter()
+            .flat_map(|rewording| [None, Some(false), Some(true)].map(|fault| (rewording, fault)))
+        {
+            for index in 0.. {
+                let before = index + usize::from(fault.is_some());
+                *fake.held.lock().unwrap() = Held {
+                    bookmarks: vec![with(held(1, A), &json!({ "notes": note }))],
+                    faults: fault
+                        .map(|made| Fault::at(index, made))
+                        .into_iter()
+                        .collect(),
+                    interloper: Some((before, Box::new(move |held| rewording.with(held)))),
+                    ..Held::default()
+                };
+                clean().await;
+                let (was_reworded, is_moment) = {
+                    let held = fake.held.lock().unwrap();
+                    let next = held.requests.get(before);
+                    let is_moment = next.is_some_and(|next| next.starts_with("PATCH"));
+                    (held.interloper.is_none(), is_moment)
+                };
+                if !was_reworded {
+                    break;
+                }
+                reworded += 1;
+                fake.held.lock().unwrap().faults.clear();
+                clean().await;
+
+                let held = fake.held.lock().unwrap();
+                let case = format!(
+                    "{rewording:?} before {before}, fault {fault:?}: {:?}, {:?}",
+                    held.requests, held.bookmarks
+                );
+                let own = times_held(&held, "> own") + times_held(&held, HTML);
+                let mine = times_held(&held, "mine");
+                let wanted = match rewording {
+                    Rewording::AddToTheNote | Rewording::FillTheOtherField => (1, 1),
+                    Rewording::ReplaceTheNote => (0, 1),
+                    Rewording::Delete => (0, 0),
+                };
+                if is_moment {
+                    if (own, mine) != wanted {
+                        unguarded.insert(format!("{rewording:?}"));
+                    }
+                    assert!(own <= 1 && mine <= 1, "{case}");
+                    continue;
+                }
+                assert_eq!((own, mine), wanted, "{case}");
+            }
+        }
+    }
+    assert!(reworded > 40, "{reworded}");
+    let edits = [
+        Rewording::AddToTheNote,
+        Rewording::ReplaceTheNote,
+        Rewording::FillTheOtherField,
+    ];
+    assert_eq!(unguarded, edits.map(|edit| format!("{edit:?}")).into());
+}
+
+/// An answer that was lost, or an outage from any request on, leaves each note in one place,
+/// and the next run that works converts the rest.
+#[tokio::test]
+async fn an_outage_amid_conversions_leaves_each_note_once_and_the_next_run_ends_them() {
+    const HTML: &str = "<blockquote>own</blockquote>";
+    let bookmarks: Vec<Value> = (1..=6)
+        .map(|id| {
+            with(
+                held(id, &format!("https://a.example/{id}")),
+                &json!({ "notes": "> own" }),
+            )
+        })
+        .collect();
+    let settings = || notes_kept(NoteField::Description, QuoteStyle::Markdown);
+    let is_converted = |held: &Value| held["description"] == "> own" && held["notes"] == "";
+    for (from, fault) in (0..12).flat_map(|from| {
+        [
+            Fault::lost("PATCH", 1),
+            Fault::lost("PATCH", usize::MAX),
+            Fault::unmade("", usize::MAX),
+        ]
+        .map(|fault| (from, fault))
+    }) {
+        let fake = Fake::new(Held {
+            bookmarks: bookmarks.clone(),
+            interloper: Some((from, Box::new(move |held| held.faults.push(fault)))),
+            ..Held::default()
+        })
+        .await;
+        let clean = async || {
+            let client = fake.client_with(settings());
+            let run = Box::pin(clean_with(&client, &Owns(HTML), WriteMode::Live));
+            crate::http::recording_waits(run).await.0
+        };
+        let interrupted = clean().await;
+        assert_eq!(interrupted.refused, 0, "{from} {fault:?}");
+        {
+            let mut held = fake.held.lock().unwrap();
+            assert!(held.interloper.is_none());
+            assert_eq!(
+                times_held(&held, "> own"),
+                6,
+                "{from} {fault:?} {:?}",
+                held.bookmarks
+            );
+            held.faults.clear();
+        }
+
+        let outcome = clean().await;
+
+        assert_eq!(
+            (outcome.refused, outcome.write_failed),
+            (0, 0),
+            "{from} {fault:?}"
+        );
+        let held = fake.held.lock().unwrap();
+        assert!(
+            held.bookmarks.iter().all(is_converted),
+            "{:?}",
+            held.bookmarks
+        );
+        assert_eq!(times_held(&held, "> own"), 6);
+    }
 }
 
 /// linkding makes a page copy from the bookmark as it was at the start, and ends by saving

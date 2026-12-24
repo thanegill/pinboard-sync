@@ -90,6 +90,13 @@ pub trait CleanupPass {
     /// (for a merge, by [`merge_bookmarks`]'s rules). The driver skips a plan that matches
     /// `bookmark`, so a pass needn't check for changes.
     async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError>;
+
+    /// The note the tool would write for `bookmark` today, or `None` when the pass can't say:
+    /// how a store tells the tool's note from the user's before it converts one
+    /// ([`BookmarkStore::may_convert`]). Asked after [`Self::plan`], from what that read.
+    async fn own_note(&self, _bookmark: &Bookmark) -> Option<String> {
+        None
+    }
 }
 
 /// What one pass did, `plan_failed` (the source not answering) kept apart from
@@ -487,7 +494,12 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
             }
         };
 
-        planned.note = store.planned_note(bookmark, planned.note);
+        let own = if store.may_convert(bookmark) {
+            pass.own_note(&shown).await
+        } else {
+            None
+        };
+        planned.note = store.planned_note(bookmark, planned.note, own.as_deref());
         planned.timestamp = dates.cleanup_date(planned.timestamp, now, bookmark.timestamp);
 
         // Cleanup never re-shapes privacy, so a plan can't flip it.
@@ -792,8 +804,12 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
             let stays =
                 self.residents.contains_key(key) || incumbent_of(&groups[key], key).is_some();
             let members = groups[key].iter();
-            let movers: Vec<&Url> = members.map(|member| &member.stored.url).collect();
-            let candidates = if stays { vec![*key] } else { movers.clone() };
+            let movers: Vec<Member<'p>> = members.copied().collect();
+            let candidates = if stays {
+                vec![*key]
+            } else {
+                movers.iter().map(|member| &member.stored.url).collect()
+            };
             let mut objections = Vec::new();
             for (index, into) in candidates.into_iter().enumerate() {
                 let found = self.objections(&movers, into, key).await;
@@ -839,15 +855,18 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
     /// why, or the error that left it open.
     async fn objections(
         &self,
-        movers: &[&Url],
+        movers: &[Member<'_>],
         into: &Url,
         target: &Url,
     ) -> Vec<(Url, Result<String>)> {
         let mut objections = Vec::new();
-        for mover in movers.iter().filter(|mover| **mover != into) {
-            let objection = self.store.absorb_objection(mover, into, target).await;
+        for Member { stored, planned } in movers.iter().filter(|mover| mover.stored.url != *into) {
+            let objection = self
+                .store
+                .absorb_objection(&stored.url, &planned.note, into, target)
+                .await;
             if let Some(why) = objection.transpose() {
-                objections.push(((*mover).clone(), why));
+                objections.push((stored.url.clone(), why));
             }
         }
         objections
@@ -1242,9 +1261,11 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
         let delete_old = planned.url != original.url && self.deletes(&original.url);
 
         if self.mode.is_dry_run() {
+            let moved = self.store.moves_note(original, &planned.note);
             let lines = changes
                 .iter()
-                .map(|(label, value)| preview::field(label, value));
+                .map(|(label, value)| preview::field(label, value))
+                .chain(moved.map(moved_line));
             emit_preview(&mut self.outcome.preview, &original.url, lines);
         }
 
@@ -1341,7 +1362,11 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
 
         if self.mode.is_dry_run() {
             let moves_first = stays_at.is_none() && !self.store.overwrites();
-            let lines = merge_preview(merged, rewrite, unarchives, &old_urls, moves_first);
+            let mut stored = group.iter().map(|member| member.stored);
+            let moved = stays_at
+                .or_else(|| stored.find(|stored| old_urls.first() == Some(&&stored.url)))
+                .and_then(|stays| self.store.moves_note(stays, &merged.note));
+            let lines = merge_preview(merged, rewrite, moved, unarchives, &old_urls, moves_first);
             emit_preview(&mut self.outcome.preview, target, lines);
         }
 
@@ -1405,11 +1430,17 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
     }
 }
 
-/// The lines a dry run shows for a merge. `moves_first` says that the first of `old_urls` is
-/// moved to the target, not deleted.
+/// The line a dry run shows for a write that moves a note between the store's fields.
+fn moved_line([from, to]: [&str; 2]) -> String {
+    preview::detail(format!("move the note from {from} to {to}"))
+}
+
+/// The lines a dry run shows for a merge. `moved` has the fields for [`moved_line`], and
+/// `moves_first` says that the first of `old_urls` is moved to the target, not deleted.
 fn merge_preview(
     merged: &Bookmark,
     rewrite: bool,
+    moved: Option<[&str; 2]>,
     unarchives: bool,
     old_urls: &[&Url],
     moves_first: bool,
@@ -1427,6 +1458,7 @@ fn merge_preview(
         lines.push(preview::field("public", merged.public));
         lines.push(preview::field("toread", merged.read_later));
     }
+    lines.extend(moved.map(moved_line));
     if unarchives {
         lines.push(preview::detail("unarchive"));
     }
@@ -1745,7 +1777,20 @@ fn merge_members<'p, S: BookmarkStore>(
         active
     });
     let lead_note = lead.note.clone();
-    let mut merged = merge_bookmarks(lead, &rest);
+    let mut noted = lead_note.clone();
+    let rest: Vec<Bookmark> = rest
+        .into_iter()
+        .map(|other| {
+            let note = store.note_to_merge(&other.note, &noted);
+            noted.push_str("\n\n");
+            noted.push_str(&note);
+            Bookmark {
+                note,
+                ..other.clone()
+            }
+        })
+        .collect();
+    let mut merged = merge_bookmarks(lead, &rest.iter().collect::<Vec<_>>());
     if survivor.is_none() {
         // None is stored at the target to keep its own, but the archived ones still don't
         // decide the date and flag of an active one.

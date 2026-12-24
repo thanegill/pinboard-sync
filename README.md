@@ -233,7 +233,8 @@ the first run fills it with everything the sources list. To try it on its own fi
   there while the writes are going on, `sync` can only report that it was replaced.
 - **Notes** go in linkding's Markdown notes, with quotes as `>` lines. `note_field =
   "description"` puts them in the plain text under the title, and `quote_style = "html"`
-  keeps `<blockquote>`. linkding doesn't render a fenced code block inside a quote.
+  keeps `<blockquote>`. linkding doesn't render a fenced code block inside a quote. After
+  a change to either, `cleanup` [converts the notes](#on-linkding) already there.
 - **`public`** marks the bookmark as shared, and **`toread`** as unread. Both are off by
   default. Sharing does nothing until the user turns it on in linkding's settings; it is
   then with the server's other users, or, with public sharing on too, with anyone, logged
@@ -326,13 +327,14 @@ sync reading that far back re-adds the story at the old URL, and the next
 
 - **A bookmark keeps its identity.** Moving one to a new URL changes only the URL, so its
   page copies, date and everything else stay. The one of `notes` and `description` that
-  `note_field` doesn't name is never written.
+  `note_field` doesn't name is never written, except to clear it when the note moves out.
 - **Archived bookmarks** are cleaned up like any other. When an archived and an active one
   merge, the active one's title, note, date and unread state lead, and the result is active.
 - **A merge is refused** when the bookmark it would delete has saved page copies or uploaded
   files, or text in the field `cleanup` doesn't write, such as a description linkding
-  fetched. When several move to a new URL and one of them can take in the rest without such
-  a loss, that one is kept. Merge the others by hand.
+  fetched. The tool's own note there is merged like any other. When several move to a new URL
+  and one of them can take in the rest without such a loss, that one is kept. Merge the
+  others by hand.
 - **A merge waits for a page copy** linkding has yet to finish of the bookmark that is kept,
   since linkding ends one by saving the bookmark as it was before. The next run merges them.
   If the log names the same bookmark on every run, the copy is stuck: remove it in linkding.
@@ -350,10 +352,22 @@ sync reading that far back re-adds the story at the old URL, and the next
   either, so `cleanup github` leaves such a note alone, and with it a star's date and a
   gist's title. So a description `sync` saved with `quote_style = "markdown"`, the default,
   doesn't follow later changes on GitHub. One saved as `<blockquote>` does, but with that
-  setting only once, as the refresh writes it as `>`. With `quote_style = "html"` it keeps
-  following them, as on Pinboard.
-- **Quotes stay as they are.** `cleanup` knows its own notes with `>` or `<blockquote>`, and
-  writes `quote_style` only where it writes new text.
+  setting only until the next `cleanup`, which writes it as `>`. With `quote_style = "html"`
+  it keeps following them, as on Pinboard.
+- **A changed `note_field` or `quote_style` converts the tool's own notes:** those that say
+  exactly what `sync` would write today. Every other stays as it is and where it is: one you
+  added to, or one whose source has since been edited or deleted. With text in both fields
+  nothing is moved between them, but a note in the one in use still has its quotes changed.
+  A dry run shows each conversion:
+
+  ```console
+  $ pinboard-sync cleanup --all --destination linkding --dry-run
+  [dry-run] https://github.com/o/repo
+            notes -> > A fast tool
+            move the note from notes to description
+  ```
+
+  Here `note_field` is now `"description"`: `notes ->` is the note, whichever field it is in.
 - **URLs that differ only as linkding ignores**, by the host's case, a trailing slash or the
   order of the query, count as the same, so `cleanup` doesn't change one into the other.
   Where the target is held under a rarer spelling, such as `https://example.com:443/`,

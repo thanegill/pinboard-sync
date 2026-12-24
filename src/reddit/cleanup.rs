@@ -19,7 +19,7 @@ use crate::htmltext::collapse_whitespace;
 use crate::keys::RedditKeys;
 use crate::reddit::model::{
     cased_subreddit, created_at, unwrap_over18, RedditConfig, RedditKind, RedditListingEntry,
-    RedditSavedItem,
+    RedditSavedItem, THREAD,
 };
 use crate::reddit::PostInfo;
 use crate::secrets::SecretSpec;
@@ -280,6 +280,26 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
             read_later: bookmark.read_later,
         }))
     }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        let url = self.opts.natural_url(&bookmark.url);
+        let note = &self.info.items.get(&own_fullname(&url)?)?.note;
+        let is_threaded = !is_comment_url(&url) || note.starts_with(THREAD);
+        let thread = bookmark.note.lines().next();
+        let parts = thread
+            .filter(|line| !is_threaded && links_thread_of(line, &url))
+            .into_iter()
+            .chain((!note.is_empty()).then_some(note.as_str()));
+        Some(parts.collect::<Vec<_>>().join("\n\n"))
+    }
+}
+
+/// Whether `line` is the [`THREAD`] line of the comment at `url`, linking the post it is on.
+fn links_thread_of(line: &str, url: &Url) -> bool {
+    line.strip_prefix(THREAD)
+        .filter(|link| !link.contains(char::is_whitespace))
+        .and_then(|link| Url::parse(link).ok())
+        .is_some_and(|link| !is_comment_url(&link) && post_fullname(&link) == post_fullname(url))
 }
 
 /// The `/api/info` data for every post the bookmarks reference, and each bookmark's own

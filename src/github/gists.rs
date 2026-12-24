@@ -232,6 +232,9 @@ impl GitHubGist {
     }
 }
 
+/// What starts the line of a gist's note that names its files.
+pub const FILES: &str = "Files: ";
+
 /// A gist's notes, for sync and cleanup alike: its `description` in a `<blockquote>`, which
 /// Pinboard renders, then a `Files:` line.
 pub fn gist_note<'a>(
@@ -244,7 +247,7 @@ pub fn gist_note<'a>(
             .map(str::trim)
             .filter(|description| !description.is_empty())
             .map(blockquote),
-        (!files.is_empty()).then(|| format!("Files: {}", files.join(", "))),
+        (!files.is_empty()).then(|| format!("{FILES}{}", files.join(", "))),
     ];
     parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")
 }

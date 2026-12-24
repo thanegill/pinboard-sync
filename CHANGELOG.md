@@ -45,6 +45,8 @@ All notable changes to this project are documented here. The format is based on
 - `sync` no longer loses the bookmarks a failing Pinboard didn't take: it retries a
   failure right after the next success, and after three in a row goes on only if Pinboard
   takes the newest one.
+- `cleanup` no longer repeats a note's text when it merges two bookmarks whose notes differ
+  only in their line ends, as after saving one in a browser.
 
 ## [0.7.0] - 2026-11-11
 

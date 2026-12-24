@@ -6,7 +6,7 @@ pub mod backup_jobs;
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use log::error;
 use url::Url;
 
@@ -17,6 +17,7 @@ use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccoun
 use crate::destination::OpenDestination;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
+use crate::log_context::{expect_source, naming_source, naming_source_sync};
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
 use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretSpec};
@@ -68,12 +69,10 @@ pub fn build_every<A: SourceAccount, T>(
 ) -> Built<T> {
     let mut every = Built::none();
     for account in A::configured(config) {
-        match build(Some(account), overrides, config) {
+        let label = source_label(Some(account));
+        match naming_source_sync(&label, || build(Some(account), overrides, config)) {
             Ok(target) => every.targets.push(target),
-            Err(reason) => every.skipped.push(SkippedTarget {
-                label: job_label(Some(account)),
-                reason,
-            }),
+            Err(reason) => every.skipped.push(SkippedTarget { label, reason }),
         }
     }
     every
@@ -100,7 +99,10 @@ pub fn build_selected<A: SourceAccount, T>(
         }
         Selection::One(name) => {
             let account = config::select_account(accounts, name)?;
-            Ok(Built::one(build(account, overrides, config)?))
+            let label = source_label(account);
+            naming_source_sync(&label, || build(account, overrides, config))
+                .map(Built::one)
+                .context(label)
         }
     }
 }
@@ -173,7 +175,7 @@ impl SyncOverrides {
 /// each destination completes.
 pub struct SyncJob {
     pub client: SourceClient,
-    /// Human label for logs, e.g. `reddit[alice]`.
+    /// [`source_label`], for logs.
     pub label: String,
     pub hook: Option<String>,
     pub settings: SourceTiers,
@@ -192,24 +194,21 @@ impl SyncJob {
             .iter()
             .all(|destination| self.settings.on(&destination.tiers).limit() == SyncLimit::Auto);
         if !incremental {
-            return self.client.fetch().await;
+            return naming_source(&self.label, self.client.fetch()).await;
         }
         let synced_keys = destinations
             .iter()
             .map(|destination| self.client.synced_keys(&destination.bookmarks))
             .reduce(|everywhere, keys| &everywhere & &keys)
             .unwrap_or_default();
-        self.client.fetch_incremental(&synced_keys).await
+        naming_source(&self.label, self.client.fetch_incremental(&synced_keys)).await
     }
 }
 
-/// `source[account]`, or `source[default]` for the implicit CLI account.
-fn job_label<A: SourceAccount>(account: Option<&A>) -> String {
-    format!(
-        "{}[{}]",
-        A::SOURCE,
-        account.and_then(|a| a.account_name()).unwrap_or("default")
-    )
+/// `reddit[alice]`, or `reddit` for an account with no name, as the implicit CLI one: what
+/// a destination's label is made like.
+pub fn source_label<A: config::Account>(account: Option<&A>) -> String {
+    config::account_label(A::SOURCE, account.and_then(A::account_name))
 }
 
 /// One of the source clients, behind the `Source` port so `--all` fetches them
@@ -222,6 +221,7 @@ pub enum SourceClient {
 
 impl Source for SourceClient {
     async fn fetch(&self) -> Result<Vec<BookmarkDraft>, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.fetch().await,
             Self::GitHub(c) => c.fetch().await,
@@ -233,6 +233,7 @@ impl Source for SourceClient {
         &self,
         synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.fetch_incremental(synced_keys).await,
             Self::GitHub(c) => c.fetch_incremental(synced_keys).await,
@@ -243,6 +244,7 @@ impl Source for SourceClient {
 
 impl BackupSource for SourceClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.dump().await,
             Self::GitHub(c) => c.dump().await,
@@ -377,7 +379,7 @@ pub fn build_job<A: SourceAccount>(
 ) -> Result<SyncJob> {
     Ok(SyncJob {
         client: A::client(account, overrides, config)?,
-        label: job_label(account),
+        label: source_label(account),
         hook: A::hook(account, overrides.on_auth_failure.clone(), config),
         settings: SourceTiers::new((&overrides.flags).into(), account, config),
     })
@@ -441,13 +443,13 @@ impl AllRun {
         }
     }
 
-    /// Count each skipped target as failed, logged as `<label> <what>: <reason>`; returns
+    /// Count each skipped target as failed, logged as `<label>: <what>: <reason>`; returns
     /// the skipped labels.
     pub fn record_skipped(&mut self, skipped: Vec<SkippedTarget>, what: &str) -> Vec<String> {
         skipped
             .into_iter()
             .map(|target| {
-                let reason = target.reason.context(format!("{} {what}", target.label));
+                let reason = target.reason.context(format!("{}: {what}", target.label));
                 self.record(&target.label, Err(reason));
                 target.label
             })

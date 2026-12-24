@@ -156,7 +156,7 @@ impl GitHubGist {
             |owner| format!("https://{GIST_HOST}/{owner}/{}", self.id),
         );
         Url::parse(&canonical)
-            .map_err(|e| warn!("skipping github gist with unparseable URL {canonical}: {e}"))
+            .map_err(|e| warn!("skipping a gist with unparseable URL {canonical}: {e}"))
             .ok()
     }
 

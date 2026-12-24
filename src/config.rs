@@ -933,10 +933,8 @@ impl From<&HackerNewsAccount> for HackerNewsConfig {
 }
 
 impl PinboardAccount {
-    /// Without the entry's name, which a destination's log lines have ([`crate::log_context`]).
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: None,
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -956,10 +954,8 @@ impl LinkdingAccount {
     /// The name of an entry that has none of its own.
     pub const KIND: &'static str = "linkding";
 
-    /// Without the entry's name, which a destination's log lines have ([`crate::log_context`]).
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: None,
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -987,7 +983,6 @@ impl LinkdingAccount {
 impl RedditAccount {
     pub fn username_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.username.as_deref(),
             env: self.username_env.as_deref(),
             file: self.username_file.as_deref(),
@@ -996,7 +991,6 @@ impl RedditAccount {
 
     pub fn cookie_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.cookie.as_deref(),
             env: self.cookie_env.as_deref(),
             file: self.cookie_file.as_deref(),
@@ -1007,7 +1001,6 @@ impl RedditAccount {
 impl GitHubAccount {
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -1018,7 +1011,6 @@ impl GitHubAccount {
 impl HackerNewsAccount {
     pub fn username_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.username.as_deref(),
             env: self.username_env.as_deref(),
             file: self.username_file.as_deref(),

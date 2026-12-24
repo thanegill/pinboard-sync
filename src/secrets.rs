@@ -38,8 +38,6 @@ impl SecretRung {
 /// [`SecretSpec::check`] enforces.
 #[derive(Clone, Copy, Default)]
 pub struct SecretSetting<'a> {
-    /// The account's name, for a warning to tell it from the source's others.
-    pub account: Option<&'a str>,
     pub inline: Option<&'a str>,
     /// The name of the environment variable holding it.
     pub env: Option<&'a str>,
@@ -54,13 +52,6 @@ impl SecretSetting<'_> {
             .into_iter()
             .flatten()
             .count()
-    }
-
-    /// " (account `x`)" to end a warning with, or nothing for an account with no name.
-    fn of_account(&self) -> String {
-        self.account
-            .map(|name| format!(" (account `{name}`)"))
-            .unwrap_or_default()
     }
 }
 
@@ -267,7 +258,7 @@ impl SecretSpec {
         let secret = self.resolve(flag, setting);
         if secret.is_none() {
             if let Some(hint) = self.retired_hint(setting) {
-                warn!("no {}{}: {hint}", self.what, setting.of_account());
+                warn!("no {}: {hint}", self.what);
             }
         }
         secret
@@ -278,9 +269,8 @@ impl SecretSpec {
             let value = env_var(name).filter(|value| is_nonblank(value));
             if value.is_none() {
                 warn!(
-                    "the variable that {} names is not set, or is blank{}",
-                    self.config_env,
-                    setting.of_account()
+                    "the variable that {} names is not set, or is blank",
+                    self.config_env
                 );
             }
             value
@@ -288,11 +278,7 @@ impl SecretSpec {
         let read = |path| {
             let secret = read_file_secret(path);
             if let Err(problem) = &secret {
-                warn!(
-                    "{} names a file that {problem}{}",
-                    self.config_file,
-                    setting.of_account()
-                );
+                warn!("{} names a file that {problem}", self.config_file);
             }
             secret.ok()
         };
@@ -571,7 +557,7 @@ mod tests {
         assert_eq!(
             resolve().await,
             [
-                "WARN no Reddit cookie (account `alt`): $REDDIT_COOKIE is set, but only read if the config says \
+                "WARN no Reddit cookie: $REDDIT_COOKIE is set, but only read if the config says \
               `cookie_env = \"REDDIT_COOKIE\"`"
             ]
         );
@@ -677,13 +663,11 @@ mod tests {
         for name in ["SECRET", "BLANK"] {
             assert_eq!(
                 warned(SecretSetting {
-                    account: Some("work"),
                     env: Some(name),
                     ..Default::default()
                 })
                 .await,
-                "WARN the variable that the config's `token_env` names is not set, or is blank \
-                 (account `work`)"
+                "WARN the variable that the config's `token_env` names is not set, or is blank"
             );
         }
         let misplaced = warned(SecretSetting {
@@ -712,12 +696,11 @@ mod tests {
         std::fs::write(&blank, " \n").unwrap();
         assert_eq!(
             warned(SecretSetting {
-                account: Some("work"),
                 file: blank.to_str(),
                 ..Default::default()
             })
             .await,
-            "WARN the config's `token_file` names a file that is empty (account `work`)"
+            "WARN the config's `token_file` names a file that is empty"
         );
     }
 

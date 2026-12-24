@@ -144,11 +144,11 @@ impl RedditSession {
             page += 1;
             if page > MAX_SAVED_PAGES {
                 warn!(
-                    "reddit saved for '{username}': hit the {MAX_SAVED_PAGES}-page cap; \
+                    "saved listing for '{username}': hit the {MAX_SAVED_PAGES}-page cap; \
                      stopping (some saved items may be missing)"
                 );
                 sink.mark_truncated(format!(
-                    "reddit saved listing stopped at the {MAX_SAVED_PAGES}-page cap"
+                    "saved listing stopped at the {MAX_SAVED_PAGES}-page cap"
                 ));
                 break;
             }
@@ -175,7 +175,7 @@ impl RedditSession {
                 serde_json::from_str(&body).context("parsing saved listing response")?;
             let got = listing.data.children.len();
             if on_page(listing.data.children).is_break() {
-                debug!("reddit saved for '{username}': page {page} has nothing new; stopping");
+                debug!("saved listing for '{username}': page {page} has nothing new; stopping");
                 break;
             }
 
@@ -183,7 +183,7 @@ impl RedditSession {
                 Some(a) if got > 0 => {
                     if !visited.insert(a.clone()) {
                         warn!(
-                            "reddit saved for '{username}': 'after' cursor looped back to \
+                            "saved listing for '{username}': 'after' cursor looped back to \
                              {a}; stopping"
                         );
                         break;
@@ -378,8 +378,8 @@ fn not_all_dropped(
 ) -> Result<Vec<BookmarkDraft>, SourceError> {
     if entry_count > 0 && drafts.is_empty() {
         return Err(anyhow::anyhow!(
-            "all {entry_count} saved reddit entries were dropped (none yielded a \
-             bookmark) — the saved-listing response shape may have changed"
+            "all {entry_count} saved entries were dropped (none yielded a \
+             bookmark) — the shape of Reddit's saved listing may have changed"
         )
         .into());
     }

@@ -54,7 +54,7 @@ struct PagedStream {
 /// bookmark by. The sort is pinned, not left to GitHub's default: the incremental read
 /// depends on newest-starred-first.
 const STARS: PagedStream = PagedStream {
-    label: "github starred",
+    label: "starred repos",
     raw_stream: PRIMARY_STREAM,
     path: "/user/starred",
     accept: "application/vnd.github.star+json",
@@ -68,7 +68,7 @@ const STARS: PagedStream = PagedStream {
 /// `/gists/starred`, with no documented sort: the incremental read assumes
 /// newest-starred-first, as every other stream lists.
 const STARRED_GISTS: PagedStream = PagedStream {
-    label: "github starred gists",
+    label: "starred gists",
     raw_stream: "gists",
     path: "/gists/starred",
     accept: "application/vnd.github+json",
@@ -205,7 +205,7 @@ impl GitHubRepo {
         let url = Url::parse(&self.html_url)
             .map_err(|e| {
                 warn!(
-                    "skipping github repo with unparseable URL {}: {e}",
+                    "skipping a repo with unparseable URL {}: {e}",
                     self.html_url
                 );
             })
@@ -301,7 +301,7 @@ fn permanent_refusal(
     body: &str,
 ) -> Option<&'static str> {
     if status == reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS {
-        return Some("is blocked (451)");
+        return Some("is blocked by GitHub (451)");
     }
     if status != reqwest::StatusCode::FORBIDDEN
         || rate_limit_message(status, headers, body).is_some()
@@ -314,7 +314,7 @@ fn permanent_refusal(
         .is_some_and(|value| value.trim_start().starts_with("required"));
     if sso_required {
         return Some(
-            "is behind an organization's SAML SSO, which the token isn't authorized for (403)",
+            "is behind a GitHub organization's SAML SSO, which the token isn't authorized for (403)",
         );
     }
     let blocked = serde_json::from_str::<serde_json::Value>(body).is_ok_and(|refusal| {
@@ -322,7 +322,7 @@ fn permanent_refusal(
             .get("block")
             .is_some_and(serde_json::Value::is_object)
     });
-    blocked.then_some("is blocked (403)")
+    blocked.then_some("is blocked by GitHub (403)")
 }
 
 /// The body of a refused response. On a 403 or 429 whose headers mark no rate limit the
@@ -348,7 +348,16 @@ pub struct Lookups {
     gists: Answers<GitHubGist>,
 }
 
-type Answers<T> = Rc<RefCell<HashMap<String, Option<T>>>>;
+type Answers<T> = Rc<RefCell<HashMap<String, Answer<T>>>>;
+
+#[derive(Clone)]
+enum Answer<T> {
+    Found(T),
+    /// A 404.
+    Gone,
+    /// The [`permanent_refusal`] of a thing that still exists.
+    Refused(&'static str),
+}
 
 /// Reads a user's stars and starred gists with a personal access token.
 pub struct GitHubClient {
@@ -360,6 +369,8 @@ pub struct GitHubClient {
     /// Only to [redact](crate::http::redact) it from a logged or quoted body.
     token: String,
     lookups: Lookups,
+    /// The endpoints whose refusal this client has logged.
+    logged_refusals: RefCell<HashSet<String>>,
 }
 
 impl GitHubClient {
@@ -401,6 +412,7 @@ impl GitHubClient {
             token_source: token.source,
             token: token.value,
             lookups: Lookups::default(),
+            logged_refusals: RefCell::default(),
         })
     }
 
@@ -451,7 +463,7 @@ impl GitHubClient {
         let endpoint = format!("{}/repos/{owner}/{name}", self.base);
         self.lookup(
             &self.lookups.repos,
-            "github repo",
+            "repo",
             &endpoint,
             &format!("{owner}/{name}"),
             "its stored title, notes and tags",
@@ -464,7 +476,7 @@ impl GitHubClient {
         let endpoint = format!("{}/gists/{id}", self.base);
         self.lookup(
             &self.lookups.gists,
-            "github gist",
+            "gist",
             &endpoint,
             id,
             "its stored URL, title, notes and tags",
@@ -472,7 +484,9 @@ impl GitHubClient {
         .await
     }
 
-    /// [`Self::ask`], unless `answers` holds what it told a client sharing the [`Lookups`].
+    /// [`Self::ask`], unless `answers` holds what it told a client sharing the [`Lookups`]. A
+    /// refusal is logged once by each client, as each is for another destination, naming
+    /// `subject` and what is `kept`.
     async fn lookup<T: serde::de::DeserializeOwned + Clone>(
         &self,
         answers: &Answers<T>,
@@ -482,38 +496,46 @@ impl GitHubClient {
         kept: &str,
     ) -> Result<Option<T>, SourceError> {
         let known = answers.borrow().get(endpoint).cloned();
-        if let Some(answer) = known {
-            return Ok(answer);
+        let answer = if let Some(answer) = known {
+            answer
+        } else {
+            let answer = self.ask::<T>(label, endpoint).await?;
+            let mut answers = answers.borrow_mut();
+            answers.insert(endpoint.to_owned(), answer.clone());
+            answer
+        };
+        match answer {
+            Answer::Found(found) => Ok(Some(found)),
+            Answer::Gone => Ok(None),
+            Answer::Refused(why) => {
+                let mut logged = self.logged_refusals.borrow_mut();
+                if logged.insert(endpoint.to_owned()) {
+                    warn!("{label} {subject} {why}; keeping {kept}");
+                }
+                Ok(None)
+            }
         }
-        let answer = self.ask::<T>(label, endpoint, subject, kept).await?;
-        let mut answers = answers.borrow_mut();
-        answers.insert(endpoint.to_owned(), answer.clone());
-        Ok(answer)
     }
 
-    /// GET `endpoint`, `None` for a 404 or a [`permanent_refusal`]. A refusal is logged,
-    /// naming `subject` and what is `kept`: unlike a 404, the thing still exists.
+    /// GET `endpoint`.
     async fn ask<T: serde::de::DeserializeOwned>(
         &self,
         label: &str,
         endpoint: &str,
-        subject: &str,
-        kept: &str,
-    ) -> Result<Option<T>, SourceError> {
+    ) -> Result<Answer<T>, SourceError> {
         let resp = self.http.send(label, || self.http.get(endpoint)).await?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(self.token_refused());
         }
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(Answer::Gone);
         }
         if !status.is_success() {
             let headers = resp.headers().clone();
             let body = refusal_body(label, resp).await?;
             if let Some(why) = permanent_refusal(status, &headers, &body) {
-                warn!("{label} {subject} {why}; keeping {kept}");
-                return Ok(None);
+                return Ok(Answer::Refused(why));
             }
             return Err(self.refusal_of(label, status, &headers, &body));
         }
@@ -521,7 +543,7 @@ impl GitHubClient {
             .json()
             .await
             .with_context(|| format!("parsing {label} response"))?;
-        Ok(Some(found))
+        Ok(Answer::Found(found))
     }
 
     /// [`Source::fetch`], pushing each page body to `sink`. With `synced_keys`, each stream
@@ -678,7 +700,7 @@ impl GitHubClient {
                 deserialize_lenient(elements, &format!("{label} element"), |count| {
                     SourceError::Other(anyhow::anyhow!(
                         "{label} page {page}: all {count} element(s) failed to \
-                         deserialize — the API response shape may have changed"
+                         deserialize — GitHub's response shape may have changed"
                     ))
                 })?;
             if on_page(items).is_break() {

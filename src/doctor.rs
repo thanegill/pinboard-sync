@@ -8,9 +8,9 @@ use anyhow::{bail, Result};
 use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::{Destination, TokenFlag};
-use crate::jobs::{build_job, SourceAccount, SyncOverrides};
+use crate::jobs::{build_job, source_label, SourceAccount, SyncOverrides};
 use crate::linkding::{Counts, LinkdingClient};
-use crate::log_context::naming_destination;
+use crate::log_context::{naming_destination, naming_source};
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
 
@@ -92,23 +92,22 @@ async fn check_pinboard(config: &Config) -> usize {
 
 /// Fetch each configured account through the real job builders, returning how many failed.
 async fn check_accounts<A: SourceAccount>(overrides: &SyncOverrides, config: &Config) -> usize {
-    let source = A::SOURCE;
     let accounts = A::configured(config);
     if accounts.is_empty() {
-        outln!("- {source} — no accounts configured");
+        outln!("- {} — no accounts configured", A::SOURCE);
         return 0;
     }
     let mut failed = 0;
     for account in accounts {
-        let name = account.account_name().unwrap_or("(unnamed)");
-        let result = match build_job(Some(account), overrides, config) {
-            Ok(job) => job.client.fetch().await.map_err(SourceError::into_anyhow),
-            Err(e) => Err(e),
+        let label = source_label(Some(account));
+        let fetch = async {
+            let job = build_job(Some(account), overrides, config)?;
+            job.client.fetch().await.map_err(SourceError::into_anyhow)
         };
-        match result {
-            Ok(items) => outln!("✓ {source} [{name}] — {} item(s)", items.len()),
+        match naming_source(&label, fetch).await {
+            Ok(items) => outln!("✓ {label} — {} item(s)", items.len()),
             Err(e) => {
-                outln!("✗ {source} [{name}] — {e:#}");
+                outln!("✗ {label} — {e:#}");
                 failed += 1;
             }
         }

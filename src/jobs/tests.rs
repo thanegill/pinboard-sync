@@ -175,7 +175,7 @@ fn build_all_jobs_isolates_a_failing_account() {
     let skipped: Vec<&str> = skipped.iter().map(|target| target.label.as_str()).collect();
     assert_eq!(
         skipped,
-        ["github[default]"],
+        ["github"],
         "the tokenless github account is skipped, not aborted"
     );
 }
@@ -238,6 +238,29 @@ fn a_variable_reaches_only_the_account_that_names_it() {
     assert_eq!(labels, ["github[work]"]);
     let skipped: Vec<&str> = built.skipped.iter().map(|t| t.label.as_str()).collect();
     assert_eq!(skipped, ["github[home]"]);
+}
+
+#[tokio::test]
+async fn one_account_that_cannot_be_built_is_named_in_its_warning_and_error() {
+    let config =
+        Config::parse("[[github]]\nname = \"work\"\ntoken_env = \"WORK_TOKEN\"\n").unwrap();
+    let build = async {
+        let one = Selection::One(Some("work"));
+        build_jobs::<GitHubAccount>(one, &SyncOverrides::default(), &config).err()
+    };
+    let (error, logs) = crate::test_support::capturing_logs(build).await;
+    let error = format!("{:#}", error.unwrap());
+    assert!(
+        error.starts_with("github[work]: missing GitHub token"),
+        "{error}"
+    );
+    assert_eq!(
+        logs,
+        [
+            "WARN github[work]: the variable that the config's `token_env` names is not set, or is \
+             blank"
+        ]
+    );
 }
 
 #[test]
@@ -312,7 +335,7 @@ async fn an_all_run_logs_each_failure_as_an_error() {
     let (failed, logs) = crate::test_support::capturing_logs(async {
         let mut run = AllRun::default();
         run.record("reddit[a]", Ok(()));
-        let error = anyhow::anyhow!("no token").context("github[a] could not be built");
+        let error = anyhow::anyhow!("no token").context("github[a]: could not be built");
         run.record("github[a]", Err(error));
         run.failed
     })
@@ -324,7 +347,7 @@ async fn an_all_run_logs_each_failure_as_an_error() {
         (&group.on, group.accounts.as_slice()),
         (&None, &["github[a]".to_owned()][..])
     );
-    assert_eq!(logs, ["ERROR github[a] could not be built: no token"]);
+    assert_eq!(logs, ["ERROR github[a]: could not be built: no token"]);
 }
 
 /// Every setting a secret is read from is one an operator can use, so a "missing X"

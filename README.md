@@ -145,11 +145,13 @@ run.
 ### Logging
 
 Progress goes to **stderr** at `info` (counts per account, source and run), so stdout
-stays clean for output like `--dry-run` listings. A line about a destination starts with its
-name, also when there is only one, so a line found on its own tells where it happened:
+stays clean for output like `--dry-run` listings. A line about a destination or a source's
+account starts with its name, also when there is only one, so a line found on its own tells
+where it happened. A line about both names the destination first:
 
 ```text
 INFO  linkding[home]: github[main]: fetched 10, 2 new after dedup
+ERROR reddit[alice]: saved listing returned 502 Bad Gateway
 ERROR pinboard: adding bookmark https://github.com/o/r: posts/add failed: item is invalid
 ```
 

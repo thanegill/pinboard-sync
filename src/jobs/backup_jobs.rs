@@ -2,6 +2,8 @@
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
 //! account selection and the secret ladder match, with Pinboard and linkding as more targets.
 
+use std::future::Future;
+
 use anyhow::{bail, Context, Result};
 use log::warn;
 
@@ -18,7 +20,9 @@ use crate::config::{
 use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
 use crate::linkding::LinkdingClient;
-use crate::log_context::{self, naming_destination_sync};
+use crate::log_context::{
+    expect_destination, naming_destination, naming_destination_sync, naming_source,
+};
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -30,6 +34,17 @@ pub struct BackupJob {
     pub hook: Option<String>,
 }
 
+impl BackupJob {
+    /// Run `work`, whose log lines are about this job's source account or destination.
+    pub async fn naming<T>(&self, work: impl Future<Output = T>) -> T {
+        if self.client.is_destination() {
+            naming_destination(&self.label, work).await
+        } else {
+            naming_source(&self.label, work).await
+        }
+    }
+}
+
 /// A backup target's client: a destination is no `Source`, so it can't join `SourceClient`.
 pub enum BackupClient {
     /// Boxed: a `SourceClient` is several times a `DestinationClient`'s size.
@@ -39,7 +54,7 @@ pub enum BackupClient {
 }
 
 impl BackupClient {
-    pub const fn is_destination(&self) -> bool {
+    const fn is_destination(&self) -> bool {
         match self {
             Self::Source(_) => false,
             Self::Destination(_) | Self::Linkding(_) => true,
@@ -50,7 +65,7 @@ impl BackupClient {
 impl BackupSource for BackupClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
         if self.is_destination() {
-            log_context::expect_destination();
+            expect_destination();
         }
         match self {
             Self::Source(c) => c.dump().await,
@@ -215,7 +230,7 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     // Never silent: an unprovisioned sops secret would quietly drop an account from a
     // nightly run that still exits 0. A failed target makes the manifest incomplete.
     for target in &built.skipped {
-        warn!("backup --all: {} is NOT in this snapshot", target.label);
+        warn!("{}: NOT in this `backup --all` snapshot", target.label);
     }
     plan.jobs.extend(built.targets);
     plan.skipped.extend(built.skipped);
@@ -328,6 +343,7 @@ fn build_destination_backup_job(
 mod tests {
     use super::*;
     use crate::cli::OutFlag;
+    use crate::log_context::expect_source;
     use crate::secrets::FakeSecretEnv;
 
     fn backup_all() -> BackupCmd {
@@ -357,6 +373,25 @@ mod tests {
         };
         let plan = build_backup_plan(backup_all(), &config).expect("plans");
         assert_eq!(plan.jobs[0].hook.as_deref(), Some("env-hook"));
+    }
+
+    #[tokio::test]
+    async fn a_job_names_its_account_as_the_source_or_destination_it_is() {
+        let config = Config::parse(
+            "[[reddit]]\nusername = \"alice\"\ncookie = \"reddit_session=x\"\n\
+             [[pinboard]]\ntoken = \"a:x\"\n\
+             [[linkding]]\nurl = \"http://127.0.0.1:1\"\ntoken = \"x\"\n",
+        )
+        .unwrap();
+        let plan = build_backup_plan(backup_all(), &config).expect("plans");
+        assert_eq!(plan.jobs.len(), 3);
+        for job in &plan.jobs {
+            let expect = match job.client {
+                BackupClient::Source(_) => expect_source,
+                BackupClient::Destination(_) | BackupClient::Linkding(_) => expect_destination,
+            };
+            job.naming(async { expect() }).await;
+        }
     }
 
     /// A source account that could not be built still makes it a run with sources, so a

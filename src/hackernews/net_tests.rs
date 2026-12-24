@@ -97,8 +97,7 @@ async fn fetch_errors_when_favorites_markup_breaks() {
         panic!("expected Other, got {err:?}");
     };
     assert!(
-        err.to_string()
-            .contains("hn favorites-comments for 'psophis'"),
+        err.to_string().contains("favorites-comments for 'psophis'"),
         "the error names the page whose markup broke: {err:#}"
     );
 }
@@ -370,7 +369,10 @@ async fn a_favorites_429_without_retry_after_is_not_retried() {
     let SourceError::Halted(Halt::RateLimited(message)) = err else {
         panic!("expected RateLimited, got {err:?}");
     };
-    assert!(message.contains("hn favorites"), "{message}");
+    assert!(
+        message.starts_with("Hacker News rate limit hit: favorites for"),
+        "{message}"
+    );
     assert!(message.contains("429"), "{message}");
 }
 
@@ -650,7 +652,7 @@ async fn algolia_item_error_quotes_a_capped_one_line_excerpt() {
         .unwrap_err();
     crate::test_support::assert_quotes_capped_excerpt(
         &err.to_string(),
-        "hn algolia returned 400 Bad Request",
+        "Algolia returned 400 Bad Request",
     );
 }
 
@@ -663,7 +665,7 @@ async fn algolia_url_search_error_quotes_a_capped_one_line_excerpt() {
         .unwrap_err();
     crate::test_support::assert_quotes_capped_excerpt(
         &err.to_string(),
-        "hn algolia url search returned 400 Bad Request",
+        "Algolia's URL search returned 400 Bad Request",
     );
 }
 
@@ -719,7 +721,7 @@ async fn a_favorites_page_cut_off_mid_body_is_a_read_error() {
     };
     let message = format!("{error:#}");
     assert!(
-        message.starts_with("reading hn favorites page 1: "),
+        message.starts_with("reading favorites page 1: "),
         "{message}"
     );
 }

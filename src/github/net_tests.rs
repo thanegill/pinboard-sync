@@ -110,10 +110,7 @@ async fn repo_error_quotes_a_capped_one_line_excerpt() {
     let client = github_client(&server);
 
     let err = client.repo("o", "r").await.unwrap_err();
-    assert_quotes_capped_excerpt(
-        &err.to_string(),
-        "github repo returned 422 Unprocessable Entity",
-    );
+    assert_quotes_capped_excerpt(&err.to_string(), "repo returned 422 Unprocessable Entity");
 }
 
 #[tokio::test]
@@ -128,7 +125,7 @@ async fn starred_error_quotes_a_capped_one_line_excerpt() {
     let client = github_client(&server);
 
     let err = client.fetch().await.unwrap_err();
-    assert_quotes_capped_excerpt(&err.to_string(), "github starred returned 404 Not Found");
+    assert_quotes_capped_excerpt(&err.to_string(), "starred repos returned 404 Not Found");
 }
 
 #[tokio::test]
@@ -836,11 +833,7 @@ async fn a_403_or_429_cut_off_mid_body_is_a_read_error() {
         })
         .await
         .0;
-        for (result, what) in
-            results
-                .into_iter()
-                .zip(["github repo", "github gist", "github starred"])
-        {
+        for (result, what) in results.into_iter().zip(["repo", "gist", "starred repos"]) {
             let Err(SourceError::Other(error)) = &result else {
                 panic!("{what} {status}: a cut-off body is a transient failure: {result:?}");
             };
@@ -901,7 +894,7 @@ async fn a_5xx_cut_off_mid_body_still_reports_its_status() {
     };
     let message = format!("{error:#}");
     assert!(
-        message.starts_with("github repo returned 502 Bad Gateway"),
+        message.starts_with("repo returned 502 Bad Gateway"),
         "{message}"
     );
 }

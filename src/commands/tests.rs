@@ -512,7 +512,7 @@ async fn backup_all_backs_up_the_rest_when_one_account_cannot_be_built() {
     let plan = build_backup_plan(parse_backup(&["--all"]), &config).expect("plans");
     let labels: Vec<&str> = plan.jobs.iter().map(|job| job.label.as_str()).collect();
     assert_eq!(labels, ["reddit[alice]", "pinboard"]);
-    assert_eq!(skipped_labels(&plan.skipped), ["github[default]"]);
+    assert_eq!(skipped_labels(&plan.skipped), ["github"]);
 
     // No jobs, so nothing is contacted: only the unbuilt target's accounting is under test.
     let scratch = crate::test_support::scratch_dir("backup-skipped-account");
@@ -520,11 +520,11 @@ async fn backup_all_backs_up_the_rest_when_one_account_cannot_be_built() {
     let result = back_up(Vec::new(), plan.skipped, &dir, WriteMode::Live).await;
 
     let err = result.expect_err("a skipped account fails the run");
-    assert_eq!(err.to_string(), "1 account(s) failed (github[default])");
+    assert_eq!(err.to_string(), "1 account(s) failed (github)");
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest["complete"], false);
-    assert_eq!(manifest["failed"], serde_json::json!(["github[default]"]));
+    assert_eq!(manifest["failed"], serde_json::json!(["github"]));
 }
 
 #[test]
@@ -577,7 +577,7 @@ async fn cleanup_refuses_a_zero_cap_with_stale_to_now_before_reading_pinboard() 
     };
     let both = ["--post-date-max-age-days", "0", "--cleanup-stale-to-now"];
     for source in ["github", "reddit", "hackernews"] {
-        let pass = format!("`cleanup {source}` on pinboard");
+        let pass = format!("pinboard: {source}: `cleanup {source}`");
         assert_eq!(
             cleanup_error("", &[&[source][..], &both].concat()).await,
             flags(&pass)
@@ -604,7 +604,7 @@ async fn cleanup_refuses_a_zero_cap_with_stale_to_now_before_reading_pinboard() 
                         [[hackernews]]\nusername = \"u\"\n";
     assert_eq!(
         cleanup_error(every_source, &[&["--all"][..], &both].concat()).await,
-        flags("`cleanup --all` (github pass) on pinboard")
+        flags("pinboard: github[a]: `cleanup --all`")
     );
     assert_eq!(
         cleanup_error(
@@ -613,7 +613,7 @@ async fn cleanup_refuses_a_zero_cap_with_stale_to_now_before_reading_pinboard() 
         )
         .await,
         refused(
-            "`cleanup --all` (reddit pass) on pinboard",
+            "pinboard: reddit[u]: `cleanup --all`",
             "`[defaults.reddit]`",
             "`--cleanup-stale-to-now`"
         )
@@ -636,13 +636,13 @@ async fn cleanup_refuses_a_bad_source_input_before_reading_pinboard() {
     // With no Pinboard token either, reaching `posts/all` first would fail on that token
     // instead, so each source's own error proves the rate-limited read was never made.
     for (argv, missing) in [
-        (&["github"][..], "missing GitHub token"),
-        (&["reddit"], "missing Reddit cookie"),
-        (&["reddit", "--no-nsfw"], "missing Reddit cookie"),
-        (&["reddit", "--no-titles"], "missing Reddit cookie"),
+        (&["github"][..], "github: missing GitHub token"),
+        (&["reddit"], "reddit: missing Reddit cookie"),
+        (&["reddit", "--no-nsfw"], "reddit: missing Reddit cookie"),
+        (&["reddit", "--no-titles"], "reddit: missing Reddit cookie"),
         (
             &["reddit", "--no-nsfw", "--no-titles", "--use-post-date"],
-            "missing Reddit cookie",
+            "reddit: missing Reddit cookie",
         ),
         (
             &["reddit", "--no-nsfw", "--no-titles"],
@@ -654,7 +654,25 @@ async fn cleanup_refuses_a_bad_source_input_before_reading_pinboard() {
     }
     assert_eq!(
         cleanup_error("", &["hackernews", "--tag-link", "find hn"]).await,
-        "`--tag-link` must not contain whitespace"
+        "hackernews: `--tag-link` must not contain whitespace"
+    );
+}
+
+#[tokio::test]
+async fn a_cleanup_that_cannot_be_built_names_its_account_in_the_warning() {
+    let config = "[[github]]\nname = \"work\"\ntoken_env = \"WORK_TOKEN\"\n";
+    let run = cleanup_error(config, &["github"]);
+    let (error, logs) = crate::test_support::capturing_logs(run).await;
+    assert!(
+        error.starts_with("github[work]: missing GitHub token"),
+        "{error}"
+    );
+    assert_eq!(
+        logs,
+        [
+            "WARN github[work]: the variable that the config's `token_env` names is not set, or is \
+             blank"
+        ]
     );
 }
 
@@ -784,12 +802,12 @@ async fn a_refused_cleanup_names_the_destination() {
     let one = "[[pinboard]]\nname = \"second\"\ncleanup_stale_to_now = true\n";
     let error = cleanup_error(one, &zero_cap).await;
     assert!(
-        error.starts_with("`cleanup hackernews` on pinboard[second] resolves"),
+        error.starts_with("pinboard[second]: hackernews: `cleanup hackernews` resolves"),
         "{error}"
     );
     let error = cleanup_error(&format!("[[pinboard]]\n{one}"), &zero_cap).await;
     assert!(
-        error.starts_with("`cleanup hackernews` on pinboard[second] resolves"),
+        error.starts_with("pinboard[second]: hackernews: `cleanup hackernews` resolves"),
         "{error}"
     );
 }

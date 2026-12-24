@@ -40,10 +40,10 @@ where
     use serde::de::Error as _;
 
     let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
-    crate::source::deserialize_lenient(raw, "reddit listing entry", |count| {
+    crate::source::deserialize_lenient(raw, "listing entry", |count| {
         D::Error::custom(format!(
-            "all {count} reddit listing child(ren) failed to deserialize — \
-             the API response shape may have changed"
+            "all {count} listing child(ren) failed to deserialize — \
+             Reddit's response shape may have changed"
         ))
     })
 }
@@ -182,8 +182,8 @@ impl RedditListingEntry {
         };
         let (Some(subreddit), Some(permalink)) = (fields.subreddit, fields.permalink) else {
             log::warn!(
-                "skipping reddit {wire_kind} entry: missing subreddit/permalink — \
-                 the Reddit response shape may have changed"
+                "skipping a {wire_kind} entry: missing subreddit/permalink — \
+                 Reddit's response shape may have changed"
             );
             return None;
         };
@@ -345,7 +345,7 @@ impl RedditSavedItem {
         let url = match Url::parse(&self.bookmark_url(&cfg.domain)) {
             Ok(url) => url,
             Err(e) => {
-                log::warn!("skipping reddit item {}: bad URL: {e}", self.fullname);
+                log::warn!("skipping item {}: bad URL: {e}", self.fullname);
                 return None;
             }
         };

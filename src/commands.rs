@@ -10,9 +10,7 @@ use crate::bookmark::{
     AccountState, AccountView, Bookmark, BookmarkStore, CleanupStore, WriteMode,
 };
 use crate::cli::{BackupCmd, CleanupCmd, CleanupSource, DateFlags, SyncCmd, SyncSource};
-use crate::config::{
-    Account as _, Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit,
-};
+use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
 use crate::destination::{Destination, DestinationClient, OpenDestination, TokenFlag};
 use crate::github::{GitHubClient, GitHubConfig, Lookups};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
@@ -20,10 +18,13 @@ use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
 use crate::jobs::backup_jobs::{build_backup_plan, BackupJob};
 use crate::jobs::{
-    build_all_jobs, build_jobs, AllRun, RepeatWith, Selection, SkippedTarget, SourceAccount,
-    SyncJob, SyncOverrides,
+    build_all_jobs, build_jobs, source_label, AllRun, RepeatWith, Selection, SkippedTarget,
+    SourceAccount, SyncJob, SyncOverrides,
 };
-use crate::log_context::{naming_destination, naming_destination_sync, on_destination};
+use crate::log_context::{
+    expect_source, naming_destination, naming_destination_sync, naming_source, naming_source_sync,
+    on_destination,
+};
 use crate::reddit::cleanup::RedditCleanupOverrides;
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditInfoClient;
@@ -188,7 +189,9 @@ async fn run_sync_jobs(
         match result {
             Ok(drafts) => per_job.push((job, drafts)),
             Err(e) => {
-                let error = handle_source_err(e, job.hook.as_deref()).context(job.label.clone());
+                let hook = job.hook.as_deref();
+                let error = naming_source_sync(&job.label, || handle_source_err(e, hook))
+                    .context(job.label.clone());
                 run.record(&job.label, Err(error));
             }
         }
@@ -247,12 +250,9 @@ fn new_drafts(
         &settings,
         now,
     );
-    info!(
-        "{}: fetched {}, {} new after dedup",
-        job.label,
-        drafts.len(),
-        new.len()
-    );
+    naming_source_sync(&job.label, || {
+        info!("fetched {}, {} new after dedup", drafts.len(), new.len());
+    });
     new
 }
 
@@ -284,13 +284,13 @@ async fn back_up(
     // Sequential, unlike `sync`: writes are local, so concurrency only adds API pressure
     // and interleaves the dry-run output.
     for job in &jobs {
-        info!("{}: backing up", job.label);
-        let dump = backup::run_job(&job.client, &job.stem, dir, mode);
-        let result = if job.client.is_destination() {
-            naming_destination(&job.label, dump).await
-        } else {
-            dump.await
+        let work = async {
+            info!("backing up");
+            backup::run_job(&job.client, &job.stem, dir, mode)
+                .await
+                .map_err(|e| handle_source_err(e, job.hook.as_deref()))
         };
+        let result = job.naming(work).await;
         match result {
             Ok(outcome) => {
                 // Recorded even when untrustworthy: it replaced these files either way, and
@@ -309,8 +309,7 @@ async fn back_up(
             }
             Err(e) => {
                 failed.push(job.label.clone());
-                let error = handle_source_err(e, job.hook.as_deref())
-                    .context(format!("{}: backing up", job.label));
+                let error = e.context(format!("{}: backing up", job.label));
                 run.record(&job.label, Err(error));
             }
         }
@@ -437,36 +436,31 @@ async fn run_cleanup_all(
     let lookups = Lookups::default();
     let built = [
         github.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 GitHubCleanup::build(account, None, dates, config, &lookups)
                     .map(CleanupPass::GitHub)
-            })
+            });
+            (target.label(), cleanup)
         }),
         reddit.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 RedditCleanup::build(account, RedditCleanupOverrides::default(), dates, config)
                     .map(CleanupPass::Reddit)
-            })
+            });
+            (target.label(), cleanup)
         }),
         hackernews.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 HackerNewsCleanup::build(account, HackerNewsCleanupOverrides::default(), dates)
                     .map(CleanupPass::HackerNews)
-            })
+            });
+            (target.label(), cleanup)
         }),
     ];
     let mut run = AllRun::default();
     let mut cleanups = Vec::new();
-    let sources = [
-        GitHubAccount::SOURCE,
-        RedditAccount::SOURCE,
-        HackerNewsAccount::SOURCE,
-    ];
-    for (source, cleanup) in sources.into_iter().zip(built) {
-        match cleanup.transpose() {
-            Ok(cleanup) => cleanups.extend(cleanup),
-            Err(e) => run.record(source, Err(e.context(format!("cleaning up {source}")))),
-        }
+    for (label, cleanup) in built.into_iter().flatten() {
+        run.record(&label, cleanup.map(|cleanup| cleanups.push(cleanup)));
     }
     let open = async |destination: &Destination| destination.open(TokenFlag::NotTaken).await;
     clean_up_all(destinations, open, &cleanups, run, mode).await
@@ -497,7 +491,7 @@ async fn clean_up_all(
                 break;
             }
             let result = cleanup.run(index, &open.label, &store).await;
-            run.record_on(Some(&open.label), cleanup.source, result);
+            run.record_on(Some(&open.label), &cleanup.label, result);
         }
     }
     run.finish()
@@ -541,7 +535,7 @@ async fn run_cleanup_source(
         if destinations.len() == 1 {
             return result;
         }
-        run.record_on(Some(&open.label), cleanup.source, result);
+        run.record_on(Some(&open.label), &cleanup.label, result);
     }
     run.finish()
 }
@@ -555,19 +549,26 @@ struct CleanupTarget<'a, A> {
 }
 
 impl<A: SourceAccount> CleanupTarget<'_, A> {
-    /// The pass for each destination, through `build_pass`.
+    fn label(&self) -> String {
+        source_label(self.account)
+    }
+
+    /// The pass for each destination, through `build_pass`, whose error names the account.
     fn build(
         &self,
         config: &Config,
         build_pass: impl Fn(Option<&A>, DateOpts) -> Result<CleanupPass>,
     ) -> Result<SourceCleanup> {
-        let passes = self
-            .dates
-            .iter()
-            .map(|dates| build_pass(self.account, *dates))
-            .collect::<Result<_>>()?;
+        let label = self.label();
+        let build_all = || {
+            self.dates
+                .iter()
+                .map(|dates| build_pass(self.account, *dates))
+                .collect::<Result<_>>()
+        };
+        let passes = naming_source_sync(&label, build_all).with_context(|| label.clone())?;
         Ok(SourceCleanup {
-            source: A::SOURCE,
+            label,
             hook: HookOnce::new(cleanup_hook(self.account, config)),
             passes,
         })
@@ -583,11 +584,12 @@ fn cleanup_target<'a, A: SourceAccount>(
     config: &Config,
 ) -> Result<CleanupTarget<'a, A>> {
     let tiers = SourceTiers::new(flags.into(), account, config);
+    let source = source_label(account);
     let dates = destinations
         .iter()
         .map(|destination| {
             let dates = tiers.on(&destination.tiers()).dates();
-            dates.check_redating(&format!("{pass} on {}", destination.label()))?;
+            dates.check_redating(&format!("{}: {source}: {pass}", destination.label()))?;
             Ok(dates.opts())
         })
         .collect::<Result<_>>()?;
@@ -616,37 +618,46 @@ fn cleanup_all_target<'a, A: SourceAccount>(
     let Some(account) = A::configured(config).first() else {
         return Ok(None);
     };
-    let pass = format!("`cleanup --all` ({} pass)", A::SOURCE);
-    cleanup_target(&pass, Some(account), flags, destinations, config).map(Some)
+    cleanup_target(
+        "`cleanup --all`",
+        Some(account),
+        flags,
+        destinations,
+        config,
+    )
+    .map(Some)
 }
 
 /// One source's cleanup, ready to run: a pass per destination, in the run's order, whose
 /// settings can differ, and one hook for them all.
 struct SourceCleanup {
-    source: &'static str,
+    /// [`source_label`] of the account it runs as.
+    label: String,
     hook: HookOnce,
     passes: Vec<CleanupPass>,
 }
 
 impl SourceCleanup {
-    /// Run the pass of the run's destination number `index`, named `label`, over its `store`.
+    /// Run the pass of the run's destination number `index`, named `on`, over its `store`.
     async fn run<S: BookmarkStore + AccountState>(
         &self,
         index: usize,
-        label: &str,
+        on: &str,
         store: &S,
     ) -> Result<()> {
-        let pass = self
-            .passes
+        let Self {
+            label,
+            hook,
+            passes,
+        } = self;
+        let pass = passes
             .get(index)
-            .with_context(|| format!("no cleanup pass for {label}"))?;
-        naming_destination(label, pass.run(store))
-            .await
-            .map_err(|e| {
-                self.hook
-                    .handle_source_err(e)
-                    .context(format!("{label}: cleaning up {}", self.source))
-            })
+            .with_context(|| format!("no cleanup pass for {on}"))?;
+        let run = naming_destination(on, naming_source(label, pass.run(store)));
+        run.await.map_err(|e| {
+            naming_source_sync(label, || hook.handle_source_err(e))
+                .context(format!("{on}: {label}: cleaning up"))
+        })
     }
 }
 
@@ -659,6 +670,7 @@ enum CleanupPass {
 
 impl CleanupPass {
     async fn run<S: BookmarkStore + AccountState>(&self, store: &S) -> Result<(), SourceError> {
+        expect_source();
         match self {
             Self::GitHub(pass) => pass.run(store).await,
             Self::Reddit(pass) => pass.run(store).await,

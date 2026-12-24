@@ -254,9 +254,10 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
 
     let mut outcome = PassOutcome::default();
     let Planned {
-        pairs,
+        mut pairs,
         mut untouchable,
     } = plan_all(bookmarks, dates, pass, &mut outcome).await;
+    settle_spellings(store, &mut pairs);
     let (first_appearance, mut groups) = group_by_target(&pairs);
     let group_order = write_order(&first_appearance, &groups);
     let residents = residents_of(store, &pairs, &group_order, &untouchable);
@@ -418,6 +419,27 @@ async fn plan_all<'b, C: CleanupPass>(
         });
     }
     Planned { pairs, untouchable }
+}
+
+/// Give plans whose URLs the store takes for one ([`BookmarkStore::url_identity`]) one
+/// spelling, so the rest of the pass can compare URLs as they are: the plan's own when a
+/// bookmark is stored under it, else a stored one, the planned bookmark's before another's,
+/// else that of the first such plan. So a plan that only respells a URL leaves it.
+fn settle_spellings<S: BookmarkStore + AccountState>(store: &S, pairs: &mut [PlannedPair<'_>]) {
+    let mut first_planned: HashMap<String, Url> = HashMap::new();
+    for PlannedPair { stored, planned } in pairs {
+        let held = store.spellings(&planned.url);
+        if held.contains(&planned.url) {
+            continue;
+        }
+        let own = held.iter().find(|url| **url == stored.url);
+        planned.url = own.or(held.first()).cloned().unwrap_or_else(|| {
+            first_planned
+                .entry(store.url_identity(&planned.url))
+                .or_insert_with(|| planned.url.clone())
+                .clone()
+        });
+    }
 }
 
 /// The plans grouped by target URL, with the groups' first-appearance order (and snapshot

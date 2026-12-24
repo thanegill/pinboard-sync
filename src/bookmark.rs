@@ -2,6 +2,7 @@
 //! the account. Pinboard's wire shape stays with its client
 //! ([`crate::pinboard::PinboardBookmark`]), converted on read and in `pinboard::post_add`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -71,6 +72,12 @@ pub trait BookmarkStore {
     /// write nothing when the store refuses it as too long.
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
+
+    /// What the store tells bookmarks apart by: two URLs with one identity name one bookmark.
+    /// Each spelling is its own unless a store says otherwise.
+    fn url_identity(&self, url: &Url) -> String {
+        url.as_str().to_owned()
+    }
 
     /// `b` as a write would store it, its note cut to fit the request URL. The driver diffs
     /// in this form, so a note stored cut reads as unchanged, not rewritten every run.
@@ -321,7 +328,7 @@ impl AccountView {
             // Two wire rows can parse to one `Url`: keep the first and say so.
             if let Some(kept) = view.by_url.get(&bookmark.url) {
                 warn!(
-                    "pinboard returned {} more than once; keeping the first ({})",
+                    "the account holds {} more than once; keeping the first ({})",
                     bookmark.url, kept.title
                 );
                 continue;
@@ -398,6 +405,9 @@ impl WriteMode {
 pub trait AccountState {
     /// The bookmark stored at `url` right now, if any.
     fn resident(&self, url: &Url) -> Option<Bookmark>;
+    /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
+    /// ([`BookmarkStore::url_identity`]).
+    fn spellings(&self, url: &Url) -> Vec<Url>;
     /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it.
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark>;
     /// Whether writes are sent, or only previewed.
@@ -414,36 +424,67 @@ pub trait AccountState {
 /// run would do, a later pass's changes included. A 414 is the one thing it can't foresee.
 pub struct CleanupStore<'a, P> {
     inner: &'a P,
-    view: std::cell::RefCell<AccountView>,
+    view: RefCell<AccountView>,
+    /// The view's URLs by their identity.
+    spellings: RefCell<HashMap<String, Vec<Url>>>,
     mode: WriteMode,
 }
 
 impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
-    pub const fn new(inner: &'a P, view: AccountView, mode: WriteMode) -> Self {
+    pub fn new(inner: &'a P, view: AccountView, mode: WriteMode) -> Self {
+        let mut spellings: HashMap<String, Vec<Url>> = HashMap::new();
+        for bookmark in view.iter() {
+            let identity = inner.url_identity(&bookmark.url);
+            let same = spellings.entry(identity).or_default();
+            same.push(bookmark.url.clone());
+        }
         Self {
             inner,
-            view: std::cell::RefCell::new(view),
+            view: RefCell::new(view),
+            spellings: RefCell::new(spellings),
             mode,
+        }
+    }
+
+    fn insert(&self, bookmark: &Bookmark) {
+        self.view.borrow_mut().insert(bookmark);
+        let identity = self.inner.url_identity(&bookmark.url);
+        let mut spellings = self.spellings.borrow_mut();
+        let same = spellings.entry(identity).or_default();
+        if !same.contains(&bookmark.url) {
+            same.push(bookmark.url.clone());
+        }
+    }
+
+    fn remove(&self, url: &Url) {
+        self.view.borrow_mut().remove(url);
+        let identity = self.inner.url_identity(url);
+        if let Some(same) = self.spellings.borrow_mut().get_mut(&identity) {
+            same.retain(|spelling| spelling != url);
         }
     }
 
     /// Bring the view in step with `outcome`, of a write that stored `written`, if any.
     fn follow(&self, written: Option<&Bookmark>, outcome: WriteOutcome) -> WriteOutcome {
-        let mut view = self.view.borrow_mut();
         if let Some(written) = written.filter(|_| outcome.wrote) {
-            view.insert(written);
+            self.insert(written);
         }
         for url in &outcome.deleted {
-            view.remove(url);
+            self.remove(url);
         }
-        drop(view);
         outcome
     }
 }
 
-impl<P> AccountState for CleanupStore<'_, P> {
+impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
     fn resident(&self, url: &Url) -> Option<Bookmark> {
         self.view.borrow().get(url).cloned()
+    }
+
+    fn spellings(&self, url: &Url) -> Vec<Url> {
+        let spellings = self.spellings.borrow();
+        let same = spellings.get(&self.inner.url_identity(url));
+        same.cloned().unwrap_or_default()
     }
 
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark> {
@@ -468,7 +509,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.add(b).await?
         };
         if added == AddOutcome::Written {
-            self.view.borrow_mut().insert(b);
+            self.insert(b);
         }
         Ok(added)
     }
@@ -480,7 +521,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.update(b).await?
         };
         if update == UpdateOutcome::Written {
-            self.view.borrow_mut().insert(b);
+            self.insert(b);
         }
         Ok(update)
     }
@@ -489,7 +530,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         if !self.mode.is_dry_run() {
             self.inner.delete(url).await?;
         }
-        self.view.borrow_mut().remove(url);
+        self.remove(url);
         Ok(())
     }
 
@@ -521,6 +562,10 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.apply_absorb(target, old_urls).await
         };
         self.follow(None, outcome)
+    }
+
+    fn url_identity(&self, url: &Url) -> String {
+        self.inner.url_identity(url)
     }
 
     fn fit(&self, b: Bookmark) -> Bookmark {

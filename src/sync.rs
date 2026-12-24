@@ -118,21 +118,24 @@ pub async fn write_drafts<P: BookmarkStore>(
     drafts: &[BookmarkDraft],
     mode: WriteMode,
 ) -> WriteTally {
-    let mut tally = WriteTally::default();
     if mode.is_dry_run() {
         for draft in drafts {
             preview_draft(&store.fit_new(draft.bookmark.clone()));
         }
-        return tally;
+        return WriteTally::default();
     }
 
+    let mut writer = Writer {
+        store,
+        tally: WriteTally::default(),
+    };
     let mut untried = drafts.iter().map(|draft| &draft.bookmark);
     let mut waiting = Vec::new();
     let mut failures_in_a_row = 0;
     while let Some(bookmark) = untried.next() {
-        match tally.try_first(store, bookmark, &mut waiting).await {
+        match writer.try_first(bookmark, &mut waiting).await {
             Attempt::Written => {
-                failures_in_a_row = tally.try_again(store, &mut waiting).await;
+                failures_in_a_row = writer.try_again(&mut waiting).await;
             }
             Attempt::Failed => failures_in_a_row += 1,
             Attempt::Settled => {}
@@ -140,13 +143,14 @@ pub async fn write_drafts<P: BookmarkStore>(
         if failures_in_a_row < MAX_FAILURES_IN_A_ROW {
             continue;
         }
-        if !tally.takes_newest(store, &mut untried, &mut waiting).await {
+        if !writer.takes_newest(&mut untried, &mut waiting).await {
             break;
         }
-        tally.try_again(store, &mut waiting).await;
+        writer.try_again(&mut waiting).await;
         failures_in_a_row = 0;
     }
 
+    let mut tally = writer.tally;
     tally.left = untried.len();
     if tally.left > 0 {
         error!(
@@ -173,15 +177,20 @@ enum Attempt {
     Failed,
 }
 
-impl WriteTally {
+/// Writes to `store`, logging and counting each.
+struct Writer<'s, P> {
+    store: &'s P,
+    tally: WriteTally,
+}
+
+impl<P: BookmarkStore> Writer<'_, P> {
     /// Write `bookmark`, adding it to `waiting` if the store isn't working.
-    async fn try_first<'b, P: BookmarkStore>(
+    async fn try_first<'b>(
         &mut self,
-        store: &P,
         bookmark: &'b Bookmark,
         waiting: &mut Vec<&'b Bookmark>,
     ) -> Attempt {
-        match store.add(bookmark).await {
+        match self.store.add(bookmark).await {
             Ok(outcome) => self.record(bookmark, outcome),
             Err(AddError::Refused(e)) => {
                 self.record_failure(bookmark, &e);
@@ -201,14 +210,10 @@ impl WriteTally {
 
     /// Give each of `waiting` its last try, oldest first. Returns how many failed since the
     /// last one written.
-    async fn try_again<P: BookmarkStore>(
-        &mut self,
-        store: &P,
-        waiting: &mut Vec<&Bookmark>,
-    ) -> usize {
+    async fn try_again(&mut self, waiting: &mut Vec<&Bookmark>) -> usize {
         let mut failures_in_a_row = 0;
         for bookmark in waiting.drain(..) {
-            match store.add(bookmark).await {
+            match self.store.add(bookmark).await {
                 Ok(outcome) => {
                     if let Attempt::Written = self.record(bookmark, outcome) {
                         failures_in_a_row = 0;
@@ -227,14 +232,13 @@ impl WriteTally {
 
     /// Whether the store takes the newest of `untried`, going on to the next newest while the
     /// answer doesn't tell.
-    async fn takes_newest<'b, P: BookmarkStore>(
+    async fn takes_newest<'b>(
         &mut self,
-        store: &P,
         untried: &mut impl DoubleEndedIterator<Item = &'b Bookmark>,
         waiting: &mut Vec<&'b Bookmark>,
     ) -> bool {
         while let Some(bookmark) = untried.next_back() {
-            match self.try_first(store, bookmark, waiting).await {
+            match self.try_first(bookmark, waiting).await {
                 Attempt::Written => return true,
                 Attempt::Failed => return false,
                 Attempt::Settled => {}
@@ -247,7 +251,7 @@ impl WriteTally {
         let url = &bookmark.url;
         match outcome {
             AddOutcome::Written => {
-                self.written += 1;
+                self.tally.written += 1;
                 debug!("added {url}  [{}]", bookmark.tags.joined());
                 return Attempt::Written;
             }
@@ -270,7 +274,7 @@ impl WriteTally {
     }
 
     fn record_failure(&mut self, bookmark: &Bookmark, error: &anyhow::Error) {
-        self.failed += 1;
+        self.tally.failed += 1;
         error!("adding bookmark {}: {error:#}", bookmark.url);
     }
 }

@@ -452,7 +452,7 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
     let mut untouchable: HashMap<Url, Refusal> = HashMap::new();
     for (index, bookmark) in bookmarks.iter().enumerate() {
         let shown = Bookmark {
-            note: store.note_for_sources(&bookmark.note),
+            note: store.note_for_sources(bookmark),
             ..bookmark.clone()
         };
         let mut planned = match pass.plan(&shown).await {
@@ -487,7 +487,7 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
             }
         };
 
-        planned.note = store.planned_note(&bookmark.note, planned.note);
+        planned.note = store.planned_note(bookmark, planned.note);
         planned.timestamp = dates.cleanup_date(planned.timestamp, now, bookmark.timestamp);
 
         // Cleanup never re-shapes privacy, so a plan can't flip it.

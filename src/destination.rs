@@ -441,14 +441,14 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    fn note_for_sources(&self, note: &str) -> String {
+    fn note_for_sources(&self, stored: &Bookmark) -> String {
         match self {
-            Self::Pinboard(c) => c.note_for_sources(note),
-            Self::Linkding(_) => LinkdingClient::note_for_sources(note),
+            Self::Pinboard(c) => c.note_for_sources(stored),
+            Self::Linkding(_) => LinkdingClient::note_for_sources(stored),
         }
     }
 
-    fn planned_note(&self, stored: &str, planned: String) -> String {
+    fn planned_note(&self, stored: &Bookmark, planned: String) -> String {
         match self {
             Self::Pinboard(c) => c.planned_note(stored, planned),
             Self::Linkding(c) => c.planned_note(stored, &planned),

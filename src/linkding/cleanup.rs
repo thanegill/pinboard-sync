@@ -327,15 +327,16 @@ impl LinkdingClient {
         }
     }
 
-    /// A stored `note` as the sources write theirs, so they can tell their own.
-    pub fn note_for_sources(note: &str) -> String {
-        markdown_quote_to_html(note)
+    /// The note of `stored` as the sources write theirs, so they can tell their own.
+    pub fn note_for_sources(stored: &Bookmark) -> String {
+        markdown_quote_to_html(&stored.note)
     }
 
     /// The note to store for `planned`, made from [`Self::note_for_sources`] of `stored`:
     /// what is already stored stays as it is, and only new text gets the entry's quotes.
-    pub fn planned_note(&self, stored: &str, planned: &str) -> String {
+    pub fn planned_note(&self, stored: &Bookmark, planned: &str) -> String {
         let shown = Self::note_for_sources(stored);
+        let stored = &stored.note;
         if planned == shown {
             return stored.to_owned();
         }

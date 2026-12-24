@@ -124,14 +124,15 @@ pub trait BookmarkStore {
         None
     }
 
-    /// A stored `note` in the form the sources write theirs in, for a pass to know its own by.
-    fn note_for_sources(&self, note: &str) -> String {
-        note.to_owned()
+    /// The note of `stored` in the form the sources write theirs in, for a pass to know its own
+    /// by.
+    fn note_for_sources(&self, stored: &Bookmark) -> String {
+        stored.note.clone()
     }
 
     /// The note to store for `planned`, which a pass made from [`Self::note_for_sources`] of
     /// `stored`.
-    fn planned_note(&self, _stored: &str, planned: String) -> String {
+    fn planned_note(&self, _stored: &Bookmark, planned: String) -> String {
         planned
     }
 
@@ -688,11 +689,11 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.write_objection(b)
     }
 
-    fn note_for_sources(&self, note: &str) -> String {
-        self.inner.note_for_sources(note)
+    fn note_for_sources(&self, stored: &Bookmark) -> String {
+        self.inner.note_for_sources(stored)
     }
 
-    fn planned_note(&self, stored: &str, planned: String) -> String {
+    fn planned_note(&self, stored: &Bookmark, planned: String) -> String {
         self.inner.planned_note(stored, planned)
     }
 

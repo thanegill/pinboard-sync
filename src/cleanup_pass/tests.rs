@@ -2285,7 +2285,7 @@ async fn a_dry_run_previews_the_note_as_pinboard_will_store_it() {
     }
     let cut_warnings = crate::test_support::warnings(&logs)
         .into_iter()
-        .filter(|line| line.contains("note trimmed to fit the request URL"))
+        .filter(|line| line.contains("note trimmed to fit Pinboard's request URL"))
         .count();
     assert_eq!(cut_warnings, 2, "{logs:#?}");
 }
@@ -3559,8 +3559,8 @@ async fn a_dry_run_previews_a_kept_mover_as_refused() {
         outcome.preview,
         [
             "[dry-run] https://mover/",
-            "          (refused: would merge into https://target/, which has no room for \
-             its note)"
+            "          (refused: would merge into https://target/, with no room for \
+             its note in Pinboard's request URL)"
         ]
     );
 }
@@ -5088,7 +5088,7 @@ async fn a_move_that_can_never_be_sent_is_refused_up_front_and_previewed() {
         dry.preview,
         vec![
             "[dry-run] https://target/",
-            "          (refused: too long for Pinboard even with no note)",
+            "          (refused: too long for Pinboard's request URL even with no note)",
         ]
     );
 
@@ -5116,10 +5116,11 @@ async fn a_mover_whose_merge_can_never_be_sent_stays_where_it_is() {
         dry.preview,
         vec![
             "[dry-run] https://mover/",
-            "          (refused: would merge into https://target/, too long for Pinboard even \
-             with no note)",
+            "          (refused: would merge into https://target/, too long for \
+             Pinboard's request URL even with no note)",
             "[dry-run] https://mover/",
-            "          (refused: occupied by a bookmark whose rewrite is too long for Pinboard)",
+            "          (refused: occupied by a bookmark whose rewrite is too long for \
+             Pinboard's request URL)",
         ]
     );
 
@@ -5206,7 +5207,7 @@ async fn a_merge_whose_lead_can_never_be_sent_is_refused_whole() {
         dry.preview,
         vec![
             "[dry-run] https://target/",
-            "          (refused: too long for Pinboard even with no note)",
+            "          (refused: too long for Pinboard's request URL even with no note)",
         ]
     );
     let live = run(&pinboard, &books, &pass).await;
@@ -5241,8 +5242,8 @@ async fn a_mover_that_makes_a_merge_unsendable_is_held_back_alone() {
         dry.preview[..2],
         [
             "[dry-run] https://mover/",
-            "          (refused: would merge into https://target/, too long for Pinboard even \
-             with no note)",
+            "          (refused: would merge into https://target/, too long for \
+             Pinboard's request URL even with no note)",
         ]
     );
 
@@ -5255,7 +5256,7 @@ async fn a_mover_that_makes_a_merge_unsendable_is_held_back_alone() {
     let size = held
         .strip_prefix(
             "WARN not merging https://mover/ into https://target/: the merge would be too long \
-             for Pinboard even with no note (",
+             for Pinboard's request URL even with no note (",
         )
         .and_then(|rest| rest.strip_suffix(" bytes without the note, over the 8201-byte limit)"))
         .unwrap_or_else(|| panic!("{held}"));

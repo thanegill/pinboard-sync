@@ -145,10 +145,21 @@ run.
 ### Logging
 
 Progress goes to **stderr** at `info` (counts per account, source and run), so stdout
-stays clean for output like `--dry-run` listings. `-v` is debug, `-vv` trace and `-vvv`
-adds dependency logs; `RUST_LOG` (for example `RUST_LOG=pinboard_sync=debug`) overrides
-`-v`. An error quotes at most 300 bytes of a server's response, on one line. Debug level
-logs the whole body, with the Pinboard token, GitHub token and Reddit cookie redacted.
+stays clean for output like `--dry-run` listings. A line about a destination starts with its
+name, also when there is only one, so a line found on its own tells where it happened:
+
+```text
+INFO  linkding[home]: github[main]: fetched 10, 2 new after dedup
+ERROR pinboard: adding bookmark https://github.com/o/r: posts/add failed: item is invalid
+```
+
+The listing a dry run prints on stdout has a heading per destination instead, such as
+`linkding[home]:`, also when there is only one.
+
+`-v` is debug, `-vv` trace and `-vvv` adds dependency logs; `RUST_LOG` (for example
+`RUST_LOG=pinboard_sync=debug`) overrides `-v`. An error quotes at most 300 bytes of a
+server's response, on one line. Debug level logs the whole body, with the Pinboard token,
+GitHub token and Reddit cookie redacted.
 Under the NixOS service the log is in the journal (`journalctl -u pinboard-sync`). To
 debug a unit (`pinboard-sync`, `pinboard-sync-cleanup` or `pinboard-sync-backup`), set
 `RUST_LOG` in its environment, for example:

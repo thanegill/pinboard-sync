@@ -35,6 +35,8 @@ const MAX_URL_BYTES: usize = 8100;
 /// The longest `posts/add` URL Pinboard takes, encoded, scheme and host included: its nginx
 /// caps the request line (8201 bytes passed and 8202 got a 414, measured 2026-11-04).
 pub const PINBOARD_URL_LIMIT: usize = 8201;
+/// What a bookmark can be too long for, as messages name it: `posts/add` takes one as its URL.
+pub const REQUEST_URL: &str = "Pinboard's request URL";
 /// The 414 retry's floor: below it, the 414 is returned.
 const MIN_URL_BYTES: usize = 500;
 /// Ends a trimmed `extended`, so the cut shows in the bookmark.
@@ -230,9 +232,9 @@ impl PinboardClient {
     /// Every bookmark in the account (`posts/all`).
     pub async fn all(&self) -> Result<Vec<Bookmark>> {
         let resp = self.get_posts_all("no").await?;
-        let body = resp.text().await.context("reading Pinboard posts/all")?;
+        let body = resp.text().await.context("reading posts/all")?;
         let wire: Vec<PinboardBookmark> =
-            serde_json::from_str(&body).context("parsing Pinboard posts/all")?;
+            serde_json::from_str(&body).context("parsing posts/all")?;
         Ok(wire_to_bookmarks(wire))
     }
 
@@ -272,7 +274,11 @@ impl PinboardClient {
             if resp.status() == reqwest::StatusCode::URI_TOO_LONG {
                 match (purpose, halved(budget)) {
                     (Purpose::Update, _) => {
-                        debug!("posts/add for {} was too long; nothing written", b.url);
+                        debug!(
+                            "Pinboard refused the posts/add URL of {} as too long (414); \
+                             nothing written",
+                            b.url
+                        );
                         return Ok(PostOutcome::TooLong);
                     }
                     (Purpose::Add, Some(half)) if measured_without_note > half => {
@@ -297,14 +303,11 @@ impl PinboardClient {
                 return Err(AddError::for_status(status, error));
             }
             let retried = answered_a_retry(&resp);
-            let parsed: AddResponse = resp
-                .json()
-                .await
-                .context("parsing Pinboard posts/add response")?;
+            let parsed: AddResponse = resp.json().await.context("parsing posts/add response")?;
             let posted = if parsed.result_code != ALREADY_EXISTS {
                 let is_refusal = parsed.result_code != UNEXPLAINED;
                 parsed
-                    .into_result("Pinboard posts/add failed", &self.auth_token)
+                    .into_result("posts/add failed", &self.auth_token)
                     .map_err(|error| {
                         if is_refusal {
                             AddError::Refused(error)
@@ -465,7 +468,7 @@ impl PinboardClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         redacted_error(
-            &format!("Pinboard {endpoint} returned {status}"),
+            &format!("{endpoint} returned {status}"),
             &body,
             &self.auth_token,
         )
@@ -475,7 +478,7 @@ impl PinboardClient {
     /// any entry [`Self::all`] would skip.
     pub async fn export_all(&self) -> Result<String> {
         let resp = self.get_posts_all("yes").await?;
-        resp.text().await.context("reading Pinboard posts/all body")
+        resp.text().await.context("reading posts/all body")
     }
 
     /// A client on another API base, for tests, with no pacing.
@@ -507,7 +510,7 @@ impl BackupSource for PinboardClient {
         let body = self.export_all().await?;
         // Not `?`: a shape break (a renamed `href`) is when the raw half is most needed.
         let records = serde_json::from_str::<Vec<PinboardBookmark>>(&body)
-            .context("parsing Pinboard posts/all")
+            .context("parsing posts/all")
             .map(|wire| {
                 wire_to_bookmarks(wire)
                     .iter()
@@ -540,15 +543,12 @@ impl BookmarkStore for PinboardClient {
             .get_with_backoff(&self.url("posts/delete"), &params)
             .await?;
         let retried = answered_a_retry(&resp);
-        let parsed: AddResponse = resp
-            .json()
-            .await
-            .context("parsing Pinboard posts/delete response")?;
+        let parsed: AddResponse = resp.json().await.context("parsing posts/delete response")?;
         if retried && parsed.result_code == "item not found" {
             debug!("posts/delete retry found {url} already gone");
             return Ok(());
         }
-        parsed.into_result("Pinboard posts/delete failed", &self.auth_token)
+        parsed.into_result("posts/delete failed", &self.auth_token)
     }
 
     async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
@@ -556,7 +556,7 @@ impl BookmarkStore for PinboardClient {
             PostOutcome::Written => Ok(AddOutcome::Written),
             PostOutcome::AlreadyExists => Ok(AddOutcome::AlreadyExists),
             PostOutcome::Unconfirmed => Ok(AddOutcome::Unconfirmed),
-            PostOutcome::TooLong => Err(AddError::Refused(anyhow!("too long to send"))),
+            PostOutcome::TooLong => Err(AddError::Refused(anyhow!("too long for {REQUEST_URL}"))),
         }
     }
 
@@ -830,7 +830,7 @@ mod tests {
         // neither the token nor its secret would match any more.
         let padding = "x".repeat(ERROR_BODY_MAX_BYTES - ELLIPSIS.len() - "user:SECRET".len());
         let body = format!("{padding}user:SECRET123{}", "y".repeat(20));
-        let message = redacted_error("Pinboard posts/add failed", &body, "user:SECRET123");
+        let message = redacted_error("posts/add failed", &body, "user:SECRET123");
         assert!(
             !message.to_string().contains("SEC"),
             "token prefix kept: {message}"

@@ -933,9 +933,10 @@ impl From<&HackerNewsAccount> for HackerNewsConfig {
 }
 
 impl PinboardAccount {
+    /// Without the entry's name, which a destination's log lines have ([`crate::log_context`]).
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
+            account: None,
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -955,9 +956,10 @@ impl LinkdingAccount {
     /// The name of an entry that has none of its own.
     pub const KIND: &'static str = "linkding";
 
+    /// Without the entry's name, which a destination's log lines have ([`crate::log_context`]).
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
+            account: None,
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -970,10 +972,7 @@ impl LinkdingAccount {
 
     /// The label in logs: `linkding[home]`, or `linkding` with no name.
     pub fn label(&self) -> String {
-        self.name.as_ref().map_or_else(
-            || Self::KIND.to_owned(),
-            |name| format!("{}[{name}]", Self::KIND),
-        )
+        account_label(Self::KIND, self.name.as_deref())
     }
 
     /// The backup file name stem: `linkding-home`, or `linkding` with no name.
@@ -1265,6 +1264,11 @@ impl PinboardDefaults {
     pub const fn settings(&self) -> WriteSettings {
         shared_settings!(self)
     }
+}
+
+/// What messages call an entry of `kind`: `kind[name]`, or `kind` with no name.
+pub fn account_label(kind: &str, name: Option<&str>) -> String {
+    name.map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
 }
 
 /// One source's account type: where its accounts and defaults live, and the settings every

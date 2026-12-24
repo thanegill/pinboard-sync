@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** setting one secret both inline and by `*_file` is an error.
 - **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
   secret you load with your own `LoadCredential`, give the original file's path instead.
+- Every log line about a destination starts with its name, such as `pinboard:` or
+  `linkding[home]:`, and a dry run's listing has it as a heading. A failed run's last line
+  names the accounts and destinations.
 
 ### Removed
 

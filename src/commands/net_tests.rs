@@ -127,7 +127,7 @@ async fn a_sync_run_reports_failed_writes_beside_a_failed_account() {
     .await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "1 account(s) failed; 1 bookmark(s) failed to write"
+        "1 account(s) failed (hackernews[down]); pinboard: 1 bookmark(s) failed to write"
     );
 }
 
@@ -209,6 +209,7 @@ async fn a_reddit_cleanup_fires_the_hook_only_for_a_refused_cookie() {
             )),
         };
         let cleanup = SourceCleanup {
+            source: "reddit",
             hook: HookOnce::new(Some(format!("touch {}", marker.display()))),
             passes: vec![CleanupPass::Reddit(pass)],
         };
@@ -329,7 +330,7 @@ async fn a_sync_writes_each_destination_what_it_lacks_with_its_own_settings() {
     );
     assert_eq!(
         result.unwrap_err().to_string(),
-        "1 bookmark(s) failed to write"
+        "pinboard: 1 bookmark(s) failed to write"
     );
 }
 
@@ -622,17 +623,17 @@ async fn no_star_is_left_out_for_good_by_a_store_that_fails_for_a_while() {
         (
             vec![(3, 4 * ATTEMPTS)],
             3,
-            "4 bookmark(s) failed to write; 18 more bookmark(s) not written",
+            "pinboard: 4 bookmark(s) failed to write, 18 more not written",
         ),
         (
             vec![(3, ATTEMPTS), (4, 4 * ATTEMPTS)],
             4,
-            "4 bookmark(s) failed to write; 17 more bookmark(s) not written",
+            "pinboard: 4 bookmark(s) failed to write, 17 more not written",
         ),
         (
             vec![(3, ATTEMPTS), (20, 4 * ATTEMPTS)],
             20,
-            "4 bookmark(s) failed to write; 1 more bookmark(s) not written",
+            "pinboard: 4 bookmark(s) failed to write, 1 more not written",
         ),
     ] {
         for open in OPENS {
@@ -675,11 +676,14 @@ async fn stars_a_store_never_takes_hold_up_no_others() {
                 let (verdict, logs) =
                     sync_stars(newest..=25, &store, &Config::default(), open).await;
                 let failed = broken.len();
-                assert_eq!(verdict, format!("{failed} bookmark(s) failed to write"));
+                assert_eq!(
+                    verdict,
+                    format!("pinboard: {failed} bookmark(s) failed to write")
+                );
                 let mut wanted: HashSet<_> = (newest..=25).map(url).collect();
                 for url in &broken {
                     wanted.remove(url);
-                    let named = format!("ERROR adding bookmark {url}:");
+                    let named = format!("ERROR pinboard: adding bookmark {url}:");
                     assert!(logs.iter().any(|line| line.starts_with(&named)), "{url}");
                 }
                 assert_eq!(distinct_held(&store), wanted);
@@ -703,7 +707,7 @@ async fn a_stopped_run_says_which_limit_to_repeat_it_with_unless_it_was_ordinary
             ..Default::default()
         }));
         let (verdict, _) = sync_stars(1..=20, &store, &config, destination_at).await;
-        let stopped = "4 bookmark(s) failed to write; 16 more bookmark(s) not written";
+        let stopped = "pinboard: 4 bookmark(s) failed to write, 16 more not written";
         assert_eq!(verdict, format!("{stopped}{advice}"));
 
         store.lock().unwrap().outages.clear();
@@ -726,7 +730,10 @@ async fn pinboard_and_linkding_are_written_though_the_other_fails() {
     for (down, wanted) in [
         (Down::PinboardRead, "couldn't read pinboard"),
         (Down::LinkdingRead, "couldn't read linkding"),
-        (Down::LinkdingWrite, "1 bookmark(s) failed to write"),
+        (
+            Down::LinkdingWrite,
+            "linkding: 1 bookmark(s) failed to write",
+        ),
     ] {
         let (github, linkding) = (github_with_stars(1..=1).await, MockServer::start().await);
         let pinboard = accepting_pinboard().await;
@@ -812,8 +819,10 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
     let config = Config::parse(ONE_DOWN).unwrap();
     let destinations = Destination::all(&config);
     let post = |domain: &str| format!("https://{domain}/r/rust/comments/abc/x/");
-    let stored = [stored_at(&post("www.reddit.com"))];
+    let twice = stored_at(&post("www.reddit.com"));
+    let stored = [twice.clone(), twice];
     let cleanup = || SourceCleanup {
+        source: "reddit",
         hook: HookOnce::new(None),
         passes: vec![
             moving_to("old.reddit.com"),
@@ -832,13 +841,19 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
                 run_cleanup_source(&destinations, open, &cleanup(), WriteMode::Live).await
             }
         };
-        let (result, _) = Box::pin(crate::http::recording_waits(run)).await;
+        let run = Box::pin(crate::http::recording_waits(run));
+        let ((result, _), logs) = crate::test_support::capturing_logs(run).await;
 
         assert_eq!(
             result.unwrap_err().to_string(),
             "couldn't read pinboard[down]",
             "--all: {all}"
         );
+        let mut twice = logs.iter().filter(|line| line.contains("more than once"));
+        for label in ["pinboard[a]", "pinboard[b]"] {
+            let line = twice.next().unwrap();
+            assert!(line.starts_with(&format!("WARN {label}: ")), "{line}");
+        }
         for (server, domain) in [(&a, "old.reddit.com"), (&b, "new.reddit.com")] {
             assert_eq!(
                 urls_sent(server, "/posts/add").await,
@@ -869,6 +884,7 @@ async fn a_failed_cleanup_pass_fails_a_run_over_several_destinations() {
         })
     };
     let cleanup = SourceCleanup {
+        source: "hackernews",
         hook: HookOnce::new(None),
         passes: vec![failing(), moving_to("old.reddit.com")],
     };
@@ -892,7 +908,10 @@ async fn a_failed_cleanup_pass_fails_a_run_over_several_destinations() {
     .await;
 
     for result in [source, all] {
-        assert_eq!(result.unwrap_err().to_string(), "1 account(s) failed");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "1 account(s) failed (hackernews on pinboard[a])"
+        );
     }
 }
 
@@ -1004,7 +1023,10 @@ async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destina
         ))
         .unwrap();
         let destinations = Destination::all(&config);
-        let stored = failing.client().all().await.unwrap();
+        let client = failing.client();
+        let stored = naming_destination("linkding[a]", client.all())
+            .await
+            .unwrap();
         let open = async |destination: &Destination| {
             let client = match destination.name() {
                 "a" => failing.client(),
@@ -1012,12 +1034,14 @@ async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destina
                 _ => return Ok(destination_at(&pinboard, &stored)),
             };
             Ok(OpenDestination {
+                label: destination.label(),
                 bookmarks: client.all().await?,
                 client,
                 ..open_destination(&[])
             })
         };
         let cleanup = SourceCleanup {
+            source: "test",
             hook: HookOnce::new(None),
             passes: destinations.iter().map(|_| pass()).collect(),
         };
@@ -1028,7 +1052,7 @@ async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destina
 
         let error = run().await.unwrap_err().to_string();
 
-        assert_eq!(error, "1 account(s) failed");
+        assert_eq!(error, "1 account(s) failed (test on linkding[a])");
         assert_eq!(failing.changes(), [""; 0]);
         let changes = working.changes();
         let made: Vec<&str> = changes
@@ -1091,6 +1115,7 @@ async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
         })
     };
     let cleanups = [reddit_pass, hackernews_pass].map(|pass| SourceCleanup {
+        source: "reddit",
         hook: HookOnce::new(None),
         passes: destinations.iter().map(|_| pass(&sources)).collect(),
     });
@@ -1111,11 +1136,326 @@ async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
     );
     let (result, printed) = Box::pin(crate::test_support::capturing_stdout(alone)).await;
     result.unwrap();
-    assert!(!printed.contains("linkding["), "{printed}");
+    assert!(printed.starts_with("linkding[b]:\n"), "{printed}");
 
     let live = crate::test_support::capturing_stdout(run(WriteMode::Live));
     let (result, printed) = Box::pin(live).await;
-    assert_eq!(result.unwrap_err().to_string(), "1 account(s) failed");
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "1 account(s) failed (reddit on linkding[a])"
+    );
     assert_eq!(printed, "");
     assert_eq!(working.changes().len(), 2);
+}
+
+/// What becomes of the linkding in a run over it and two Pinboards that work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Linkding {
+    Works,
+    RefusesWrites,
+    IsDown,
+    IsPreviewed,
+}
+
+impl Linkding {
+    const ALL: [Self; 4] = [
+        Self::Works,
+        Self::RefusesWrites,
+        Self::IsDown,
+        Self::IsPreviewed,
+    ];
+
+    fn mode(self) -> WriteMode {
+        WriteMode::from(self == Self::IsPreviewed)
+    }
+}
+
+fn two_pinboards_and_linkding(linkding: &MockServer) -> Config {
+    Config::parse(&format!(
+        "[[pinboard]]\n[[pinboard]]\nname = \"work\"\n[[linkding]]\nname = \"home\"\nurl = \"{}\"\ntoken = \"t\"\n",
+        linkding.uri()
+    ))
+    .unwrap()
+}
+
+/// The messages about each destination, by its label.
+type Messages<'l> = std::collections::HashMap<&'l str, Vec<&'l str>>;
+
+/// The messages of `logs` by the destination each names, checked to name it first and only
+/// once, but for the lines starting with one of `of_the_run`.
+fn by_destination<'l>(logs: &'l [String], of_the_run: &[&str]) -> Messages<'l> {
+    let mut messages = Messages::new();
+    for line in logs {
+        let (_, text) = line.split_once(' ').unwrap();
+        if of_the_run.iter().any(|start| text.starts_with(start)) {
+            continue;
+        }
+        let (label, message) = text.split_once(": ").unwrap_or(("", text));
+        let labels = ["pinboard", "pinboard[work]", "linkding[home]"];
+        assert!(labels.contains(&label), "{line}");
+        for label in labels {
+            assert!(!message.contains(label), "{line}");
+        }
+        messages.entry(label).or_default().push(message);
+    }
+    messages
+}
+
+fn assert_says(messages: &Messages<'_>, label: &str, wanted: &str) {
+    let said = messages[label].iter();
+    let found = said.clone().any(|message| message.starts_with(wanted));
+    assert!(found, "no {wanted:?} in {said:#?}");
+}
+
+#[tokio::test]
+async fn every_line_of_a_sync_names_its_destination() {
+    for state in Linkding::ALL {
+        let (github, pinboard) = (github_with_stars(1..=1).await, accepting_pinboard().await);
+        let linkding = MockServer::start().await;
+        let read = ResponseTemplate::new(if state == Linkding::IsDown { 503 } else { 200 });
+        Mock::given(method("GET"))
+            .respond_with(read.set_body_json(serde_json::json!({ "count": 0, "results": [] })))
+            .mount(&linkding)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                if state == Linkding::RefusesWrites {
+                    return ResponseTemplate::new(400);
+                }
+                let sent: serde_json::Value = request.body_json().unwrap();
+                ResponseTemplate::new(201).set_body_json(sent)
+            })
+            .mount(&linkding)
+            .await;
+        let config = two_pinboards_and_linkding(&linkding);
+        let destinations = Destination::all(&config);
+        let open = async |destination: &Destination| match destination {
+            Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
+            Destination::Pinboard { .. } => {
+                let star = stored_at("https://github.com/o/1");
+                let held = usize::from(destination.name() == "work");
+                Ok(OpenDestination {
+                    label: destination.label(),
+                    ..destination_at(&pinboard, &[star][..held])
+                })
+            }
+        };
+        let jobs = vec![stars_job(&github, &config)];
+        let run = sync_to(&destinations, open, jobs, AllRun::default(), state.mode());
+        let run = Box::pin(crate::http::recording_waits(run));
+        let ((result, _), logs) = crate::test_support::capturing_logs(run).await;
+
+        let messages = by_destination(&logs, &["syncing 1 account(s)", "127.0.0.1 answered"]);
+        let verdict = result.map_or_else(|e| format!("{e:#}"), |()| "ok".into());
+        let (wanted_verdict, wanted) = match state {
+            Linkding::Works => ("ok", "wrote 1, failed 0"),
+            Linkding::RefusesWrites => (
+                "linkding[home]: 1 bookmark(s) failed to write",
+                "adding bookmark https://github.com/o/1: ",
+            ),
+            Linkding::IsDown => ("couldn't read linkding[home]", "listing its bookmarks: "),
+            Linkding::IsPreviewed => ("ok", "1 new bookmark(s) to write (dry run)"),
+        };
+        assert_eq!(verdict, wanted_verdict, "{state:?}");
+        assert_says(&messages, "linkding[home]", wanted);
+        if state != Linkding::IsDown {
+            assert_says(
+                &messages,
+                "linkding[home]",
+                "github: fetched 1, 1 new after dedup",
+            );
+        }
+        assert_says(
+            &messages,
+            "pinboard",
+            "github: fetched 1, 1 new after dedup",
+        );
+        assert_says(
+            &messages,
+            "pinboard[work]",
+            "github: fetched 1, 0 new after dedup",
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_line_of_a_cleanup_names_its_destination() {
+    use crate::linkding::fake::{held, Fake, Fault};
+
+    let post = "https://www.reddit.com/r/rust/comments/abc/x/";
+    let sources = reddit_and_algolia().await;
+    for state in Linkding::ALL {
+        let linkding = Fake::holding(vec![held(1, post)]).await;
+        match state {
+            Linkding::RefusesWrites => {
+                linkding.fail(Fault::unmade("PATCH", usize::MAX));
+            }
+            Linkding::IsDown => linkding.fail(Fault::unmade("GET", usize::MAX)),
+            Linkding::Works | Linkding::IsPreviewed => {}
+        }
+        let pinboard = accepting_pinboard().await;
+        let config = two_pinboards_and_linkding(&linkding.server);
+        let destinations = Destination::all(&config);
+        let open = async |destination: &Destination| match destination {
+            Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
+            Destination::Pinboard { .. } => {
+                let twice = [stored_at(post), stored_at(post)];
+                let held = if destination.name() == "work" { 0 } else { 2 };
+                Ok(OpenDestination {
+                    label: destination.label(),
+                    ..destination_at(&pinboard, &twice[..held])
+                })
+            }
+        };
+        let cleanup = [SourceCleanup {
+            source: "reddit",
+            hook: HookOnce::new(None),
+            passes: destinations.iter().map(|_| reddit_pass(&sources)).collect(),
+        }];
+        let run = clean_up_all(
+            &destinations,
+            open,
+            &cleanup,
+            AllRun::default(),
+            state.mode(),
+        );
+        let run = Box::pin(crate::http::recording_waits(run));
+        let ((result, _), logs) = crate::test_support::capturing_logs(run).await;
+
+        let messages = by_destination(&logs, &[]);
+        let verdict = result.map_or_else(|e| format!("{e:#}"), |()| "ok".into());
+        let (wanted_verdict, wanted) = match state {
+            Linkding::Works => ("ok", "done: updated 1 bookmark(s)"),
+            Linkding::RefusesWrites => (
+                "1 account(s) failed (reddit on linkding[home])",
+                "cleaning up reddit: 1 bookmark(s) failed to write",
+            ),
+            Linkding::IsDown => ("couldn't read linkding[home]", "listing its bookmarks: "),
+            Linkding::IsPreviewed => ("ok", "[dry-run] scanning 1 reddit bookmark(s)"),
+        };
+        assert_eq!(verdict, wanted_verdict, "{state:?}");
+        assert_says(&messages, "linkding[home]", wanted);
+        assert_says(
+            &messages,
+            "pinboard",
+            &format!("the account holds {post} more"),
+        );
+        let empty = "scanning 0 reddit bookmark(s)";
+        let empty = match state.mode() {
+            WriteMode::Live => empty.to_owned(),
+            WriteMode::DryRun => format!("[dry-run] {empty}"),
+        };
+        assert_says(&messages, "pinboard[work]", &empty);
+    }
+}
+
+/// `backup` and `doctor` read each destination, whose lines and secrets' warnings name it.
+#[tokio::test]
+async fn every_line_of_a_backup_and_a_doctor_run_names_its_destination() {
+    use crate::linkding::fake::{Fake, Fault};
+    use crate::test_support::capturing_logs;
+
+    let linkding = Fake::holding(Vec::new()).await;
+    linkding.fail(Fault::unmade("GET", usize::MAX));
+    let config = Config::parse(&format!(
+        "[[pinboard]]\nname = \"work\"\ntoken_env = \"TOKEN_OF_WORK\"\n\
+         [[linkding]]\nname = \"home\"\nurl = \"{}\"\ntoken = \"t\"\n",
+        linkding.server.uri()
+    ))
+    .unwrap();
+    let unset = "WARN pinboard[work]: the variable that a `[[pinboard]]` entry's \
+                 `token_env` names is not set, or is blank";
+    let listed = |logs: &[String]| {
+        let label = "linkding[home]: ";
+        assert!(logs
+            .iter()
+            .any(|line| line.starts_with(&format!("DEBUG {label}127.0.0.1"))));
+        logs.iter()
+            .filter(|line| !line.contains(label))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    let doctor = Box::pin(crate::http::recording_waits(crate::doctor::run_doctor(
+        &config,
+    )));
+    let ((result, _), logs) = capturing_logs(doctor).await;
+    assert_eq!(result.unwrap_err().to_string(), "2 check(s) failed");
+    assert_eq!(listed(&logs), [unset]);
+
+    let all = crate::test_support::parse_cli(["pinboard-sync", "backup", "--all"]).unwrap();
+    let crate::cli::Command::Backup(all) = all.command else {
+        panic!("expected `backup`");
+    };
+    let (plan, logs) = capturing_logs(async { build_backup_plan(all, &config).unwrap() }).await;
+    assert_eq!(
+        logs,
+        [
+            unset,
+            "WARN backup --all: pinboard[work] is NOT in this snapshot"
+        ]
+    );
+    let scratch = crate::test_support::scratch_dir("backup-names");
+    let dir = scratch.path().join("snapshot");
+    let run = back_up(plan.jobs, plan.skipped, &dir, WriteMode::Live);
+    let run = Box::pin(crate::http::recording_waits(run));
+    let ((result, _), logs) = capturing_logs(run).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "2 account(s) failed (pinboard[work], linkding[home])"
+    );
+    let [skipped, done] = &listed(&logs)[..] else {
+        panic!("{logs:#?}");
+    };
+    assert!(
+        skipped.starts_with("ERROR pinboard[work] was skipped: "),
+        "{skipped}"
+    );
+    assert!(done.starts_with("INFO backed up 1 file(s)"), "{done}");
+}
+
+/// `-vvv` shows what every dependency logs too, some of it from work they do on their own.
+#[tokio::test]
+async fn no_dependency_logs_a_secret_or_a_query() {
+    use crate::linkding::fake::Fake;
+
+    let (github, pinboard) = (github_with_stars(1..=1).await, accepting_pinboard().await);
+    let linkding = Fake::holding(Vec::new()).await;
+    let config = Config::parse(&format!(
+        "[[pinboard]]\n[[linkding]]\nurl = \"{}\"\ntoken = \"LINKDINGSECRET\"\n",
+        linkding.server.uri()
+    ))
+    .unwrap();
+    let destinations = Destination::all(&config);
+    let open = async |destination: &Destination| match destination {
+        Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
+        Destination::Pinboard { .. } => {
+            let token = "user:PINBOARDSECRET".to_owned();
+            let client = PinboardClient::with_base_url(token, pinboard.uri())?;
+            Ok(OpenDestination {
+                client: DestinationClient::Pinboard(client),
+                ..open_destination(&[])
+            })
+        }
+    };
+    let jobs = vec![stars_job(&github, &config)];
+    let run = sync_to(
+        &destinations,
+        open,
+        jobs,
+        AllRun::default(),
+        WriteMode::Live,
+    );
+    let run = Box::pin(crate::http::recording_waits(run));
+    let (_, logs) = crate::test_support::capturing_all_logs(run).await;
+
+    let connections = logs
+        .iter()
+        .filter(|line| line.contains("starting new connection"));
+    assert!(connections.count() >= 3, "{logs:#?}");
+    for line in &logs {
+        for leak in ["SECRET", "auth_token", "?"] {
+            assert!(!line.contains(leak), "{line}");
+        }
+    }
 }

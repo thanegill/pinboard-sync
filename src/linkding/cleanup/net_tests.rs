@@ -9,6 +9,7 @@ use crate::bookmark::{AccountState, AccountView, CleanupStore, WriteMode};
 use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
 use crate::destination::DestinationClient;
 use crate::linkding::fake::{held, json_answer, with, Change, Fake, Fault, Held};
+use crate::log_context::naming_destination;
 use crate::source::SourceError;
 use crate::test_support::{capturing_logs, NO_DATING};
 
@@ -55,9 +56,20 @@ async fn clean_with(
     pass: &impl CleanupPass,
     mode: WriteMode,
 ) -> PassOutcome {
-    let bookmarks = client.all().await.unwrap();
+    let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
     let store = CleanupStore::new(client, AccountView::new(bookmarks.clone()), mode);
-    run_pass(&store, &bookmarks, "test", NO_DATING, pass).await
+    run_named(&store, &bookmarks, pass).await
+}
+
+const LABEL: &str = "linkding";
+
+/// [`run_pass`] as a run makes it, in the scope that names the destination.
+async fn run_named(
+    store: &CleanupStore<'_, DestinationClient>,
+    bookmarks: &[Bookmark],
+    pass: &impl CleanupPass,
+) -> PassOutcome {
+    naming_destination(LABEL, run_pass(store, bookmarks, "test", NO_DATING, pass)).await
 }
 
 /// The counts of `outcome`: changed, refused and failed writes.
@@ -240,11 +252,11 @@ async fn a_later_pass_goes_on_from_what_an_earlier_one_left() {
         let fake = Fake::holding(bookmarks).await;
         for mode in [WriteMode::DryRun, WriteMode::Live] {
             let client = fake.client();
-            let view = AccountView::new(client.all().await.unwrap());
+            let view = AccountView::new(naming_destination(LABEL, client.all()).await.unwrap());
             let store = CleanupStore::new(&client, view, mode);
             for (pass, unarchives) in passes.iter().zip(unarchives) {
                 let bookmarks = store.snapshot(|_| true);
-                let outcome = run_pass(&store, &bookmarks, "test", NO_DATING, pass).await;
+                let outcome = run_named(&store, &bookmarks, pass).await;
                 let preview = outcome.preview.join("\n");
                 assert_eq!(counts(&outcome), (1, 0, 0), "{index} {mode:?} {preview}");
                 if mode.is_dry_run() {
@@ -594,12 +606,12 @@ async fn cleanup_github_leaves_a_markdown_quote_that_is_not_the_description() {
         let note = bookmark["notes"].clone();
         let fake = Fake::holding(vec![bookmark]).await;
         let store = fake.client();
-        let bookmarks = store.all().await.unwrap();
+        let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
         let store = CleanupStore::new(&store, AccountView::new(bookmarks), WriteMode::Live);
 
-        crate::github::cleanup::run(&store, &client, dates, std::slice::from_ref(&config))
-            .await
-            .unwrap();
+        let accounts = std::slice::from_ref(&config);
+        let run = crate::github::cleanup::run(&store, &client, dates, accounts);
+        naming_destination(LABEL, run).await.unwrap();
 
         let wanted = wanted.map(|sent| format!("PATCH 1 {sent}"));
         assert_eq!(
@@ -1184,11 +1196,11 @@ async fn an_outage_ends_the_run_and_a_few_broken_bookmarks_do_not() {
     for (fault, failed, seconds) in down {
         let fake = Fake::new(holding(Vec::new())).await;
         let client = fake.client();
-        let bookmarks = client.all().await.unwrap();
+        let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
         fake.fail(fault);
         let view = AccountView::new(bookmarks.clone());
         let store = CleanupStore::new(&client, view, WriteMode::Live);
-        let run = run_pass(&store, &bookmarks, "test", NO_DATING, &retitles);
+        let run = run_named(&store, &bookmarks, &retitles);
         let (outcome, waits) = Box::pin(crate::http::recording_waits(run)).await;
         assert_eq!(counts(&outcome), (0, 0, failed), "{fault:?}");
         let waited: std::time::Duration = waits.iter().sum();
@@ -1196,7 +1208,7 @@ async fn an_outage_ends_the_run_and_a_few_broken_bookmarks_do_not() {
         let error = outcome.into_result().unwrap_err().into_anyhow().to_string();
         assert!(error.contains("the rest were not tried"), "{error}");
 
-        let again = run_pass(&store, &bookmarks, "test", NO_DATING, &retitles);
+        let again = run_named(&store, &bookmarks, &retitles);
         let (outcome, waits) = Box::pin(crate::http::recording_waits(again)).await;
         assert!(outcome.gave_up && waits.is_empty(), "{fault:?}");
     }
@@ -1247,10 +1259,10 @@ async fn a_run_that_wasted_its_time_ends() {
             .failures
             .waste(MAX_WASTED.saturating_sub(std::time::Duration::from_nanos(1)));
         let store = DestinationClient::Linkding(client);
-        let bookmarks = store.all().await.unwrap();
+        let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
         fake.fail(fault);
         let store = CleanupStore::new(&store, AccountView::new(bookmarks.clone()), WriteMode::Live);
-        let run = run_pass(&store, &bookmarks, "test", NO_DATING, &Untags("new"));
+        let run = run_named(&store, &bookmarks, &Untags("new"));
         let (outcome, _) = Box::pin(crate::http::recording_waits(run)).await;
         assert_eq!(counts(&outcome), wanted, "{fault:?}");
         assert!(outcome.gave_up, "{fault:?}");

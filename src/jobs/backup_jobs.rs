@@ -2,7 +2,7 @@
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
 //! account selection and the secret ladder match, with Pinboard and linkding as more targets.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use log::warn;
 
 use super::{
@@ -18,6 +18,7 @@ use crate::config::{
 use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
 use crate::linkding::LinkdingClient;
+use crate::log_context::{self, naming_destination_sync};
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -37,8 +38,20 @@ pub enum BackupClient {
     Linkding(LinkdingClient),
 }
 
+impl BackupClient {
+    pub const fn is_destination(&self) -> bool {
+        match self {
+            Self::Source(_) => false,
+            Self::Destination(_) | Self::Linkding(_) => true,
+        }
+    }
+}
+
 impl BackupSource for BackupClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
+        if self.is_destination() {
+            log_context::expect_destination();
+        }
         match self {
             Self::Source(c) => c.dump().await,
             Self::Destination(c) => c.dump().await,
@@ -108,10 +121,12 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let destinations =
                 Destination::select_pinboard(config, args.account.as_deref(), token_flag)?;
             let Built { targets, skipped } = match destinations.as_slice() {
-                [only] => Built::one(build_destination_backup_job(
-                    only,
-                    only.client(TokenFlag::Taken(token_flag)),
-                )?),
+                [only] => Built::one(
+                    build_destination_backup_job(only, |each| {
+                        each.client(TokenFlag::Taken(token_flag))
+                    })
+                    .with_context(|| only.label())?,
+                ),
                 several => build_destination_backup_jobs(several, |each| {
                     each.client(TokenFlag::Taken(token_flag))
                 }),
@@ -136,7 +151,9 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let Built { targets, skipped } = match (entries.as_slice(), args.account) {
                 ([], Some(name)) => bail!("no linkding account named '{name}' configured"),
                 ([], None) => bail!("no `[[linkding]]` entry is configured"),
-                ([only], _) => Built::one(build_linkding_backup_job(only, config)?),
+                ([only], _) => Built::one(
+                    build_linkding_backup_job(only, config).with_context(|| only.label())?,
+                ),
                 (several, _) => build_linkding_backup_jobs(several, config),
             };
             Ok(BackupPlan {
@@ -255,7 +272,7 @@ fn build_destination_backup_jobs(
 ) -> Built<BackupJob> {
     let mut built = Built::none();
     for destination in destinations {
-        match build_destination_backup_job(destination, client_of(destination)) {
+        match build_destination_backup_job(destination, &client_of) {
             Ok(job) => built.targets.push(job),
             Err(reason) => built.skipped.push(SkippedTarget {
                 label: destination.label(),
@@ -282,22 +299,27 @@ fn build_linkding_backup_jobs(entries: &[&LinkdingAccount], config: &Config) -> 
 }
 
 fn build_linkding_backup_job(entry: &LinkdingAccount, config: &Config) -> Result<BackupJob> {
+    let label = entry.label();
+    let new_client = || LinkdingClient::new(entry, &config.defaults.linkding);
+    let client = naming_destination_sync(&label, new_client)?;
     Ok(BackupJob {
-        client: BackupClient::Linkding(LinkdingClient::new(entry, &config.defaults.linkding)?),
+        client: BackupClient::Linkding(client),
         stem: entry.backup_stem(),
-        label: entry.label(),
+        label,
         hook: None,
     })
 }
 
 fn build_destination_backup_job(
     destination: &Destination,
-    client: Result<DestinationClient>,
+    client_of: impl Fn(&Destination) -> Result<DestinationClient>,
 ) -> Result<BackupJob> {
+    let label = destination.label();
+    let client = naming_destination_sync(&label, || client_of(destination))?;
     Ok(BackupJob {
-        client: BackupClient::Destination(client?),
+        client: BackupClient::Destination(client),
         stem: destination.backup_stem(),
-        label: destination.label(),
+        label,
         hook: None,
     })
 }

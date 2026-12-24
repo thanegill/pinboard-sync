@@ -10,6 +10,7 @@ use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::{Destination, TokenFlag};
 use crate::jobs::{build_job, SourceAccount, SyncOverrides};
 use crate::linkding::{Counts, LinkdingClient};
+use crate::log_context::naming_destination;
 use crate::source::{Source, SourceError};
 use crate::stdout::outln;
 
@@ -23,11 +24,11 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
     }
     for entry in &config.linkding {
         let label = entry.label();
-        let counts = match LinkdingClient::new(entry, &config.defaults.linkding) {
-            Ok(client) => client.counts().await,
-            Err(e) => Err(e),
+        let count = async {
+            let client = LinkdingClient::new(entry, &config.defaults.linkding)?;
+            client.counts().await
         };
-        match counts {
+        match naming_destination(&label, count).await {
             Ok(Counts { active, archived }) => {
                 outln!("✓ {label} — {active} bookmark(s), {archived} archived");
             }
@@ -78,7 +79,7 @@ async fn check_pinboard(config: &Config) -> usize {
     let mut failed = 0;
     for destination in destinations {
         let label = destination.label();
-        match destination.open(TokenFlag::NotTaken).await {
+        match naming_destination(&label, destination.open(TokenFlag::NotTaken)).await {
             Ok(open) => outln!("✓ {label} — {} bookmark(s)", open.bookmarks.len()),
             Err(e) => {
                 outln!("✗ {label} — {e:#}");

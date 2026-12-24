@@ -130,6 +130,14 @@ the client's secrets to `http::redact`; Pinboard text goes through
 `pinboard::redacted_error`, which also strips the token's percent-encoded form and any
 `auth_token=` value, so a new Pinboard error path must use it.
 
+**A message about a destination doesn't start with its name**: the logger does that
+([`src/log_context.rs`](src/log_context.rs)). Run new work on a destination inside
+`log_context::naming_destination` or `on_destination`; `DestinationClient` panics outside
+one in a debug build, but a client used directly doesn't. The sentence itself names the
+service only where it states that service's limit, rule or behaviour ("over linkding's 2048
+characters"), not as the place
+("reading posts/all").
+
 **Never put a request URL with a query into a message**: Pinboard's `auth_token` rides in
 it, and `reqwest::Error` prints the URL in `Display` and `Debug`. `RetryingClient::send`
 strips it; a new error path must too.

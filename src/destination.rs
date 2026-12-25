@@ -283,10 +283,6 @@ pub struct OpenDestination {
 }
 
 /// A destination's client.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is one per destination, never many"
-)]
 pub enum DestinationClient {
     Pinboard(PinboardClient),
     Linkding(LinkdingClient),
@@ -382,6 +378,13 @@ impl BookmarkStore for DestinationClient {
         match self {
             Self::Pinboard(c) => c.url_identity(url),
             Self::Linkding(_) => crate::linkding::surely_same(url.as_str()),
+        }
+    }
+
+    fn stored_as(&self, url: &Url) -> Vec<String> {
+        match self {
+            Self::Pinboard(c) => c.stored_as(url),
+            Self::Linkding(c) => c.stored_as(url),
         }
     }
 

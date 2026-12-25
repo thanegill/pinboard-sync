@@ -13,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod imported;
 mod notes;
+mod pinboard_rows;
 
 /// A destination holding `bookmarks` whose writes go to `server`.
 fn destination_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
@@ -823,8 +824,8 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
     let config = Config::parse(ONE_DOWN).unwrap();
     let destinations = Destination::all(&config);
     let post = |domain: &str| format!("https://{domain}/r/rust/comments/abc/x/");
-    let twice = stored_at(&post("www.reddit.com"));
-    let stored = [twice.clone(), twice];
+    let twice = stored_at("https://www.reddit.com/r/rust/comments/twice/x/");
+    let stored = [stored_at(&post("www.reddit.com")), twice.clone(), twice];
     let cleanup = || SourceCleanup {
         label: "reddit".into(),
         hook: HookOnce::new(None),
@@ -1596,13 +1597,8 @@ async fn every_line_of_a_cleanup_names_its_destination_and_source() {
         let open = async |destination: &Destination| match destination {
             Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
             Destination::Pinboard { .. } => {
-                let stored = [
-                    stored_at(post),
-                    stored_at(post),
-                    stored_at(repo),
-                    stored_at(repo),
-                ];
-                let held = if destination.name() == "work" { 0 } else { 4 };
+                let stored = [stored_at(post), stored_at(post), stored_at(repo)];
+                let held = if destination.name() == "work" { 0 } else { 3 };
                 Ok(OpenDestination {
                     label: destination.label(),
                     ..destination_at(&pinboard, &stored[..held])

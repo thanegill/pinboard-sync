@@ -1811,3 +1811,19 @@ async fn a_refusal_says_what_linkding_answered() {
         "{logs:?}"
     );
 }
+
+/// Several can share a parsed URL here too, and are told apart by how they are stored.
+#[tokio::test]
+async fn bookmarks_only_their_spelling_tells_apart_are_named_as_stored() {
+    let [one, other] = ["https://a.example/x", "https://A.example/x"];
+    let fake = Fake::holding(vec![held(1, one), held(2, other)]).await;
+    let client = fake.client();
+    let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
+    let opening =
+        async { CleanupStore::new(&client, AccountView::new(bookmarks), WriteMode::Live) };
+    let (store, logs) = capturing_logs(opening).await;
+
+    assert_eq!(store.snapshot(|_| true), []);
+    let named = format!("as it is: {one} and {other}");
+    assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+}

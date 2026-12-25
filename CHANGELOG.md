@@ -59,6 +59,10 @@ All notable changes to this project are documented here. The format is based on
   only in their line ends, as after saving one in a browser.
 - `cleanup` no longer drops a paragraph that repeats within a note, such as the closing
   fence of a code block, when it merges that bookmark into another.
+- `cleanup` no longer writes over or deletes the wrong one of two Pinboard bookmarks whose
+  URLs differ only in spelling, such as `/é/` and `/%C3%A9/`: it leaves both alone.
+- `cleanup` changes a Pinboard bookmark under the spelling it was saved with, such as
+  `https://example.com` with no slash. It could add a second one beside it.
 
 ## [0.7.0] - 2026-11-11
 

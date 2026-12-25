@@ -329,19 +329,24 @@ fn insert_upserts_and_remove_drops() {
     assert_eq!(view.iter().count(), 1);
 }
 
+/// `Url::parse` drops a default port, so what Pinboard holds as two bookmarks can parse to
+/// one URL.
 #[test]
-fn duplicate_urls_in_posts_all_keep_the_first_rather_than_vanishing() {
-    // `Url::parse` normalizes default ports and a root path's slash, so two wire rows can
-    // land on one URL. The view keeps the first, so no bookmark vanishes from every pass.
+fn a_url_held_twice_is_known_as_such_and_in_no_snapshot() {
     let view = AccountView::new(vec![
         at("https://dup.example/", "first"),
+        at("https://once.example/", ""),
         at("https://dup.example:443/", "second"),
     ]);
-    assert_eq!(view.iter().count(), 1);
-    assert_eq!(
-        view.get(&url("https://dup.example/")).unwrap().note,
-        "first"
-    );
+    let fake = FakePinboard::default();
+    let store = CleanupStore::new(&fake, view, WriteMode::Live);
+
+    let dup = url("https://dup.example/");
+    assert!(store.is_held_twice(&dup));
+    assert!(!store.is_held_twice(&url("https://once.example/")));
+    assert_eq!(store.resident(&dup).unwrap().note, "first");
+    let snapshot = store.snapshot(|_| true);
+    assert_eq!(snapshot, [at("https://once.example/", "")]);
 }
 
 fn urls(view: &AccountView) -> Vec<String> {

@@ -142,6 +142,9 @@ enum Refusal {
     /// The target holds a record the pass couldn't read (a failed lookup, or one a halt
     /// stopped it short of), so what is stored there may be stale.
     Unreadable,
+    /// The target holds several bookmarks ([`AccountState::is_held_twice`]), and a write there
+    /// could reach any of them.
+    HeldTwice,
     /// The target holds a bookmark whose own rewrite was refused, so it never moved. A plan
     /// held back over visibility or a cut note lands here too: its reason is logged where
     /// it was refused, and the next group needs to know only that the URL is still taken.
@@ -161,6 +164,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let reason = match self {
             Self::Unreadable => "occupied by a bookmark this pass could not read",
+            Self::HeldTwice => "occupied by several bookmarks, spelled differently",
             Self::OccupiedByRefused => "occupied by a rewrite that was itself refused",
             Self::WriteFailed => "occupied by a bookmark whose own rewrite failed",
             Self::TooLong => {
@@ -305,15 +309,12 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         };
     }
     let mut outcome = PassOutcome::default();
+    let mut plans = plan_all(store, bookmarks, dates, pass, &mut outcome).await;
+    settle_targets(store, &mut plans).await;
     let Planned {
-        mut pairs,
+        pairs,
         mut untouchable,
-    } = plan_all(store, bookmarks, dates, pass, &mut outcome).await;
-    settle_spellings(store, &mut pairs);
-    // By the URL each plan ends up with: a plan only respelling its own is no change.
-    for PlannedPair { stored, planned } in &mut pairs {
-        planned.tags = store.planned_tags(stored, planned).await;
-    }
+    } = plans;
     let (first_appearance, mut groups) = group_by_target(&pairs);
     let group_order = write_order(&first_appearance, &groups);
     let residents = residents_of(store, &pairs, &group_order, &untouchable);
@@ -512,6 +513,20 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
         });
     }
     Planned { pairs, untouchable }
+}
+
+/// Settle the URL each plan ends up with, and what depends on it: its tags, and whether
+/// anything may be written there.
+async fn settle_targets<S: BookmarkStore + AccountState>(store: &S, plans: &mut Planned<'_>) {
+    settle_spellings(store, &mut plans.pairs);
+    // By the settled URL: a plan only respelling its own is no change.
+    for PlannedPair { stored, planned } in &mut plans.pairs {
+        planned.tags = store.planned_tags(stored, planned).await;
+        if store.is_held_twice(&planned.url) {
+            let target = planned.url.clone();
+            plans.untouchable.insert(target, Refusal::HeldTwice);
+        }
+    }
 }
 
 /// Give plans whose URLs the store takes for one ([`BookmarkStore::url_identity`]) one

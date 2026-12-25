@@ -505,8 +505,9 @@ fn start_cleanup<'a>(
     mode: WriteMode,
 ) -> CleanupStore<'a, DestinationClient> {
     print_heading(mode, label);
-    let view = naming_destination_sync(label, || AccountView::new(bookmarks));
-    CleanupStore::new(client, view, mode)
+    naming_destination_sync(label, || {
+        CleanupStore::new(client, AccountView::new(bookmarks), mode)
+    })
 }
 
 /// Name the destination a dry run's lines are about.

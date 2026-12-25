@@ -1,6 +1,7 @@
 //! The Pinboard client: `posts/add`, `posts/all` and `posts/delete`, paced and retried.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -183,6 +184,9 @@ pub struct PinboardClient {
     /// Set by the first write, so [`Self::pace`] spaces only later ones. The futures aren't
     /// `Send`, so a `Cell` is enough.
     wrote: Cell<bool>,
+    /// The `href` of each bookmark read, by its parsed URL, which several can share. Pinboard
+    /// knows the bookmark only by that: any other spelling would add a second one.
+    hrefs: RefCell<HashMap<Url, Vec<String>>>,
     /// e.g. `https://api.pinboard.in/v1`.
     base: String,
 }
@@ -212,6 +216,7 @@ impl PinboardClient {
             auth_token,
             rate_limit,
             wrote: Cell::new(false),
+            hrefs: RefCell::default(),
             base,
         })
     }
@@ -241,9 +246,23 @@ impl PinboardClient {
         let wire: Vec<PinboardBookmark> =
             serde_json::from_str(&body).context("parsing posts/all")?;
         let answered = wire.len();
+        let mut hrefs: HashMap<Url, Vec<String>> = HashMap::new();
+        for PinboardBookmark { url: href, .. } in &wire {
+            if let Ok(url) = Url::parse(href) {
+                hrefs.entry(url).or_default().push(href.clone());
+            }
+        }
+        self.hrefs.replace(hrefs);
         let bookmarks = wire_to_bookmarks(wire);
         let unreadable = answered - bookmarks.len();
         Ok((bookmarks, unreadable))
+    }
+
+    /// `url` as Pinboard holds it, if it does.
+    fn href(&self, url: &Url) -> String {
+        let hrefs = self.hrefs.borrow();
+        let held = hrefs.get(url).and_then(|same| same.first());
+        held.map_or(url.as_str(), String::as_str).into()
     }
 
     /// `posts/add` with `public`/`read_later` as `shared`/`toread`, `timestamp` as `dt`, and
@@ -261,7 +280,8 @@ impl PinboardClient {
         }
         let tags = b.tags.joined();
         let dt = b.timestamp.and_then(crate::timefmt::to_pinboard_dt);
-        let fixed = self.add_params(b, &tags, dt.as_deref());
+        let href = self.href(&b.url);
+        let fixed = self.add_params(b, &href, &tags, dt.as_deref());
         let endpoint = self.url("posts/add");
         let measured_without_note = self.measured(b, |fixed| self.add_url_len(fixed, ""));
 
@@ -336,16 +356,17 @@ impl PinboardClient {
         }
     }
 
-    /// Every `posts/add` param except `extended` and `replace`, none of them trimmed. `tags`
-    /// and `dt` are `b`'s, rendered; with no `dt` the param is left out.
+    /// Every `posts/add` param except `extended` and `replace`, none of them trimmed. `href`,
+    /// `tags` and `dt` are `b`'s, rendered; with no `dt` the param is left out.
     fn add_params<'a>(
         &'a self,
         b: &'a Bookmark,
+        href: &'a str,
         tags: &'a str,
         dt: Option<&'a str>,
     ) -> Vec<(&'a str, &'a str)> {
         let mut fixed = vec![
-            ("url", b.url.as_str()),
+            ("url", href),
             ("description", b.title.as_str()),
             ("tags", tags),
             ("shared", if b.public { "yes" } else { "no" }),
@@ -373,7 +394,7 @@ impl PinboardClient {
             .timestamp
             .and_then(crate::timefmt::to_pinboard_dt)
             .unwrap_or_else(|| DT_PLACEHOLDER.to_owned());
-        measure(&self.add_params(b, &tags, Some(&dt)))
+        measure(&self.add_params(b, &self.href(&b.url), &tags, Some(&dt)))
     }
 
     /// Byte length of the `posts/add` URL sending `b` with no note, as sent (no `dt` when
@@ -381,7 +402,10 @@ impl PinboardClient {
     fn sent_without_note(&self, b: &Bookmark) -> usize {
         let tags = b.tags.joined();
         let dt = b.timestamp.and_then(crate::timefmt::to_pinboard_dt);
-        self.add_url_len(&self.add_params(b, &tags, dt.as_deref()), "")
+        self.add_url_len(
+            &self.add_params(b, &self.href(&b.url), &tags, dt.as_deref()),
+            "",
+        )
     }
 
     /// Byte length of the `posts/add` URL reqwest builds from `fixed` and `extended`.
@@ -542,8 +566,9 @@ impl BookmarkStore for PinboardClient {
     /// An `item not found` answering a retry is done: the lost attempt may have deleted it.
     /// On a first attempt it is an error.
     async fn delete(&self, url: &Url) -> Result<()> {
+        let href = self.href(url);
         let params = [
-            ("url", url.as_str()),
+            ("url", href.as_str()),
             ("auth_token", self.auth_token.as_str()),
             ("format", "json"),
         ];
@@ -576,6 +601,10 @@ impl BookmarkStore for PinboardClient {
                 bail!("Pinboard would not replace {}", b.url)
             }
         }
+    }
+
+    fn stored_as(&self, url: &Url) -> Vec<String> {
+        self.hrefs.borrow().get(url).cloned().unwrap_or_default()
     }
 
     fn fit(&self, mut b: Bookmark) -> Bookmark {
@@ -725,7 +754,7 @@ mod tests {
     /// The length of the `posts/add` URL that sends `b`, measured with a `dt` as `fit` is.
     fn sent_url_len(c: &PinboardClient, b: &Bookmark) -> usize {
         let tags = b.tags.joined();
-        let mut params = c.add_params(b, &tags, Some(DT_PLACEHOLDER));
+        let mut params = c.add_params(b, b.url.as_str(), &tags, Some(DT_PLACEHOLDER));
         params.push(("extended", &b.note));
         c.http
             .get(c.url("posts/add"))

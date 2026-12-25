@@ -247,8 +247,8 @@ async fn an_add_refused_on_a_retry_may_have_written_its_cut_note() {
         ..post()
     };
 
-    let ((added, logs), _waits) =
-        crate::http::recording_waits(capturing_logs(client.add(&long))).await;
+    let adding = crate::http::recording_waits(capturing_logs(client.add(&long)));
+    let ((added, logs), _waits) = Box::pin(adding).await;
 
     assert_eq!(added.unwrap(), crate::bookmark::AddOutcome::Unconfirmed);
     assert!(
@@ -1363,4 +1363,41 @@ async fn an_add_tells_a_refused_bookmark_from_a_failing_pinboard() {
     };
     let error = client(&MockServer::start().await).add(&unsendable).await;
     assert!(matches!(error, Err(AddError::Refused(_))), "{error:?}");
+}
+
+/// A host can be shorter as parsed than as Pinboard holds and gets it.
+#[tokio::test]
+async fn a_note_is_cut_to_fit_the_url_as_it_is_sent() {
+    let server = MockServer::start().await;
+    let href = format!("https://{}.example/", "\u{fc}".repeat(20));
+    let held = json!([{ "href": href, "description": "t", "extended": "n ".repeat(4500), "time": "2020-01-01T00:00:00Z" }]);
+    for (at, answer) in [
+        ("/posts/all", held),
+        ("/posts/add", json!({ "result_code": "done" })),
+    ] {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&server)
+            .await;
+    }
+    let client = client(&server);
+    let held = client.all().await.unwrap().remove(0);
+
+    assert_eq!(client.update(&held).await.unwrap(), UpdateOutcome::Written);
+
+    let sent = sent_urls(&server).await.pop().unwrap();
+    assert!(sent.query_pairs().any(|(_, value)| value == *href));
+    let length = sent_lengths(&server).await.pop().unwrap();
+    assert!(
+        (MAX_URL_BYTES - 10..=MAX_URL_BYTES).contains(&length),
+        "{length}"
+    );
+
+    let bare = Bookmark {
+        note: String::new(),
+        ..held
+    };
+    assert_eq!(client.update(&bare).await.unwrap(), UpdateOutcome::Written);
+    let length = sent_lengths(&server).await.pop().unwrap();
+    assert_eq!(client.sent_without_note(&bare), length);
 }

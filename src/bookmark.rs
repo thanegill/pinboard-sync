@@ -3,7 +3,7 @@
 //! ([`crate::pinboard::PinboardBookmark`]), converted on read and in `pinboard::post_add`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use log::warn;
@@ -78,6 +78,11 @@ pub trait BookmarkStore {
     /// Each spelling is its own unless a store says otherwise.
     fn url_identity(&self, url: &Url) -> String {
         url.as_str().to_owned()
+    }
+
+    /// How the store spells the URL of each bookmark it held at `url` when it was read.
+    fn stored_as(&self, _url: &Url) -> Vec<String> {
+        Vec::new()
     }
 
     /// Whether a write to a URL replaces the bookmark stored there. A store where it doesn't
@@ -417,6 +422,9 @@ pub struct AccountView {
     /// Insertion order: a rewritten URL keeps its place.
     order: Vec<Url>,
     by_url: HashMap<Url, Bookmark>,
+    /// The URLs the account holds several bookmarks at, spelled differently: a write or a
+    /// delete there could reach the wrong one.
+    held_twice: HashSet<Url>,
 }
 
 impl AccountView {
@@ -424,14 +432,11 @@ impl AccountView {
         let mut view = Self {
             order: Vec::with_capacity(bookmarks.len()),
             by_url: HashMap::with_capacity(bookmarks.len()),
+            held_twice: HashSet::new(),
         };
         for bookmark in bookmarks {
-            // Two wire rows can parse to one `Url`: keep the first and say so.
-            if let Some(kept) = view.by_url.get(&bookmark.url) {
-                warn!(
-                    "the account holds {} more than once; keeping the first ({})",
-                    bookmark.url, kept.title
-                );
+            if view.by_url.contains_key(&bookmark.url) {
+                view.held_twice.insert(bookmark.url);
                 continue;
             }
             view.order.push(bookmark.url.clone());
@@ -443,6 +448,11 @@ impl AccountView {
     /// The bookmark stored at `url`, if any.
     pub fn get(&self, url: &Url) -> Option<&Bookmark> {
         self.by_url.get(url)
+    }
+
+    /// Whether the account holds several bookmarks at `url`, of which this has the first.
+    pub fn is_held_twice(&self, url: &Url) -> bool {
+        self.held_twice.contains(url)
     }
 
     /// Every bookmark, in `posts/all` order.
@@ -506,10 +516,14 @@ impl WriteMode {
 pub trait AccountState {
     /// The bookmark stored at `url` right now, if any.
     fn resident(&self, url: &Url) -> Option<Bookmark>;
+    /// Whether the account holds several bookmarks at `url`, told apart only by a spelling
+    /// that parsing drops. Nothing may be written or deleted there.
+    fn is_held_twice(&self, url: &Url) -> bool;
     /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
     /// ([`BookmarkStore::url_identity`]).
     fn spellings(&self, url: &Url) -> Vec<Url>;
-    /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it.
+    /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it, but
+    /// none at a URL that [`Self::is_held_twice`].
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark>;
     /// Whether writes are sent, or only previewed.
     fn write_mode(&self) -> WriteMode;
@@ -538,6 +552,14 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
             let identity = inner.url_identity(&bookmark.url);
             let same = spellings.entry(identity).or_default();
             same.push(bookmark.url.clone());
+            if view.is_held_twice(&bookmark.url) {
+                warn!(
+                    "the account holds {} more than once, spelled differently, so cleanup \
+                     leaves each as it is: {}",
+                    bookmark.url,
+                    inner.stored_as(&bookmark.url).join(" and ")
+                );
+            }
         }
         Self {
             inner,
@@ -582,6 +604,10 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
         self.view.borrow().get(url).cloned()
     }
 
+    fn is_held_twice(&self, url: &Url) -> bool {
+        self.view.borrow().is_held_twice(url)
+    }
+
     fn spellings(&self, url: &Url) -> Vec<Url> {
         let spellings = self.spellings.borrow();
         let same = spellings.get(&self.inner.url_identity(url));
@@ -589,10 +615,9 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
     }
 
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark> {
-        self.view
-            .borrow()
-            .iter()
-            .filter(|bookmark| keep(bookmark))
+        let view = self.view.borrow();
+        view.iter()
+            .filter(|bookmark| !view.is_held_twice(&bookmark.url) && keep(bookmark))
             .cloned()
             .collect()
     }
@@ -675,6 +700,10 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
 
     fn url_identity(&self, url: &Url) -> String {
         self.inner.url_identity(url)
+    }
+
+    fn stored_as(&self, url: &Url) -> Vec<String> {
+        self.inner.stored_as(url)
     }
 
     fn overwrites(&self) -> bool {

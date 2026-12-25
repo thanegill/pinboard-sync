@@ -408,6 +408,10 @@ bookmarks that disagree about being public, or merge one whose notes the merged 
 has no room for, or whose tags would crowd out the note already there. A bookmark it
 couldn't read is tried again next run; resolve the others by hand.
 
+**Two bookmarks whose URLs differ only in spelling are left alone**, as with `/é/` and
+`/%C3%A9/`, or a host in capitals. Where Pinboard lists both, a change to one could reach
+the other. `cleanup` names both on every run; delete one by hand.
+
 **Long notes are cut.** Pinboard's API carries the note in the request URL, so a note
 too long for it is cut, with a marker, when written (and logged). Tags and other fields
 are always sent whole, which leaves the note less room; when they leave none, the note
@@ -432,7 +436,8 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
 - **GitHub** (needs the GitHub token): canonicalizes repo URLs to
   `https://github.com/<owner>/<repo>` (https, lowercase host, no `.git`, trailing slash,
   query or fragment), leaving deeper links like `/issues` alone, and follows renames and
-  transfers through the API. It refreshes only what `sync github` wrote: notes when
+  transfers through the API. A bookmark on Pinboard whose URL differs only in the host's
+  capitals stays as it is spelled. It refreshes only what `sync github` wrote: notes when
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
   the title while it is still `owner/repo`; and, under `use_post_date`, the running

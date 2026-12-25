@@ -550,6 +550,13 @@ impl LinkdingClient {
         }
     }
 
+    pub fn stored_as(&self, url: &Url) -> Vec<String> {
+        let records = self.records.borrow();
+        let known = records.known.iter();
+        let at = known.filter(|known| known.url.as_ref() == Some(url));
+        at.map(|known| known.stored.url.clone()).collect()
+    }
+
     pub fn is_archived(&self, url: &Url) -> bool {
         let records = self.records.borrow();
         records.at(url).is_ok_and(|known| known.stored.is_archived)

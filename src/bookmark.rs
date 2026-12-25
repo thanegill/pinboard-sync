@@ -103,10 +103,12 @@ pub trait BookmarkStore {
     }
 
     /// Why a merge at `target`, into the bookmark now at `into`, may not delete the one at
-    /// `url`, as in "not merging it: {why}". Asked before any write, in a dry run too.
+    /// `url`, which brings `note` to it, as in "not merging it: {why}". Asked before any
+    /// write, in a dry run too.
     async fn absorb_objection(
         &self,
         _url: &Url,
+        _note: &str,
         _into: &Url,
         _target: &Url,
     ) -> Result<Option<String>> {
@@ -124,15 +126,35 @@ pub trait BookmarkStore {
         None
     }
 
-    /// A stored `note` in the form the sources write theirs in, for a pass to know its own by.
-    fn note_for_sources(&self, note: &str) -> String {
-        note.to_owned()
+    /// The note of `stored` in the form the sources write theirs in, for a pass to know its own
+    /// by.
+    fn note_for_sources(&self, stored: &Bookmark) -> String {
+        stored.note.clone()
+    }
+
+    /// Whether the note of `stored` isn't kept as the store's settings now have it, so that it
+    /// is to be converted if it is the tool's.
+    fn may_convert(&self, _stored: &Bookmark) -> bool {
+        false
     }
 
     /// The note to store for `planned`, which a pass made from [`Self::note_for_sources`] of
-    /// `stored`.
-    fn planned_note(&self, _stored: &str, planned: String) -> String {
+    /// `stored`. `own` is the note the tool would write there today, where
+    /// [`Self::may_convert`] had it asked for.
+    fn planned_note(&self, _stored: &Bookmark, planned: String, _own: Option<&str>) -> String {
         planned
+    }
+
+    /// The fields that storing `note` in `stored` moves a note between, if it does: the one
+    /// it clears, then the one it fills.
+    fn moves_note(&self, _stored: &Bookmark, _note: &str) -> Option<[&'static str; 2]> {
+        None
+    }
+
+    /// `note` as it is to be merged into a bookmark with the note `lead`: a quote that both
+    /// have in the style `lead` has it in, so that the merge finds it there.
+    fn note_to_merge(&self, note: &str, _lead: &str) -> String {
+        note.to_owned()
     }
 
     /// `b` as [`Self::add`] would store it.
@@ -674,10 +696,11 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn absorb_objection(
         &self,
         url: &Url,
+        note: &str,
         into: &Url,
         target: &Url,
     ) -> Result<Option<String>> {
-        self.inner.absorb_objection(url, into, target).await
+        self.inner.absorb_objection(url, note, into, target).await
     }
 
     async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {
@@ -688,12 +711,24 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.write_objection(b)
     }
 
-    fn note_for_sources(&self, note: &str) -> String {
-        self.inner.note_for_sources(note)
+    fn note_for_sources(&self, stored: &Bookmark) -> String {
+        self.inner.note_for_sources(stored)
     }
 
-    fn planned_note(&self, stored: &str, planned: String) -> String {
-        self.inner.planned_note(stored, planned)
+    fn may_convert(&self, stored: &Bookmark) -> bool {
+        self.inner.may_convert(stored)
+    }
+
+    fn planned_note(&self, stored: &Bookmark, planned: String, own: Option<&str>) -> String {
+        self.inner.planned_note(stored, planned, own)
+    }
+
+    fn moves_note(&self, stored: &Bookmark, note: &str) -> Option<[&'static str; 2]> {
+        self.inner.moves_note(stored, note)
+    }
+
+    fn note_to_merge(&self, note: &str, lead: &str) -> String {
+        self.inner.note_to_merge(note, lead)
     }
 
     fn fit_new(&self, b: Bookmark) -> Bookmark {

@@ -47,6 +47,7 @@ let
       "repos/o/new" = (lib.head stars).repo;
       "repos/o/plain" = (star "plain" { }).repo;
       "repos/o/ruled" = (star "ruled" { language = "Rust"; }).repo;
+      "repos/o/annotated" = (star "annotated" { description = "A thing"; }).repo;
     };
   jsonFile = name: value: pkgs.writeTextDir name (builtins.toJSON value);
 in
@@ -386,6 +387,54 @@ in
 
           machine.succeed(f"{TOOL} cleanup github")
           same(by_ids(), after)
+
+      with subtest("cleanup converts its own notes when a setting changes, and no others"):
+          fields = {
+              "title": "o/annotated",
+              "tag_names": ["author:github:o", "github-star"],
+              "date_added": date,
+          }
+          noted = "> A thing\n\nmine"
+          annotated = create("https://github.com/o/annotated", notes=noted, **fields)["id"]
+          synced = held()["https://github.com/o/new"]["id"]
+          # Its note is the link alone, which has no quote to restyle.
+          plain = held()["https://github.com/o/plain"]["id"]
+          markdown = "> A thing\n\nProject homepage: https://example.com/home"
+          html = markdown.replace("> A thing", "<blockquote>A thing</blockquote>")
+          same(by_ids()[synced]["notes"], markdown)
+          linkding, github = config.split("[[github]]")
+          for field, style, note in [
+              ("description", "markdown", markdown),
+              ("description", "html", html),
+              ("notes", "html", html),
+              ("description", "html", html),
+              ("notes", "markdown", markdown),
+          ]:
+              settings = f'note_field = "{field}"\nquote_style = "{style}"\n'
+              changed_config = f"{linkding}{settings}[[github]]{github}"
+              machine.succeed(f"echo {shlex.quote(changed_config)} > /tmp/config.toml")
+              before = by_ids()
+
+              preview = machine.succeed(f"{TOOL} cleanup github --dry-run 2>&1")
+              assert "https://github.com/o/new" in preview, preview
+              old_field = "notes" if before[synced]["notes"] else "description"
+              moves = f"move the note from {old_field} to {field}" in preview
+              same(moves, field != old_field)
+              same(by_ids(), before)
+
+              machine.succeed(f"{TOOL} cleanup github")
+              after = by_ids()
+              converted = {synced, plain} if field != old_field else {synced}
+              same({id for id in before if before[id] != after.get(id)}, converted)
+              same(after.keys(), before.keys())
+              wanted = {"notes": "", "description": "", field: note}
+              same({name: after[synced][name] for name in wanted}, wanted)
+              changed = {key for key in after[synced] if before[synced][key] != after[synced][key]}
+              same(changed, {field, old_field, "date_modified"})
+              same((after[annotated]["notes"], after[annotated]["description"]), (noted, ""))
+
+              machine.succeed(f"{TOOL} cleanup github")
+              same(by_ids(), after)
 
       with subtest("pinboard-sync backs up every bookmark, archived ones too"):
           # One date for all, so linkding's sort by date leaves the order across pages open.

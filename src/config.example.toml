@@ -44,6 +44,8 @@ url = "https://links.example.com"        # the server's address, with its path i
 # token_file = "/run/secrets/linkding-token"
 note_field = "notes"                     # "notes" (Markdown) or "description" (plain text)
 quote_style = "markdown"                 # quotes as "markdown" (`> `) or "html" (<blockquote>)
+                                         # after changing either, `cleanup` converts the notes
+                                         # it knows for the tool's own
 page_copies = false                      # true: let linkding save each page, if its settings do
 public = false                           # share bookmarks, once sharing is on in linkding's
                                          # settings; with public sharing on, with anyone

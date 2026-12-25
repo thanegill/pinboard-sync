@@ -15,7 +15,7 @@ use crate::backup::RawSink;
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, Plan};
 use crate::config::own_then_configured;
-use crate::htmltext::{collapse_whitespace, html_to_plain};
+use crate::htmltext::{collapse_whitespace, html_to_plain, is_lone_blockquote};
 use crate::keys::url_key;
 use crate::source::SourceError;
 use crate::tags::{prefixed, Tags};
@@ -168,6 +168,16 @@ impl CleanupPass for GitHubCleanupPass<'_> {
             read_later: bookmark.read_later,
         }))
     }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        let root = repo_root(&bookmark.url)?;
+        let info = self.client.repo(&root.owner, &root.name).await.ok()??;
+        Some(github_note(
+            info.description.as_deref(),
+            info.homepage.as_deref(),
+            &info.html_url,
+        ))
+    }
 }
 
 /// Whether `host` serves repo pages: `github.com` or its `www.` alias, no other subdomain.
@@ -260,13 +270,6 @@ fn title_is_tool_generated(title: &str, names: &[RepoName]) -> bool {
         || title
             .split_once('/')
             .is_some_and(|(owner, name)| is_one_of(owner, name, names))
-}
-
-/// Whether `text` is exactly one `<blockquote>` element and nothing else.
-fn is_lone_blockquote(text: &str) -> bool {
-    text.strip_prefix("<blockquote>")
-        .and_then(|rest| rest.strip_suffix("</blockquote>"))
-        .is_some_and(|inner| !inner.contains("<blockquote>") && !inner.contains("</blockquote>"))
 }
 
 /// The repo's names: its stored URL's and, after a rename or transfer, its current one.

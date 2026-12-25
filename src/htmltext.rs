@@ -59,6 +59,13 @@ pub fn blockquote(s: &str) -> String {
     format!("<blockquote>{s}</blockquote>")
 }
 
+/// Whether `text` is exactly one `<blockquote>` element and nothing else.
+pub fn is_lone_blockquote(text: &str) -> bool {
+    text.strip_prefix("<blockquote>")
+        .and_then(|rest| rest.strip_suffix("</blockquote>"))
+        .is_some_and(|inner| !inner.contains("<blockquote>") && !inner.contains("</blockquote>"))
+}
+
 /// `note` with its [`blockquote`] as a Markdown quote instead: in an HTML element Markdown
 /// is left as it is, so a renderer of it shows the quoted text's own unrendered. No source
 /// puts more than one in a note, so it ends at the last closing tag, and any before that is
@@ -84,22 +91,23 @@ pub fn quotes_to_markdown(note: &str) -> String {
 }
 
 /// `note` with its first Markdown quote in a [`blockquote`]: undoes [`quotes_to_markdown`].
-/// A note that already holds a `<blockquote>` stays as it is.
+/// A note with a `<blockquote>` outside that quote stays as it is.
 pub fn markdown_quote_to_html(note: &str) -> String {
     let lines: Vec<&str> = note.split('\n').collect();
     let is_quoted = |line: &&str| line.starts_with('>');
     let Some(start) = lines.iter().position(is_quoted) else {
         return note.to_owned();
     };
-    if note.contains("<blockquote>") {
-        return note.to_owned();
-    }
     let (before, quote_onward) = lines.split_at(start);
     let length = quote_onward
         .iter()
         .take_while(|line| is_quoted(line))
         .count();
     let (quoted, after) = quote_onward.split_at(length);
+    let mut around = before.iter().chain(after);
+    if around.any(|line| line.contains("<blockquote>")) {
+        return note.to_owned();
+    }
     let quoted: Vec<&str> = quoted
         .iter()
         .map(|line| {
@@ -156,6 +164,14 @@ mod tests {
             (
                 "> one\n\n<blockquote>two</blockquote>",
                 "> one\n\n<blockquote>two</blockquote>",
+            ),
+            (
+                "<blockquote>one\n> two</blockquote>",
+                "<blockquote>one\n> two</blockquote>",
+            ),
+            (
+                "> use <blockquote>one</blockquote>\n\nFiles: a",
+                "<blockquote>use <blockquote>one</blockquote></blockquote>\n\nFiles: a",
             ),
         ] {
             assert_eq!(markdown_quote_to_html(note), wanted);
@@ -297,6 +313,18 @@ mod tests {
                 html_to_plain(&html_escaped(&text)),
                 collapse_whitespace(&text, " ")
             );
+        }
+    }
+
+    #[test]
+    fn only_one_whole_blockquote_is_a_lone_one() {
+        for (text, is_lone) in [
+            ("<blockquote>x</blockquote>", true),
+            ("<blockquote>x</blockquote> and more", false),
+            ("<blockquote>x</blockquote>y</blockquote>", false),
+            ("<blockquote>x<blockquote>y</blockquote>", false),
+        ] {
+            assert_eq!(is_lone_blockquote(text), is_lone, "{text}");
         }
     }
 

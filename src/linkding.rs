@@ -26,6 +26,7 @@ use crate::tags::Tags;
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
+pub use cleanup::note_to_merge;
 #[cfg(test)]
 pub mod fake;
 

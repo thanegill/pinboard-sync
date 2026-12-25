@@ -115,6 +115,7 @@ pub struct RedditEntryFields {
     // Comment (t1)
     #[serde(default)]
     pub link_title: Option<String>,
+    /// In the saved listing's entries; not to be relied on in those of `/api/info`.
     #[serde(default)]
     pub link_permalink: Option<String>,
     #[serde(default)]
@@ -222,6 +223,9 @@ impl RedditListingEntry {
     }
 }
 
+/// What starts the line of a comment's note that links its thread.
+pub const THREAD: &str = "Thread: ";
+
 /// A comment's notes: the parent-thread link, if any, then its `body` in a literal
 /// `<blockquote>`, which Pinboard renders. Reddit text is already Markdown (`raw_json=1`),
 /// so it is never converted.
@@ -232,8 +236,8 @@ pub fn comment_note(body: &str, link_permalink: Option<&str>, domain: &str) -> S
         blockquote(body)
     };
     match parent_thread_url(link_permalink, domain) {
-        Some(thread) if quoted.is_empty() => format!("Thread: {thread}"),
-        Some(thread) => format!("Thread: {thread}\n\n{quoted}"),
+        Some(thread) if quoted.is_empty() => format!("{THREAD}{thread}"),
+        Some(thread) => format!("{THREAD}{thread}\n\n{quoted}"),
         None => quoted,
     }
 }

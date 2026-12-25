@@ -11,6 +11,8 @@ use crate::test_support::{open_destination, stored_at, FakePinboard, NO_DATING};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod notes;
+
 /// A destination holding `bookmarks` whose writes go to `server`.
 fn destination_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
     OpenDestination {
@@ -1079,6 +1081,157 @@ async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destina
         run().await.unwrap_err();
         assert_eq!(working.changes(), changes, "a second run");
     }
+}
+
+/// What `pass` makes of `bookmark`, the only one on a linkding that keeps notes in the
+/// description now: its description and notes, once a second run changed nothing.
+async fn after_moving_notes(pass: &CleanupPass, bookmark: serde_json::Value) -> (String, String) {
+    use crate::config::{LinkdingAccount, NoteField};
+    use crate::linkding::fake::Fake;
+
+    let fake = Fake::holding(vec![bookmark]).await;
+    let run = async || {
+        let client = fake.client_with(LinkdingAccount {
+            note_field: Some(NoteField::Description),
+            ..LinkdingAccount::default()
+        });
+        let run = async {
+            let view = AccountView::new(client.all().await.unwrap());
+            let store = CleanupStore::new(&client, view, WriteMode::Live);
+            naming_source("test", pass.run(&store)).await.unwrap();
+        };
+        naming_destination("linkding", run).await;
+        fake.changes()
+    };
+    let changes = run().await;
+    assert_eq!(run().await, changes, "a second run");
+    let stored = fake.bookmark(1);
+    let text = |field: &str| stored[field].as_str().unwrap().to_owned();
+    (text("description"), text("notes"))
+}
+
+/// An article's date is its own, not the story's, so converting its note leaves even one that
+/// `stale_to_now` would replace.
+#[tokio::test]
+async fn converting_an_articles_note_keeps_its_date() {
+    use crate::linkding::fake::{held, with, Fake};
+    use serde_json::json;
+
+    let sources = reddit_and_algolia().await;
+    let note = "HN Link: https://news.ycombinator.com/item?id=42";
+    let texts = json!({ "notes": "", "description": note });
+    let fake = Fake::holding(vec![with(held(1, "https://example.com/x"), &texts)]).await;
+    let pass = CleanupPass::HackerNews(HackerNewsCleanup {
+        opts: HackerNewsCleanupOpts {
+            link_discussions: false,
+            dates: crate::timefmt::DateOpts {
+                use_post_date: true,
+                max_age_days: 1,
+                stale_to_now: true,
+            },
+            config: HackerNewsConfig::default(),
+        },
+        client: AlgoliaClient::with_base_url(sources.uri()),
+    });
+    let client = fake.client();
+    let run = async {
+        let view = AccountView::new(client.all().await.unwrap());
+        let store = CleanupStore::new(&client, view, WriteMode::Live);
+        naming_source("hackernews", pass.run(&store)).await.unwrap();
+    };
+    naming_destination("linkding", run).await;
+
+    let sent = json!({ "description": "", "notes": note });
+    assert_eq!(fake.changes(), [format!("PATCH 1 {sent}")]);
+}
+
+/// The link is new text, so it goes to the field in use; the note in the other one may be the
+/// user's, or another source's, so it stays, and one that has the link gets no second.
+#[tokio::test]
+async fn link_discussions_adds_only_the_link_beside_a_note_in_the_other_field() {
+    use crate::linkding::fake::{held, with};
+    use serde_json::json;
+
+    const LINK: &str = "HN Link: https://news.ycombinator.com/item?id=42";
+    let sources = reddit_and_algolia().await;
+    let annotated = format!("{LINK}\n\nmine");
+    for (notes, wanted) in [
+        ("> a star's", (LINK, "> a star's")),
+        ("mine", (LINK, "mine")),
+        ("", (LINK, "")),
+        (LINK, (LINK, "")),
+        (&annotated, ("", &annotated)),
+    ] {
+        let fields = json!({ "notes": notes, "tag_names": ["to-link"] });
+        let bookmark = with(held(1, "https://example.com/x"), &fields);
+        let (description, kept) = after_moving_notes(&hackernews_pass(&sources), bookmark).await;
+        assert_eq!((description.as_str(), kept.as_str()), wanted, "{notes}");
+    }
+}
+
+/// The notes of 250 articles: one request per 100 to convert them, and none for notes that are
+/// converted already or that no conversion could be for.
+#[tokio::test]
+async fn hackernews_looks_up_only_the_notes_it_may_convert() {
+    use crate::config::{LinkdingAccount, NoteField};
+    use crate::linkding::fake::{held, with, Fake};
+    use serde_json::json;
+
+    let algolia = MockServer::start().await;
+    Mock::given(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "hits": [] })))
+        .mount(&algolia)
+        .await;
+    let mut asked = 0;
+    for (field, added, wanted) in [
+        ("notes", "", 3),
+        ("notes", "\n\n> said", 3),
+        ("notes", "\r\n\r\n> said", 3),
+        ("notes", "\n\nmine", 0),
+        ("notes", "\n\n> said\n\nmine", 0),
+        ("notes", "\nmine", 0),
+        ("description", "", 0),
+        ("description", "\n\n> said", 0),
+    ] {
+        let bookmarks = (1..=250).map(|id| {
+            let note = format!("HN Link: https://news.ycombinator.com/item?id={id}{added}");
+            let mut texts = json!({ "notes": "", "description": "" });
+            texts[field] = json!(note);
+            texts["date_added"] = json!("2020-01-01T00:00:00Z");
+            with(held(id, &format!("https://example.com/{id}")), &texts)
+        });
+        let fake = Fake::holding(bookmarks.collect()).await;
+        let client = fake.client_with(LinkdingAccount {
+            note_field: Some(NoteField::Description),
+            ..LinkdingAccount::default()
+        });
+        let run = async {
+            let view = AccountView::new(client.all().await.unwrap());
+            let store = CleanupStore::new(&client, view, WriteMode::Live);
+            let pass = hackernews_pass(&algolia);
+            naming_source("hackernews", pass.run(&store)).await.unwrap();
+        };
+        crate::http::recording_waits(naming_destination("linkding", run)).await;
+
+        let now = algolia.received_requests().await.unwrap().len();
+        assert_eq!(now - asked, wanted, "{field} {added:?}");
+        assert_eq!(fake.changes(), [""; 0]);
+        asked = now;
+    }
+
+    let pinboard = FakePinboard {
+        all: vec![Bookmark {
+            note: "HN Link: https://news.ycombinator.com/item?id=1".into(),
+            ..stored_at("https://example.com/1")
+        }],
+        ..Default::default()
+    };
+    let store = pinboard.cleanup_store();
+    let pass = hackernews_pass(&algolia);
+    let run = naming_source("hackernews", pass.run(&store));
+    naming_destination("pinboard", run).await.unwrap();
+    let now = algolia.received_requests().await.unwrap().len();
+    assert_eq!(now, asked, "Pinboard has no setting to convert to");
 }
 
 /// With several destinations, a dry run says which one its lines are about, and one that

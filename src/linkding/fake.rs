@@ -289,10 +289,15 @@ impl Fake {
     }
 
     pub fn client(&self) -> DestinationClient {
+        self.client_with(LinkdingAccount::default())
+    }
+
+    /// A client with `settings`, but this server's address and token.
+    pub fn client_with(&self, settings: LinkdingAccount) -> DestinationClient {
         let account = LinkdingAccount {
             url: self.server.uri(),
             token: Some("SECRET".into()),
-            ..LinkdingAccount::default()
+            ..settings
         };
         DestinationClient::Linkding(LinkdingClient::reusing_connections(&account))
     }

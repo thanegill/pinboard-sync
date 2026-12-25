@@ -31,8 +31,11 @@ use super::{
 };
 use crate::bookmark::{Bookmark, WriteOutcome};
 use crate::config::{NoteField, QuoteStyle};
+use crate::github::gists::FILES;
+use crate::hackernews::HN_LINK;
 use crate::htmltext::{markdown_quote_to_html, quotes_to_markdown};
 use crate::http::answered_a_retry;
+use crate::reddit::model::THREAD;
 use crate::tags::Tags;
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
@@ -306,6 +309,83 @@ fn lives_on<'u>(records: &Records, target: &'u Url, old_urls: &[&'u Url]) -> &'u
     }
 }
 
+/// Whether `is_match` holds for two notes, whatever style the quotes of each are in. Both
+/// styles are tried, since a quoted text may itself have what looks like one of them.
+fn in_any_style(one: &str, other: &str, is_match: impl Fn(&str, &str) -> bool) -> bool {
+    let styles = |note: &str| {
+        let note = note.replace("\r\n", "\n");
+        let note = note.trim();
+        [quotes_to_markdown(note), markdown_quote_to_html(note)]
+            .map(|styled| styled.trim().to_owned())
+    };
+    let others = styles(other);
+    styles(one)
+        .iter()
+        .any(|one| others.iter().any(|other| is_match(one, other)))
+}
+
+/// Whether two notes say the same.
+fn is_same_note(one: &str, other: &str) -> bool {
+    in_any_style(one, other, |one, other| one == other)
+}
+
+/// Whether `note` has all of `text`, as whole paragraphs in a row, so that `text` is not lost
+/// with another copy of it.
+fn holds(note: &str, text: &str) -> bool {
+    in_any_style(note, text, |note, text| {
+        format!("\n\n{note}\n\n").contains(&format!("\n\n{text}\n\n"))
+    })
+}
+
+/// Whether `note` has each paragraph of `text`, wherever: a merge adds only those that the
+/// note it adds to lacks.
+fn holds_each_paragraph(note: &str, text: &str) -> bool {
+    in_any_style(note, text, |note, text| {
+        let mut wanted = text.split("\n\n").map(str::trim);
+        wanted
+            .all(|wanted| wanted.is_empty() || note.split("\n\n").any(|held| held.trim() == wanted))
+    })
+}
+
+/// See [`BookmarkStore::note_to_merge`](crate::bookmark::BookmarkStore::note_to_merge).
+pub fn note_to_merge(note: &str, lead: &str) -> String {
+    let note = note.replace("\r\n", "\n");
+    let lead = format!("\n\n{}\n\n", lead.replace("\r\n", "\n").trim());
+    let leads_with = |quote: &str| lead.contains(&format!("\n\n{quote}\n\n"));
+    let markdown = quotes_to_markdown(&note);
+    let mut paragraphs = markdown.split("\n\n").map(str::trim);
+    match paragraphs.find(|paragraph| paragraph.starts_with('>')) {
+        Some(quote) if leads_with(quote) => markdown,
+        Some(quote) if leads_with(&markdown_quote_to_html(quote)) => markdown_quote_to_html(&note),
+        _ => note,
+    }
+}
+
+/// Whether `text` has a quote or a line the tool starts a note with, or starts with a bare
+/// link as some of its notes do, so that it may be the tool's, with more added to it perhaps.
+/// A description linkding fetched has none of these.
+fn may_be_a_note(text: &str) -> bool {
+    let starts = [">", HN_LINK, THREAD, FILES];
+    let is_link = |line: &str| {
+        let is_web = line.starts_with("https://") || line.starts_with("http://");
+        is_web && !line.contains(char::is_whitespace)
+    };
+    text.contains("<blockquote>")
+        || text.trim().lines().next().is_some_and(is_link)
+        || text.lines().any(|line| {
+            let line = line.trim_start();
+            starts.iter().any(|start| line.starts_with(start))
+        })
+}
+
+/// Whether `added`, what a pass put after a note, is a paragraph with the [`HN_LINK`] line:
+/// the one thing a source adds to a note that isn't its own.
+fn is_added_link(added: &str) -> bool {
+    added
+        .strip_prefix("\n\n")
+        .is_some_and(|line| line.starts_with(HN_LINK) && !line.contains('\n'))
+}
+
 /// Why nothing is written when linkding holds `now` in place of `known`.
 fn differs(known: &Known, now: Option<&Known>) -> Stopped {
     let what = now.map_or("deleted", |_| "changed");
@@ -327,25 +407,92 @@ impl LinkdingClient {
         }
     }
 
-    /// A stored `note` as the sources write theirs, so they can tell their own.
-    pub fn note_for_sources(note: &str) -> String {
-        markdown_quote_to_html(note)
+    /// The note of `stored` as the sources write theirs, so they can tell their own: the one
+    /// in the field no longer in use, if it is there.
+    pub fn note_for_sources(&self, stored: &Bookmark) -> String {
+        let misplaced = self.misplaced(stored).filter(|text| self.is_a_note(text));
+        markdown_quote_to_html(misplaced.as_ref().unwrap_or(&stored.note))
     }
 
-    /// The note to store for `planned`, made from [`Self::note_for_sources`] of `stored`:
-    /// what is already stored stays as it is, and only new text gets the entry's quotes.
-    pub fn planned_note(&self, stored: &str, planned: &str) -> String {
-        let shown = Self::note_for_sources(stored);
+    /// The text in the note field not in use, when the one in use is empty: where the note is
+    /// after the entry's `note_field` changed.
+    fn misplaced(&self, stored: &Bookmark) -> Option<String> {
+        if !stored.note.trim().is_empty() {
+            return None;
+        }
+        let records = self.records.borrow();
+        let (_, text) = self.unused_field(&records.at(&stored.url).ok()?.stored);
+        (!text.trim().is_empty()).then(|| text.to_owned())
+    }
+
+    /// Whether `text`, from the note field not in use, is a note. linkding fills only the
+    /// description itself, so whatever is in `notes` is one.
+    fn is_a_note(&self, text: &str) -> bool {
+        self.style.note_field == NoteField::Description || may_be_a_note(text)
+    }
+
+    /// The note field in use, and what `stored` has in it.
+    fn used_field<'s>(&self, stored: &'s LinkdingBookmark) -> (&'static str, &'s str) {
+        match self.style.note_field {
+            NoteField::Notes => ("notes", &stored.notes),
+            NoteField::Description => ("description", &stored.description),
+        }
+    }
+
+    /// The note field not in use, and what `stored` has in it.
+    fn unused_field<'s>(&self, stored: &'s LinkdingBookmark) -> (&'static str, &'s str) {
+        match self.style.note_field {
+            NoteField::Notes => ("description", &stored.description),
+            NoteField::Description => ("notes", &stored.notes),
+        }
+    }
+
+    /// See [`BookmarkStore::may_convert`](crate::bookmark::BookmarkStore::may_convert).
+    pub fn may_convert(&self, stored: &Bookmark) -> bool {
+        let restyled = match self.style.quote_style {
+            QuoteStyle::Markdown => quotes_to_markdown(&stored.note),
+            QuoteStyle::Html => markdown_quote_to_html(&stored.note),
+        };
+        restyled != stored.note || self.misplaced(stored).is_some()
+    }
+
+    /// See [`BookmarkStore::moves_note`](crate::bookmark::BookmarkStore::moves_note).
+    pub fn moves_note(&self, stored: &Bookmark, note: &str) -> Option<[&'static str; 2]> {
+        let records = self.records.borrow();
+        let stored = &records.at(&stored.url).ok()?.stored;
+        Some([self.cleared_by(stored, note)?, self.used_field(stored).0])
+    }
+
+    /// The note field not in use, if storing `note` in the empty one in use leaves it a second
+    /// copy of text that `note` [`holds`]: clearing it loses nothing.
+    fn cleared_by(&self, stored: &LinkdingBookmark, note: &str) -> Option<&'static str> {
+        let (_, in_use) = self.used_field(stored);
+        let (field, text) = self.unused_field(stored);
+        let is_moved = in_use.trim().is_empty() && !text.trim().is_empty() && holds(note, text);
+        is_moved.then_some(field)
+    }
+
+    /// The note to store for `planned`, made from [`Self::note_for_sources`] of `stored`. One
+    /// that says just what the tool would write today, `own`, is stored as the entry's
+    /// settings have it, and so is one a source writes anew. Any other stays as it is and where
+    /// it is, and a link added to it goes to the field in use.
+    pub fn planned_note(&self, stored: &Bookmark, planned: &str, own: Option<&str>) -> String {
+        let misplaced = self.misplaced(stored);
+        let is_own = |own: &&str| is_same_note(misplaced.as_ref().unwrap_or(&stored.note), own);
+        if let Some(own) = own.filter(is_own) {
+            return self.styled(own);
+        }
+        let shown = self.note_for_sources(stored);
+        let stored = &stored.note;
         if planned == shown {
             return stored.to_owned();
         }
-        if !shown.trim().is_empty() {
-            if let Some((before, after)) = planned.split_once(&shown) {
-                let [before, after] = [before, after].map(|text| self.styled(text));
-                return format!("{before}{stored}{after}");
-            }
+        let added = planned.strip_prefix(&shown);
+        if let Some(link) = added.filter(|added| is_added_link(added)) {
+            return format!("{stored}{link}");
         }
-        if quotes_to_markdown(planned) == quotes_to_markdown(stored) {
+        let is_elsewhere = misplaced.is_some_and(|text| self.is_a_note(&text));
+        if is_elsewhere || quotes_to_markdown(planned) == quotes_to_markdown(stored) {
             return stored.to_owned();
         }
         self.styled(planned)
@@ -382,10 +529,11 @@ impl LinkdingClient {
     }
 
     /// Why the bookmark at `url` can't be merged into the one now at `into`, to be at
-    /// `target`, and deleted.
+    /// `target` and to have all of `note`, and deleted.
     pub async fn absorb_objection(
         &self,
         url: &Url,
+        note: &str,
         into: &Url,
         target: &Url,
     ) -> Result<Option<String>> {
@@ -406,7 +554,7 @@ impl LinkdingClient {
                 kept.stored.url
             )));
         }
-        match self.check_deletable(&absorbed, &kept).await {
+        match self.check_deletable(&absorbed, &kept, note).await {
             Ok(()) => Ok(None),
             Err(Stopped::Declined(why)) => Ok(Some(why)),
             Err(Stopped::Failed(error)) => Err(error),
@@ -545,8 +693,9 @@ impl LinkdingClient {
         }
 
         // All of them before the first write, since `update` was made from what they held.
+        let note = update.map_or(self.used_field(&kept.stored).1, |update| &update.note);
         for (_, gone) in &absorbed {
-            self.check_deletable(gone, &kept).await?;
+            self.check_deletable(gone, &kept, note).await?;
             self.check_unchanged(gone).await?;
         }
         let moves = kept_url != target;
@@ -576,7 +725,7 @@ impl LinkdingClient {
     }
 
     /// The fields of `update` that differ from what is stored, as linkding takes them. The
-    /// note field not in use is never among them.
+    /// note field not in use is only ever cleared, when the note moves out of it.
     fn changes(&self, kept: &Known, update: &Bookmark) -> Result<Map<String, Value>> {
         let stored = &kept.stored;
         let mut changes = Map::new();
@@ -589,12 +738,12 @@ impl LinkdingClient {
         if update.title != stored.title {
             set("title", json!(update.title));
         }
-        let (field, note) = match self.style.note_field {
-            NoteField::Notes => ("notes", &stored.notes),
-            NoteField::Description => ("description", &stored.description),
-        };
-        if update.note != *note {
+        let (field, note) = self.used_field(stored);
+        if update.note != note {
             set(field, json!(update.note));
+            if let Some(cleared) = self.cleared_by(stored, &update.note) {
+                set(cleared, json!(""));
+            }
         }
         let tags: Tags = stored.tag_names.iter().cloned().collect();
         if update.tags.differs_from(&tags) {
@@ -627,15 +776,19 @@ impl LinkdingClient {
         }
     }
 
-    /// That deleting `absorbed`, merged into `kept`, loses nothing: neither what a merge
-    /// doesn't carry, nor what linkding is about to undo.
-    async fn check_deletable(&self, absorbed: &Known, kept: &Known) -> Result<(), Stopped> {
-        let unused = |stored: &LinkdingBookmark| match self.style.note_field {
-            NoteField::Notes => ("description", stored.description.trim().to_owned()),
-            NoteField::Description => ("notes", stored.notes.trim().to_owned()),
-        };
-        let (field, text) = unused(&absorbed.stored);
-        if !text.is_empty() && text != unused(&kept.stored).1 {
+    /// That deleting `absorbed`, merged into `kept`, which has `note` by then, loses nothing:
+    /// neither what a merge doesn't carry, nor what linkding is about to undo.
+    async fn check_deletable(
+        &self,
+        absorbed: &Known,
+        kept: &Known,
+        note: &str,
+    ) -> Result<(), Stopped> {
+        let (field, text) = self.unused_field(&absorbed.stored);
+        let text = text.trim();
+        let is_kept =
+            text == self.unused_field(&kept.stored).1.trim() || holds_each_paragraph(note, text);
+        if !text.is_empty() && !is_kept {
             return Err(Stopped::Declined(format!(
                 "its {field} on linkding would be lost, as cleanup doesn't merge that field"
             )));
@@ -844,7 +997,8 @@ impl LinkdingClient {
         loop {
             match write {
                 Some(Write::Delete { kept }) => {
-                    self.check_deletable(known, kept).await?;
+                    let (_, note) = self.used_field(&kept.stored);
+                    self.check_deletable(known, kept, note).await?;
                     self.check_unchanged(kept).await?;
                 }
                 Some(Write::Patch {

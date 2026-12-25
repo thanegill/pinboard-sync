@@ -29,7 +29,7 @@ const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/201001
 const HN_BASE: &str = "https://news.ycombinator.com";
 
 /// Starts the note line linking to the HN discussion, which `cleanup` reads back.
-const HN_LINK: &str = "HN Link:";
+pub const HN_LINK: &str = "HN Link:";
 
 /// The note line linking to the HN discussion at `url`.
 fn hn_link_line(url: impl std::fmt::Display) -> String {

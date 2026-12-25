@@ -5,13 +5,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use url::Url;
 
-use super::{html_quotes, is_lone_blockquote, retag};
+use super::{html_quotes, retag};
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
 use crate::config::own_then_configured;
-use crate::github::gists::{gist_root_id, is_gist_host, GistConfig, GitHubGist};
+use crate::github::gists::{gist_root_id, is_gist_host, GistConfig, GitHubGist, FILES};
 use crate::github::{GitHubClient, GitHubConfig};
-use crate::htmltext::{blockquote, collapse_whitespace};
+use crate::htmltext::{blockquote, collapse_whitespace, is_lone_blockquote};
 use crate::source::SourceError;
 use crate::tags::Tags;
 use crate::timefmt::DateOpts;
@@ -160,14 +160,23 @@ impl CleanupPass for GistCleanupPass<'_> {
             read_later: bookmark.read_later,
         }))
     }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        let id = gist_root_id(&bookmark.url)?;
+        if let Some(gist) = self.starred.get(&id) {
+            return Some(gist.note());
+        }
+        let gist = self.client.gist(&id).await.ok()??;
+        Some(gist.note())
+    }
 }
 
 /// `note` split from the `Files:` line [`gist_note`](crate::github::gists::gist_note) ends
 /// it with: after a blank line, or the whole note for a gist with no description.
 fn split_files_line(note: &str) -> (&str, Option<&str>) {
-    match note.rsplit_once("\n\nFiles: ") {
+    match note.rsplit_once(&format!("\n\n{FILES}")) {
         Some((body, files)) if !files.contains('\n') => (body, Some(files)),
-        _ => match note.strip_prefix("Files: ") {
+        _ => match note.strip_prefix(FILES) {
             Some(files) if !files.contains('\n') => ("", Some(files)),
             _ => (note, None),
         },

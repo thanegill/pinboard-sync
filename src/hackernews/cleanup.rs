@@ -47,9 +47,16 @@ pub async fn run<S: BookmarkStore + AccountState>(
     let hackernews_bookmarks =
         store.snapshot(|bookmark| HackerNewsItemId::try_from(&bookmark.url).is_ok());
 
+    let unconverted = |bookmark: &Bookmark| {
+        store.may_convert(bookmark)
+            && linked_elsewhere(store, bookmark).is_some()
+            && has_own_shape(&store.note_for_sources(bookmark))
+    };
+    let to_convert = store.snapshot(unconverted);
     let ids: Vec<HackerNewsItemId> = hackernews_bookmarks
         .iter()
         .filter_map(|bookmark| HackerNewsItemId::try_from(&bookmark.url).ok())
+        .chain(to_convert.iter().filter_map(|b| linked_elsewhere(store, b)))
         .collect();
     let items = client.fetch_items(&ids, &mut RawSink::disabled()).await?;
 
@@ -57,7 +64,18 @@ pub async fn run<S: BookmarkStore + AccountState>(
         items,
         config: &opts.config,
     };
-    let items = run_pass(store, &hackernews_bookmarks, "HN", opts.dates, &pass).await;
+    let verdict = run_pass(store, &hackernews_bookmarks, "HN", opts.dates, &pass)
+        .await
+        .into_result();
+    let verdict = if to_convert.is_empty() {
+        verdict
+    } else {
+        // As the pass above left them: it may have merged a story into one.
+        let to_convert = store.snapshot(unconverted);
+        let pass = HackerNewsNotePass(&pass);
+        let notes = run_pass(store, &to_convert, "HN note", opts.dates, &pass).await;
+        two_pass_verdict(("items", verdict), ("notes", notes.into_result()))
+    };
 
     // Each pass reaches its own verdict: this one plans from prefetched items, can't fail,
     // and must not vouch for the discussion lookups. Those read the view after this pass
@@ -68,7 +86,7 @@ pub async fn run<S: BookmarkStore + AccountState>(
         None
     };
     two_pass_verdict(
-        ("items", items.into_result()),
+        ("items", verdict),
         (
             "discussion links",
             links.map_or(Ok(()), PassOutcome::into_result),
@@ -103,6 +121,24 @@ fn hn_link_marker_id(note: &str) -> Option<HackerNewsItemId> {
         .find_map(|line| line.trim().strip_prefix(HN_LINK))
         .and_then(|rest| Url::parse(rest.trim()).ok())
         .and_then(|url| HackerNewsItemId::try_from(&url).ok())
+}
+
+/// The item the note of `bookmark` links, when the bookmark is not that item's own page but
+/// its article's, which [`HackerNewsCleanupPass`] doesn't look at.
+fn linked_elsewhere<S: BookmarkStore>(store: &S, bookmark: &Bookmark) -> Option<HackerNewsItemId> {
+    let linked = hn_link_marker_id(&store.note_for_sources(bookmark))?;
+    let own = HackerNewsItemId::try_from(&bookmark.url).ok();
+    (own.as_ref() != Some(&linked)).then_some(linked)
+}
+
+/// Whether an article's `note` is nothing but the `HN Link:` line and the quote after it that
+/// sync writes. Only such a note can be the tool's, so no other is worth a lookup.
+fn has_own_shape(note: &str) -> bool {
+    let note = note.replace("\r\n", "\n");
+    let (link, rest) = note.trim().split_once("\n\n").unwrap_or((note.trim(), ""));
+    generated_hn_link(link) == Some(link)
+        && (rest.is_empty()
+            || (rest.starts_with("<blockquote>") && rest.ends_with("</blockquote>")))
 }
 
 /// `note` with `hn_link` appended, unless it carries an `HN Link:` line already.
@@ -173,6 +209,31 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
             );
         }
         Ok(Plan::Bookmark(new))
+    }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        let id = hn_link_marker_id(&bookmark.note)
+            .or_else(|| HackerNewsItemId::try_from(&bookmark.url).ok())?;
+        let item = self.items.get(&id)?.clone();
+        let draft = item.into_draft(self.config, &HackerNewsKeys::default())?;
+        Some(draft.bookmark.note)
+    }
+}
+
+/// Has the store convert the notes of articles, by the items their `HN Link:` lines name, and
+/// changes nothing else.
+struct HackerNewsNotePass<'a>(&'a HackerNewsCleanupPass<'a>);
+
+impl CleanupPass for HackerNewsNotePass<'_> {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        Ok(Plan::Bookmark(Bookmark {
+            timestamp: None,
+            ..bookmark.clone()
+        }))
+    }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        self.0.own_note(bookmark).await
     }
 }
 

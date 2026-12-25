@@ -115,6 +115,8 @@ pinboard-sync cleanup reddit                  # URLs → configured domain, tags
 pinboard-sync cleanup github                  # canonicalize repo + gist URLs, follow renames
 pinboard-sync cleanup hackernews              # rewrite HN item URLs to the linked article
 
+pinboard-sync import --from pinboard --to linkding   # copy Pinboard into linkding, once
+
 pinboard-sync doctor                          # check every account in the config
 
 pinboard-sync backup --all --out ~/snapshots/pinboard-sync
@@ -134,7 +136,8 @@ date flag, can go on either side: `cleanup --dry-run reddit` equals
 twice at any level. `-v` adds up wherever it appears: `-v sync reddit -v` logs at trace.
 
 **Exit status** is 0 on success and non-zero on failure. `sync` fails when a write or an
-account fails, `doctor` when any check fails, and `backup` when any target fails.
+account fails, `import` when a bookmark couldn't be imported, `doctor` when any check
+fails, and `backup` when any target fails.
 `cleanup` fails when a write fails, when a merge couldn't be checked, when a source stops
 the pass (a dead credential, a rate limit, a block), when a destination is given up on, or
 when most of its lookups fail. A blocked Reddit `/api/info` falls back to the saved listing
@@ -246,6 +249,89 @@ the first run fills it with everything the sources list. To try it on its own fi
   over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as a
   host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
   turns that off). Each counts as a failed write.
+
+### Moving from Pinboard to linkding
+
+`import` copies every bookmark of a `[[pinboard]]` entry into a `[[linkding]]` one, whether
+or not `sync` has already written some there. It changes nothing on Pinboard, so both can
+stay in use until you have checked the result. It goes in this direction only.
+
+Pinboard asks to be read in full at most once every five minutes, and most of these steps
+do. One started too soon can fail before it writes anything; wait and run it again.
+
+1. Back up both: `pinboard-sync backup --all`.
+2. Stop scheduled runs, and don't save anything in linkding until step 7. linkding replaces
+   a bookmark that something else saves at the same moment, as [above](#syncing-to-linkding).
+3. Check two settings in linkding. With its Internet Archive setting on, it asks for a
+   snapshot of every imported page. With sharing on, public bookmarks are visible at once.
+4. Run `pinboard-sync cleanup --all`, so that both spell URLs alike.
+5. See what the import would do:
+
+   ```sh
+   pinboard-sync import --from pinboard --to linkding --dry-run
+   ```
+
+   A dry run exits 0 once it has read both sides, whatever it lists, so go by its log.
+6. Import, and check. The second command should have nothing left to write.
+
+   ```sh
+   pinboard-sync import --from pinboard --to linkding
+   pinboard-sync import --from pinboard --to linkding --dry-run
+   ```
+
+   Compare the number read with the number of bookmarks Pinboard's site shows. An answer
+   that is empty or breaks off fails the import, but a complete one that lacks some
+   bookmarks can't be told from a smaller account.
+
+   Then deal with each bookmark named as failed, left out or different, and run both again
+   until you are content with what is left. Once `sync` runs again, it may write a missing
+   one itself, without what you had changed on Pinboard.
+7. Start the scheduled runs again. `sync` and `cleanup` now treat the imported bookmarks as
+   they did on Pinboard.
+8. When you no longer need Pinboard, stop the scheduled runs again and save nothing in
+   linkding meanwhile: an import would replace a bookmark a run saves there after the import
+   has listed what linkding holds. Run both commands of step 6 once more, for what was saved
+   on Pinboard since, and then `backup --all`. Remove the `[[pinboard]]` entry, and start the
+   runs again. Without the entry, `sync`, `cleanup` and `backup` leave Pinboard alone, and
+   nothing is deleted there.
+
+An import makes one request for each bookmark. 3,000 took 15 seconds with linkding on the
+same computer; over a network, add the time of a new connection for each.
+
+- **Every bookmark brings its own** title, note, tags, date, public (as shared) and unread
+  (as unread). The config's `public`, `toread`, `limit` and date settings are for `sync`
+  and don't apply.
+- **A bookmark linkding already has is left alone**, as in `sync`. The log names each that
+  differs, with the fields, so you can decide which side is right.
+- **Different dates** are likely on every bookmark an earlier `sync` wrote to both, as it
+  dates one when it writes it, unless `use_post_date` is on. Those that differ in nothing
+  else that is compared are counted in one line, and named each with `-v`. If Pinboard's
+  date matters to you, delete the bookmark in linkding and import again. That loses what
+  only linkding has, including what an import doesn't compare: whether it is archived, extra
+  tags, and the text field (`notes` or `description`) not imported to.
+- **Running it again is safe.** It keeps no state: it reads both sides and writes what is
+  still missing, oldest first. That is also how to go on after an interruption.
+- **Notes** are written as `sync` writes them, to `note_field` and in `quote_style`, so
+  `cleanup` still knows its own. Your own notes keep their text. One with several quotes, or
+  text right beside a quote, keeps its `<blockquote>`, which linkding renders too. A note
+  `sync` had cut to fit Pinboard stays cut.
+- **What can't be stored** is named, and fails the run: see the limits under
+  [Syncing to linkding](#syncing-to-linkding). Shorten a long tag on Pinboard and run it
+  again. Two Pinboard URLs that are one to linkding, such as with and without a trailing
+  slash, become one bookmark: the older is imported and the other named. An entry whose URL
+  can't be read is named too, and counts as failed. A dry run finds all of these but an
+  address linkding itself thinks invalid.
+- **Private tags.** Pinboard shows a tag starting with `.` only to you, and linkding can't
+  hide one. A public bookmark with such a tag keeps it and is imported as not shared, and
+  the log names it.
+- **Dates.** A bookmark with no date on Pinboard gets the time of the import, and the log
+  names it.
+
+The last line adds up to what was read:
+
+```text
+INFO  linkding: read 4210 from pinboard: 3120 written, 1085 already there (12 of them different), 1 left out as the same URL, 4 failed, 0 not tried; of the 3120 written, 2 not shared for a private tag
+```
 
 ## What `cleanup` does
 

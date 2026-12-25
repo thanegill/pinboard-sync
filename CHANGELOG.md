@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format is based on
 - `sync`, `cleanup`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user,
   with its `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
   After a change to one of the first two, `cleanup` converts the tool's own notes.
+- `import --from NAME --to NAME` copies a Pinboard account's bookmarks into a linkding,
+  leaving those it already has.
 - `[defaults.pinboard]` and `[defaults.linkding]`, for settings every entry of one shares.
 - A destination entry's `override` beats the sources' own settings, for every source or
   for one: `override = { public = false, github = { public = true } }`.

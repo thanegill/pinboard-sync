@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Result};
+use clap::ValueEnum;
 use serde::Deserialize;
 
 use crate::destination::Destination;
@@ -255,6 +256,24 @@ pub enum NoteField {
     Notes,
     /// Shown as plain text under the title.
     Description,
+}
+
+/// The linkding field an imported note goes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteTarget {
+    Notes,
+    Description,
+    Both,
+}
+
+impl From<NoteField> for NoteTarget {
+    fn from(field: NoteField) -> Self {
+        match field {
+            NoteField::Notes => Self::Notes,
+            NoteField::Description => Self::Description,
+        }
+    }
 }
 
 /// How a note marks quoted text.

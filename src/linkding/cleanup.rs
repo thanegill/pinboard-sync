@@ -33,7 +33,7 @@ use crate::bookmark::{Bookmark, WriteOutcome};
 use crate::config::{NoteField, QuoteStyle};
 use crate::github::gists::FILES;
 use crate::hackernews::HN_LINK;
-use crate::htmltext::{markdown_quote_to_html, quotes_to_markdown};
+use crate::htmltext::{has_one_quote_apart, markdown_quote_to_html, quotes_to_markdown};
 use crate::http::answered_a_retry;
 use crate::reddit::model::THREAD;
 use crate::tags::Tags;
@@ -125,6 +125,34 @@ impl Failures {
             || self.reads.get() >= FAILURES_IN_A_ROW
             || self.writes.get() >= WRITE_FAILURES_IN_A_ROW
             || self.wasted.get() >= MAX_WASTED
+    }
+}
+
+/// The bookmarks linkding holds, by [`url_identity`], under which it can hold several.
+#[derive(Default)]
+pub struct HeldByUrl(HashMap<String, Vec<(i64, LinkdingBookmark)>>);
+
+impl HeldByUrl {
+    #[cfg(test)]
+    pub fn from_stored(stored: impl Iterator<Item = LinkdingBookmark>) -> Self {
+        let mut held = Self::default();
+        for (id, stored) in (1..).zip(stored) {
+            let at = held.0.entry(url_identity(&stored.url)).or_default();
+            at.push((id, stored));
+        }
+        held
+    }
+
+    /// The one spelled just as `url`, else the first linkding saved, the one it would
+    /// overwrite.
+    pub fn get(&self, url: &Url) -> Option<&LinkdingBookmark> {
+        let at = self.0.get(&url_identity(url.as_str()))?;
+        let is_spelled_so = |(_, held): &&(i64, LinkdingBookmark)| held.url == url.as_str();
+        let first = || at.iter().min_by_key(|(id, _)| *id);
+        at.iter()
+            .find(is_spelled_so)
+            .or_else(first)
+            .map(|(_, held)| held)
     }
 }
 
@@ -447,6 +475,16 @@ impl LinkdingClient {
         }
     }
 
+    /// Every bookmark as this run last read it, to look up by URL.
+    pub fn held_by_url(&self) -> HeldByUrl {
+        let mut held = HeldByUrl::default();
+        for known in &self.records.borrow().known {
+            let at = held.0.entry(known.identity.clone()).or_default();
+            at.push((known.id, known.stored.clone()));
+        }
+        held
+    }
+
     /// See [`BookmarkStore::may_convert`](crate::bookmark::BookmarkStore::may_convert).
     pub fn may_convert(&self, stored: &Bookmark) -> bool {
         let restyled = match self.style.quote_style {
@@ -498,9 +536,15 @@ impl LinkdingClient {
         self.styled(planned)
     }
 
-    /// `note` with a `<blockquote>` in the entry's style.
+    /// `note` with a `<blockquote>` in the entry's style. A user's that a Markdown quote
+    /// would garble keeps its HTML, which linkding renders too.
     pub(super) fn styled(&self, note: &str) -> String {
         match self.style.quote_style {
+            QuoteStyle::Markdown
+                if self.import_notes_to.is_some() && !has_one_quote_apart(note) =>
+            {
+                note.to_owned()
+            }
             QuoteStyle::Markdown => quotes_to_markdown(note),
             QuoteStyle::Html => note.to_owned(),
         }

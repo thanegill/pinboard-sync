@@ -166,6 +166,12 @@ pub enum Command {
     Sync(SyncCmd),
     /// Normalize existing bookmarks for a source.
     Cleanup(CleanupCmd),
+    /// Copy a Pinboard account's bookmarks into a linkding.
+    ///
+    /// It only adds: a bookmark linkding already has is left as it is, and named if it
+    /// differs. Run it again to go on after an interruption, or to check that everything
+    /// arrived.
+    Import(ImportCmd),
     /// Check every destination's and every configured account's credentials.
     Doctor,
     /// Snapshot every service to a directory: verbatim API responses plus normalized items.
@@ -188,7 +194,9 @@ impl Command {
     /// the Nix package build, which runs `completions`, `man` and `config example`.
     pub const fn reads_environment(&self) -> bool {
         match self {
-            Self::Sync(_) | Self::Cleanup(_) | Self::Doctor | Self::Backup(_) => true,
+            Self::Sync(_) | Self::Cleanup(_) | Self::Import(_) | Self::Doctor | Self::Backup(_) => {
+                true
+            }
             Self::Completions { .. } | Self::Man | Self::Config { .. } => false,
         }
     }
@@ -205,6 +213,20 @@ pub enum ConfigAction {
         #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
         file: PathBuf,
     },
+}
+
+#[derive(Args)]
+pub struct ImportCmd {
+    /// Name of the `[[pinboard]]` entry to read (`pinboard` for one with no name).
+    #[arg(long, value_name = "NAME")]
+    pub from: String,
+    /// Name of the `[[linkding]]` entry to write to (`linkding` for one with no name).
+    #[arg(long, value_name = "NAME")]
+    pub to: String,
+    /// Show what would be written without writing anything. Exits 0 once it has read both
+    /// sides, whatever it lists.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Args)]

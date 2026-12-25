@@ -90,6 +90,29 @@ pub fn quotes_to_markdown(note: &str) -> String {
     format!("{before}{}{after}", lines.join("\n"))
 }
 
+/// Whether `note` has one `<blockquote>`, with a blank line between it and any other text, as
+/// every source writes it. [`quotes_to_markdown`] would run text beside it, or a second quote,
+/// into the first. After the start of any code, closed or not, the quote may be code itself.
+pub fn has_one_quote_apart(note: &str) -> bool {
+    let Some((before, quoted_onward)) = note.split_once("<blockquote>") else {
+        return false;
+    };
+    let Some((quoted, after)) = quoted_onward.split_once("</blockquote>") else {
+        return false;
+    };
+    let is_fence = |line: &str| {
+        let line = line.trim_start();
+        line.starts_with("```") || line.starts_with("~~~")
+    };
+    let has_code_before =
+        before.lines().any(is_fence) || before.to_ascii_lowercase().contains("<pre");
+    !has_code_before
+        && !quoted.contains("<blockquote>")
+        && !after.contains("blockquote>")
+        && (before.is_empty() || before.ends_with("\n\n"))
+        && (after.is_empty() || after.starts_with("\n\n"))
+}
+
 /// `note` with its first Markdown quote in a [`blockquote`]: undoes [`quotes_to_markdown`].
 /// A note with a `<blockquote>` outside that quote stays as it is.
 pub fn markdown_quote_to_html(note: &str) -> String {
@@ -149,6 +172,42 @@ mod tests {
             ("a <blockquote>cut sho", "a <blockquote>cut sho"),
         ] {
             assert_eq!(quotes_to_markdown(note), wanted);
+        }
+    }
+
+    #[test]
+    fn only_a_single_quote_with_blank_lines_around_it_is_apart() {
+        for (note, is_apart) in [
+            ("<blockquote>one\n\ntwo</blockquote>", true),
+            ("Thread: x\n\n<blockquote>one</blockquote>\n\nmore", true),
+            ("plain", false),
+            ("<blockquote>one</blockquote>mine", false),
+            ("<blockquote>one</blockquote>\nmine", false),
+            ("mine: <blockquote>one</blockquote>", false),
+            ("<blockquote>cut sho", false),
+            (
+                "<blockquote>one</blockquote>\n\n<blockquote>two</blockquote>",
+                false,
+            ),
+            (
+                "<blockquote>one <blockquote>two</blockquote></blockquote>",
+                false,
+            ),
+            ("```\n\n<blockquote>one</blockquote>\n\n```", false),
+            (
+                "a\n\n  ~~~html\n\n<blockquote>one</blockquote>\n\n~~~",
+                false,
+            ),
+            ("<pre>\n\n<blockquote>one</blockquote>\n\n</pre>", false),
+            ("<PRE>\n\n<blockquote>one</blockquote>\n\n</PRE>", false),
+            ("```\n~~~\n\n<blockquote>one</blockquote>\n\n```", false),
+            ("~~~\n```\n\n<blockquote>one</blockquote>\n\n~~~", false),
+            ("````\n```\n\n<blockquote>one</blockquote>\n\n````", false),
+            ("```\nx\n```\n\n<blockquote>one</blockquote>", false),
+            ("<pre>x</pre>\n\n<blockquote>one</blockquote>", false),
+            ("<blockquote>```\none\n```</blockquote>\n\nmore", true),
+        ] {
+            assert_eq!(has_one_quote_apart(note), is_apart, "{note}");
         }
     }
 

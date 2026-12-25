@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use log::{debug, error, info, warn};
 use time::OffsetDateTime;
+use url::Url;
 
 use crate::bookmark::{AddError, AddOutcome, Bookmark, BookmarkStore, WriteMode};
 use crate::config::SyncLimit;
@@ -96,10 +97,40 @@ pub struct WriteTally {
     pub left: usize,
 }
 
+/// What came of [`write_in_turn`], the lists being of the drafts' URLs.
+#[must_use]
+#[derive(Debug, Default)]
+pub struct WriteReport {
+    pub tally: WriteTally,
+    pub written: Vec<Url>,
+    /// Those the store turned out to hold already, which it left as they were.
+    pub already_there: Vec<Url>,
+}
+
 /// How many [`AddError::Service`] failures with no success between them it takes to doubt the
 /// store. Going on while it is down would wait out the retries of every draft, and write
 /// newer ones above the failed ones, where a later incremental read never gets to them.
 const MAX_FAILURES_IN_A_ROW: usize = 3;
+
+/// Whether a later run gets to a bookmark this one failed to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaterRuns {
+    /// It reads everything again.
+    ReachAll,
+    /// It stops reading a source at the page it is caught up on, which newer bookmarks,
+    /// once written, put above this one.
+    MayStopAbove,
+}
+
+/// Write a sync's `drafts` with [`write_in_turn`].
+pub async fn write_drafts<P: BookmarkStore>(
+    store: &P,
+    drafts: &[BookmarkDraft],
+    mode: WriteMode,
+) -> WriteTally {
+    let report = write_in_turn(store, drafts, mode, LaterRuns::MayStopAbove).await;
+    report.tally
+}
 
 /// Write `drafts` in turn (the store paces its own calls), or in [`WriteMode::DryRun`] only
 /// print them as [`BookmarkStore::fit`] keeps them.
@@ -113,21 +144,23 @@ const MAX_FAILURES_IN_A_ROW: usize = 3;
 /// the writing goes on, else it stops. The newest, since the drafts next in line may be ones
 /// it never takes too, and since its page stays unfinished, so a later read still gets past
 /// it to the ones left.
-pub async fn write_drafts<P: BookmarkStore>(
+pub async fn write_in_turn<P: BookmarkStore>(
     store: &P,
     drafts: &[BookmarkDraft],
     mode: WriteMode,
-) -> WriteTally {
+    later_runs: LaterRuns,
+) -> WriteReport {
     if mode.is_dry_run() {
         for draft in drafts {
             preview_draft(&store.fit_new(draft.bookmark.clone()));
         }
-        return WriteTally::default();
+        return WriteReport::default();
     }
 
     let mut writer = Writer {
         store,
-        tally: WriteTally::default(),
+        later_runs,
+        report: WriteReport::default(),
     };
     let mut untried = drafts.iter().map(|draft| &draft.bookmark);
     let mut waiting = Vec::new();
@@ -150,7 +183,8 @@ pub async fn write_drafts<P: BookmarkStore>(
         failures_in_a_row = 0;
     }
 
-    let mut tally = writer.tally;
+    let mut report = writer.report;
+    let tally = &mut report.tally;
     tally.left = untried.len();
     if tally.left > 0 {
         error!(
@@ -164,7 +198,7 @@ pub async fn write_drafts<P: BookmarkStore>(
         tally.tried_once += 1;
         error!("{} was not written", bookmark.url);
     }
-    tally
+    report
 }
 
 /// How a draft's write went, once it is logged and counted.
@@ -180,7 +214,8 @@ enum Attempt {
 /// Writes to `store`, logging and counting each.
 struct Writer<'s, P> {
     store: &'s P,
-    tally: WriteTally,
+    later_runs: LaterRuns,
+    report: WriteReport,
 }
 
 impl<P: BookmarkStore> Writer<'_, P> {
@@ -251,7 +286,8 @@ impl<P: BookmarkStore> Writer<'_, P> {
         let url = &bookmark.url;
         match outcome {
             AddOutcome::Written => {
-                self.tally.written += 1;
+                self.report.tally.written += 1;
+                self.report.written.push(url.clone());
                 debug!("added {url}  [{}]", bookmark.tags.joined());
                 return Attempt::Written;
             }
@@ -261,25 +297,29 @@ impl<P: BookmarkStore> Writer<'_, P> {
                  left as it is"
             ),
         }
+        self.report.already_there.push(url.clone());
         Attempt::Settled
     }
 
     /// [`Self::record_failure`], for one a later run could write if it got to it.
     fn record_buried(&mut self, bookmark: &Bookmark, error: &anyhow::Error) {
         self.record_failure(bookmark, error);
-        warn!(
-            "later runs may not reach {}, but one with `--limit all` will",
-            bookmark.url
-        );
+        if self.later_runs == LaterRuns::MayStopAbove {
+            warn!(
+                "later runs may not reach {}, but one with `--limit all` will",
+                bookmark.url
+            );
+        }
     }
 
     fn record_failure(&mut self, bookmark: &Bookmark, error: &anyhow::Error) {
-        self.tally.failed += 1;
+        self.report.tally.failed += 1;
         error!("adding bookmark {}: {error:#}", bookmark.url);
     }
 }
 
-fn preview_draft(bookmark: &Bookmark) {
+/// Print `bookmark` as a dry run shows one it would add.
+pub fn preview_draft(bookmark: &Bookmark) {
     outln!("{}", preview::header(&bookmark.url));
     outln!("{INDENT}title: {}", bookmark.title);
     if !bookmark.note.is_empty() {

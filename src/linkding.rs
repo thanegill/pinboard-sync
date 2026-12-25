@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
 use crate::bookmark::{AddError, AddOutcome, Bookmark};
-use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, QuoteStyle};
+use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, NoteTarget, QuoteStyle};
 use crate::http::{
     client_builder, error_with_body, redact, LinearBackoff, RetryingClient, ELLIPSIS, USER_AGENT,
 };
@@ -26,7 +26,7 @@ use crate::tags::Tags;
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
-pub use cleanup::note_to_merge;
+pub use cleanup::{note_to_merge, HeldByUrl};
 #[cfg(test)]
 pub mod fake;
 
@@ -127,16 +127,16 @@ fn latest_change_among<'v>(bookmarks: impl Iterator<Item = &'v Value>) -> Option
 
 /// A bookmark as linkding returns it, less the fields nothing here uses.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct LinkdingBookmark {
-    url: String,
-    title: String,
-    description: String,
-    notes: String,
-    is_archived: bool,
-    unread: bool,
-    shared: bool,
-    tag_names: Vec<String>,
-    date_added: String,
+pub struct LinkdingBookmark {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub notes: String,
+    pub is_archived: bool,
+    pub unread: bool,
+    pub shared: bool,
+    pub tag_names: Vec<String>,
+    pub date_added: String,
 }
 
 /// What linkding stored for a write: the bookmark it made, or the one it overwrote, which
@@ -346,6 +346,9 @@ pub struct LinkdingClient {
     token: String,
     server: Url,
     style: WriteStyle,
+    /// Where an import writes notes. They may be a user's, which [`Self::styled`] then takes
+    /// care with.
+    import_notes_to: Option<NoteTarget>,
     /// The [`url_identity`] of every bookmark, read before the first write and again after
     /// one that failed.
     held: RefCell<Option<HashSet<String>>>,
@@ -389,10 +392,17 @@ impl LinkdingClient {
             token: token.value,
             server,
             style: WriteStyle::new(account, defaults),
+            import_notes_to: None,
             held: RefCell::new(None),
             records: RefCell::default(),
             failures: cleanup::Failures::default(),
         })
+    }
+
+    /// This client writing the notes of an import to `target`, whatever its `note_field`.
+    pub const fn for_import(mut self, target: NoteTarget) -> Self {
+        self.import_notes_to = Some(target);
+        self
     }
 
     /// Every bookmark, archived ones included, but any whose URL doesn't parse.
@@ -495,6 +505,16 @@ impl LinkdingClient {
         b
     }
 
+    /// What [`Self::add`] puts in `notes` and `description` for `note`; `None` is left empty.
+    pub fn note_fields<'n>(&self, note: &'n str) -> (Option<&'n str>, Option<&'n str>) {
+        let target = self.import_notes_to;
+        match target.unwrap_or_else(|| self.style.note_field.into()) {
+            NoteTarget::Notes => (Some(note), None),
+            NoteTarget::Description => (None, Some(note)),
+            NoteTarget::Both => (Some(note), Some(note)),
+        }
+    }
+
     async fn post(&self, b: &Bookmark) -> Result<PostOutcome, AddError> {
         if let Some(why) = over_limit(b) {
             return Err(AddError::Refused(anyhow!(why)));
@@ -509,15 +529,12 @@ impl LinkdingClient {
                 b.url
             );
         }
-        let (notes, description) = match self.style.note_field {
-            NoteField::Notes => (note, String::new()),
-            NoteField::Description => (String::new(), note),
-        };
+        let (notes, description) = self.note_fields(&note);
         let body = json!({
             "url": b.url.as_str(),
             "title": title,
-            "notes": notes,
-            "description": description,
+            "notes": notes.unwrap_or_default(),
+            "description": description.unwrap_or_default(),
             "tag_names": b.tags.to_vec(),
             "unread": b.read_later,
             "shared": b.public,

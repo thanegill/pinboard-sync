@@ -565,9 +565,39 @@ pub struct CleanupCmd {
     #[command(flatten)]
     pub dates: DateFlags,
     #[command(flatten)]
+    pub merge: MergeFlag,
+    #[command(flatten)]
     pub destination: DestinationFlag,
     #[command(subcommand)]
     pub source: Option<CleanupSource>,
+}
+
+impl CleanupCmd {
+    /// `--merge-duplicates`, given before the source or after it.
+    pub fn merge_duplicates(&self) -> Option<bool> {
+        let of_source = self.source.as_ref().map(|source| match source {
+            CleanupSource::Reddit(args) => args.merge,
+            CleanupSource::Github(args) => args.merge,
+            CleanupSource::Hackernews(args) => args.merge,
+        });
+        let after = of_source.and_then(|flag| flag.merge_duplicates);
+        self.merge.merge_duplicates.or(after)
+    }
+}
+
+/// Whether every cleanup command merges duplicates, over each destination's own setting.
+#[derive(Args, Clone, Copy, Default)]
+pub struct MergeFlag {
+    /// Merge bookmarks that end up at one URL, which deletes all but one of them:
+    /// `--merge-duplicates[=BOOL]` (overrides config).
+    #[arg(
+        long,
+        value_name = "MERGE_DUPLICATES",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub merge_duplicates: Option<bool>,
 }
 
 #[derive(Subcommand)]
@@ -630,6 +660,8 @@ pub struct GitHubCleanupArgs {
     pub pinboard_token: Option<String>,
     #[command(flatten)]
     pub dates: DateFlags,
+    #[command(flatten)]
+    pub merge: MergeFlag,
     /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
@@ -653,6 +685,8 @@ pub struct HackerNewsCleanupArgs {
     pub link_tag: Option<String>,
     #[command(flatten)]
     pub dates: DateFlags,
+    #[command(flatten)]
+    pub merge: MergeFlag,
     /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
@@ -679,6 +713,8 @@ pub struct RedditCleanupArgs {
     pub no_titles: bool,
     #[command(flatten)]
     pub dates: DateFlags,
+    #[command(flatten)]
+    pub merge: MergeFlag,
     /// Show what would change without writing it.
     #[arg(long)]
     pub dry_run: bool,
@@ -814,6 +850,11 @@ mod tests {
             &["cleanup", "--cleanup-stale-to-now"],
             "github",
             &["--cleanup-stale-to-now"],
+        ),
+        (
+            &["cleanup", "--merge-duplicates"],
+            "reddit",
+            &["--merge-duplicates=false"],
         ),
         (&["backup", "--dry-run"], "reddit", &["--dry-run"]),
         (&["backup", "--out", "/a"], "pinboard", &["--out", "/b"]),
@@ -1342,6 +1383,27 @@ mod tests {
             let cli = crate::test_support::parse_cli(["pinboard-sync"].iter().chain(argv))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
             assert_eq!(cli.command.reads_environment(), reads, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn merge_duplicates_is_taken_from_either_side_of_every_source() {
+        const ON: &str = "--merge-duplicates";
+        const OFF: &str = "--merge-duplicates=false";
+        let merges = |argv: &[&str]| {
+            let argv = ["pinboard-sync", "cleanup"].iter().chain(argv);
+            let cli = crate::test_support::parse_cli(argv.copied()).unwrap();
+            let Command::Cleanup(cmd) = cli.command else {
+                panic!("not a cleanup");
+            };
+            cmd.merge_duplicates()
+        };
+        for source in ["reddit", "github", "hackernews", "--all"] {
+            assert_eq!(merges(&[source]), None, "{source}");
+            for (flag, wanted) in [(ON, true), (OFF, false)] {
+                assert_eq!(merges(&[flag, source]), Some(wanted), "{source}");
+                assert_eq!(merges(&[source, flag]), Some(wanted), "{source}");
+            }
         }
     }
 }

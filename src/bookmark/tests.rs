@@ -133,6 +133,7 @@ async fn the_snapshot_reflects_this_runs_writes() {
         &pinboard,
         AccountView::new(vec![at("https://a/", "seed")]),
         WriteMode::Live,
+        OnDuplicate::Merge,
     );
     let stored = store.update(&at("https://a/", "written")).await.unwrap();
     assert_eq!(stored, UpdateOutcome::Written);
@@ -153,6 +154,7 @@ async fn the_snapshot_keeps_what_a_refused_write_left() {
         &pinboard,
         AccountView::new(vec![at("https://a/", "seed")]),
         WriteMode::Live,
+        OnDuplicate::Merge,
     );
     let stored = store.update(&at("https://a/", "written")).await.unwrap();
 
@@ -203,6 +205,7 @@ fn a_snapshot_holds_only_what_keep_accepts_in_order() {
             at("https://b/", "3"),
         ]),
         WriteMode::Live,
+        OnDuplicate::Merge,
     );
 
     let kept = store.snapshot(|bookmark| bookmark.note != "2");
@@ -219,6 +222,7 @@ async fn a_write_is_visible_to_the_next_read_without_refetching() {
         &fake,
         AccountView::new(vec![at("https://a/", "old")]),
         WriteMode::Live,
+        OnDuplicate::Merge,
     );
 
     let out = store
@@ -239,6 +243,7 @@ async fn a_dry_run_updates_the_view_but_writes_nothing() {
         &fake,
         AccountView::new(vec![at("https://a/", "old")]),
         WriteMode::DryRun,
+        OnDuplicate::Merge,
     );
 
     let out = store
@@ -257,7 +262,12 @@ async fn a_dry_run_updates_the_view_but_writes_nothing() {
 async fn an_add_is_sent_only_live_and_seen_either_way() {
     for (mode, sent) in [(WriteMode::Live, 1), (WriteMode::DryRun, 0)] {
         let fake = FakePinboard::default();
-        let store = CleanupStore::new(&fake, AccountView::new(Vec::new()), mode);
+        let store = CleanupStore::new(
+            &fake,
+            AccountView::new(Vec::new()),
+            mode,
+            OnDuplicate::Merge,
+        );
 
         store.add(&at("https://new/", "note")).await.expect("adds");
 
@@ -276,6 +286,7 @@ async fn a_failed_write_leaves_the_view_alone() {
         &fake,
         AccountView::new(vec![at("https://a/", "old")]),
         WriteMode::Live,
+        OnDuplicate::Merge,
     );
 
     let out = store
@@ -339,7 +350,7 @@ fn a_url_held_twice_is_known_as_such_and_in_no_snapshot() {
         at("https://dup.example:443/", "second"),
     ]);
     let fake = FakePinboard::default();
-    let store = CleanupStore::new(&fake, view, WriteMode::Live);
+    let store = CleanupStore::new(&fake, view, WriteMode::Live, OnDuplicate::Merge);
 
     let dup = url("https://dup.example/");
     assert!(store.is_held_twice(&dup));

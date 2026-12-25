@@ -11,7 +11,8 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
-    AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome, WriteOutcome,
+    AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, OnDuplicate, TooLongToSend,
+    UpdateOutcome, WriteOutcome,
 };
 use crate::config::{
     account_label, Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults,
@@ -224,6 +225,21 @@ impl<'a> Destination<'a> {
         }
     }
 
+    /// Whether `cleanup` merges bookmarks there that end up at one URL: `flag`, else the
+    /// entry's setting, else the default for its kind. A source has no say, since the
+    /// bookmarks merged can be from several.
+    pub fn on_duplicate(&self, flag: Option<bool>) -> OnDuplicate {
+        let configured = match self {
+            Self::Pinboard { entry, defaults } => entry
+                .and_then(|entry| entry.merge_duplicates)
+                .or(defaults.merge_duplicates),
+            Self::Linkding { entry, defaults } => {
+                entry.merge_duplicates.or(defaults.merge_duplicates)
+            }
+        };
+        flag.or(configured).unwrap_or_default().into()
+    }
+
     /// Its client; no token is an error. `flag` is for a Pinboard account alone.
     pub fn client(&self, flag: TokenFlag) -> Result<DestinationClient> {
         let (entry, defaults) = match *self {
@@ -335,6 +351,14 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
+    async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome> {
+        log_context::expect_destination();
+        match self {
+            Self::Pinboard(c) => c.move_to(b).await,
+            Self::Linkding(_) => only_by_id(),
+        }
+    }
+
     async fn delete(&self, url: &Url) -> Result<()> {
         log_context::expect_destination();
         match self {
@@ -348,6 +372,14 @@ impl BookmarkStore for DestinationClient {
         match self {
             Self::Pinboard(c) => c.apply_update(update, old_url).await,
             Self::Linkding(c) => c.merge(update, old_url.as_slice()).await,
+        }
+    }
+
+    async fn apply_move(&self, moved: &Bookmark, old_url: &Url) -> WriteOutcome {
+        log_context::expect_destination();
+        match self {
+            Self::Pinboard(c) => c.apply_move(moved, old_url).await,
+            Self::Linkding(c) => c.merge(moved, &[old_url]).await,
         }
     }
 
@@ -674,7 +706,7 @@ mod tests {
     /// and a delete, and a merge that would cut a note is refused.
     #[tokio::test]
     async fn a_merge_on_pinboard_goes_by_its_own_rules() {
-        use crate::bookmark::{AccountView, CleanupStore, WriteMode};
+        use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
         use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
         use crate::source::SourceError;
         use crate::test_support::{stored_at, NO_DATING};
@@ -697,7 +729,7 @@ mod tests {
                 ..stored_at(&format!("https://{name}.example/"))
             });
             let view = AccountView::new(bookmarks.to_vec());
-            let store = CleanupStore::new(&client, view, WriteMode::DryRun);
+            let store = CleanupStore::new(&client, view, WriteMode::DryRun, OnDuplicate::Merge);
             let run = run_pass(&store, &bookmarks, "test", NO_DATING, &ToOneUrl);
             let outcome = log_context::naming_destination("pinboard", run).await;
             let preview = outcome.preview.join("\n");

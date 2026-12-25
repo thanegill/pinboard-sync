@@ -11,7 +11,8 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
 use crate::bookmark::{
-    warn_note_cut, AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome,
+    warn_note_cut, AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, TooLongToSend,
+    UpdateOutcome,
 };
 use crate::http::{
     answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
@@ -54,6 +55,9 @@ enum Purpose {
     /// than `fit` keeps would cut text the store accepted, and a merge judged against the
     /// longer note would then delete what it absorbed.
     Update,
+    /// The rewrite of one that moves to this URL: as [`Self::Update`], but one saved there
+    /// since the run read the account is kept (`replace=no`).
+    Move,
 }
 
 /// What came of a `posts/add`.
@@ -81,7 +85,7 @@ fn halved(budget: usize) -> Option<usize> {
 /// `post_add` giving up the write to `url`, unsent, for `why`.
 fn unfittable(url: &Url, why: &str, purpose: Purpose) -> Result<PostOutcome, AddError> {
     match purpose {
-        Purpose::Update => {
+        Purpose::Update | Purpose::Move => {
             debug!("{url}: {why}; nothing written");
             Ok(PostOutcome::TooLong)
         }
@@ -291,7 +295,11 @@ impl PinboardClient {
             let extended = self.fitted_note(b, budget);
             let mut params = fixed.clone();
             params.push(("extended", extended.as_str()));
-            let replace = if purpose == Purpose::Add { "no" } else { "yes" };
+            let replace = if purpose == Purpose::Update {
+                "yes"
+            } else {
+                "no"
+            };
             params.push(("replace", replace));
 
             let resp = self
@@ -301,7 +309,7 @@ impl PinboardClient {
 
             if resp.status() == reqwest::StatusCode::URI_TOO_LONG {
                 match (purpose, halved(budget)) {
-                    (Purpose::Update, _) => {
+                    (Purpose::Update | Purpose::Move, _) => {
                         debug!(
                             "Pinboard refused the posts/add URL of {} as too long (414); \
                              nothing written",
@@ -412,7 +420,7 @@ impl PinboardClient {
     fn add_url_len(&self, fixed: &[(&str, &str)], extended: &str) -> usize {
         let mut params = fixed.to_vec();
         params.push(("extended", extended));
-        // `yes` for either purpose, so `sync` cuts a note where `cleanup` would.
+        // `yes` for every purpose, so `sync` cuts a note where `cleanup` would.
         params.push(("replace", "yes"));
         self.http
             .get(self.url("posts/add"))
@@ -605,6 +613,15 @@ impl BookmarkStore for PinboardClient {
 
     fn stored_as(&self, url: &Url) -> Vec<String> {
         self.hrefs.borrow().get(url).cloned().unwrap_or_default()
+    }
+
+    async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome> {
+        Ok(match self.post_add(b, Purpose::Move).await? {
+            PostOutcome::Written => MoveOutcome::Written,
+            PostOutcome::TooLong => MoveOutcome::TooLong,
+            PostOutcome::AlreadyExists => MoveOutcome::AlreadyExists,
+            PostOutcome::Unconfirmed => MoveOutcome::Unconfirmed,
+        })
     }
 
     fn fit(&self, mut b: Bookmark) -> Bookmark {

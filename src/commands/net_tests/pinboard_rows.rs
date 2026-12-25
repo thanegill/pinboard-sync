@@ -1,12 +1,14 @@
-//! `cleanup` over a Pinboard whose bookmarks aren't all spelled as their parsed URLs are.
-//! Pinboard knows each by the `href` it was saved under.
+//! `cleanup` over a Pinboard whose bookmarks aren't all spelled as their parsed URLs are, or
+//! that gets more of them meanwhile. Pinboard knows each by the `href` it was saved under.
 
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
 use super::*;
-use crate::test_support::capturing_logs;
+use crate::bookmark::AccountState;
+use crate::cleanup_pass::{self, run_pass, Plan};
+use crate::test_support::{capturing_logs, url};
 
 fn row(href: &str, note: &str) -> Value {
     json!({
@@ -21,10 +23,27 @@ struct Account {
     rows: Vec<Value>,
     /// The writes and deletes, by path and URL.
     log: Vec<String>,
+    /// One that is saved once this many writes and deletes are done.
+    saved_meanwhile: Option<Value>,
+    saved_before: usize,
+    /// How many of the first writes are made and answered with an error.
+    answers_lost: usize,
 }
 
 impl Account {
     fn answer(&mut self, request: &wiremock::Request) -> ResponseTemplate {
+        if request.url.path() != "/posts/all" && self.log.len() == self.saved_before {
+            self.rows.extend(self.saved_meanwhile.take());
+        }
+        let answer = self.answer_made(request);
+        if request.url.path() == "/posts/add" && self.answers_lost > 0 {
+            self.answers_lost -= 1;
+            return ResponseTemplate::new(503);
+        }
+        answer
+    }
+
+    fn answer_made(&mut self, request: &wiremock::Request) -> ResponseTemplate {
         let done =
             |code: &str| ResponseTemplate::new(200).set_body_json(json!({ "result_code": code }));
         let at = request.url.path();
@@ -64,6 +83,21 @@ impl Account {
     }
 }
 
+/// Each URL to move, and where to.
+struct Moves<'m>(&'m [(&'m str, &'m str)]);
+
+impl cleanup_pass::CleanupPass for Moves<'_> {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        let to = self.0.iter().find(|(from, _)| url(from) == bookmark.url);
+        Ok(to.map_or(Plan::Unchanged, |(_, to)| {
+            Plan::Bookmark(Bookmark {
+                url: url(to),
+                ..bookmark.clone()
+            })
+        }))
+    }
+}
+
 /// What a `cleanup reddit` run left of the bookmarks, by URL and note, and did.
 struct Cleaned {
     held: Vec<(String, String)>,
@@ -72,11 +106,20 @@ struct Cleaned {
 }
 
 async fn cleaned(held: &[(&str, &str)]) -> Cleaned {
+    cleaned_with(held, OnDuplicate::Merge, Account::default(), None).await
+}
+
+/// [`cleaned`], or by a pass that makes `moves` and nothing else.
+async fn cleaned_with(
+    held: &[(&str, &str)],
+    on_duplicate: OnDuplicate,
+    rows: Account,
+    moves: Option<Moves<'_>>,
+) -> Cleaned {
     let sources = reddit_and_algolia().await;
-    let rows = held.iter().map(|(href, note)| row(href, note)).collect();
     let rows = Arc::new(Mutex::new(Account {
-        rows,
-        ..Account::default()
+        rows: held.iter().map(|(href, note)| row(href, note)).collect(),
+        ..rows
     }));
     let server = MockServer::start().await;
     let answering = Arc::clone(&rows);
@@ -88,10 +131,17 @@ async fn cleaned(held: &[(&str, &str)]) -> Cleaned {
     let client = DestinationClient::Pinboard(client);
     let run = async {
         let view = AccountView::new(client.all().await.unwrap());
-        let store = CleanupStore::new(&client, view, WriteMode::Live);
-        naming_source("reddit", reddit_pass(&sources).run(&store))
-            .await
-            .unwrap();
+        let store = CleanupStore::new(&client, view, WriteMode::Live, on_duplicate);
+        let reddit = reddit_pass(&sources);
+        let pass = async {
+            let Some(moves) = moves else {
+                return reddit.run(&store).await;
+            };
+            let held = store.snapshot(|_| true);
+            let run = run_pass(&store, &held, "test", NO_DATING, &moves);
+            run.await.into_result()
+        };
+        naming_source("test", pass).await.unwrap();
     };
     let run = crate::http::recording_waits(naming_destination("pinboard", run));
     let (_, logs) = capturing_logs(Box::pin(run)).await;
@@ -120,10 +170,7 @@ async fn cleanup_leaves_bookmarks_only_their_spelling_tells_apart() {
         &[(IN_PLACE, "a"), (IN_PLACE_ENCODED, "b"), (TO_MOVE, "c")],
     ] {
         let after = cleaned(held).await;
-        let owned = held
-            .iter()
-            .map(|(href, note)| ((*href).into(), (*note).into()));
-        assert_eq!(after.held, owned.collect::<Vec<_>>());
+        assert_eq!(after.held, owned(held));
         assert_eq!(after.writes, [""; 0]);
 
         let logged = |text: &str| after.logs.iter().filter(|line| line.contains(text)).count();
@@ -155,5 +202,97 @@ async fn cleanup_writes_and_deletes_a_bookmark_as_it_is_spelled() {
         let after = cleaned(held).await;
         assert_eq!(after.held, [(wanted.0.into(), wanted.1.into())], "{held:?}");
         assert_ne!(after.writes, [""; 0], "{held:?}");
+    }
+}
+
+fn owned(held: &[(&str, &str)]) -> Vec<(String, String)> {
+    let held = held.iter();
+    held.map(|(href, note)| ((*href).into(), (*note).into()))
+        .collect()
+}
+
+const OLD: &str = "https://www.reddit.com/r/rust/comments/abc/x/";
+const NEW: &str = "https://old.reddit.com/r/rust/comments/abc/x/";
+
+/// With merging off, a move never replaces what the run didn't see, nor deletes the old
+/// bookmark unless the new one is surely its own. A change in place still replaces, and so
+/// does a move with merging on.
+#[tokio::test]
+async fn a_move_leaves_a_bookmark_saved_at_its_target_meanwhile() {
+    use OnDuplicate::{LeaveAlone, Merge};
+    for (on_duplicate, from, saved, answers_lost, wanted, told) in [
+        (LeaveAlone, OLD, None, 0, [(NEW, "a")].as_slice(), ""),
+        (
+            LeaveAlone,
+            OLD,
+            Some(NEW),
+            0,
+            &[(OLD, "a"), (NEW, "saved")],
+            "holds one the run",
+        ),
+        (
+            LeaveAlone,
+            OLD,
+            None,
+            1,
+            &[(OLD, "a"), (NEW, "a")],
+            "perhaps from a first try",
+        ),
+        (
+            LeaveAlone,
+            OLD,
+            Some(NEW),
+            1,
+            &[(OLD, "a"), (NEW, "saved")],
+            "perhaps from a first try",
+        ),
+        (Merge, OLD, Some(NEW), 0, &[(NEW, "a")], ""),
+        (LeaveAlone, NEW, None, 0, &[(NEW, "a")], ""),
+        (LeaveAlone, NEW, None, 1, &[(NEW, "a")], ""),
+    ] {
+        let rows = Account {
+            saved_meanwhile: saved.map(|url| row(url, "saved")),
+            answers_lost,
+            ..Account::default()
+        };
+        let after = cleaned_with(&[(from, "a")], on_duplicate, rows, None).await;
+        let case = format!(
+            "{on_duplicate:?} {from} {saved:?} {answers_lost}: {:?}",
+            after.logs
+        );
+        assert_eq!(after.held, owned(wanted), "{case}");
+        let left = after.logs.iter().find(|line| line.contains("leaving "));
+        assert_eq!(left.is_some(), !told.is_empty(), "{case}");
+        assert!(left.is_none_or(|line| line.contains(told)), "{case}");
+    }
+}
+
+/// A URL its bookmark has just left is free, but one whose bookmark could not move isn't.
+#[tokio::test]
+async fn a_chain_of_moves_stops_behind_a_bookmark_saved_meanwhile() {
+    const A: &str = "https://a.example/";
+    const B: &str = "https://b.example/";
+    const C: &str = "https://c.example/";
+    for (saved, answers_lost, wanted) in [
+        (None, 0, [(C, "b"), (B, "a")].as_slice()),
+        (Some(C), 0, &[(A, "a"), (B, "b"), (C, "saved")]),
+        (None, 1, &[(A, "a"), (B, "b"), (C, "b")]),
+        (Some(B), 0, &[(A, "a"), (C, "b"), (B, "saved")]),
+    ] {
+        let rows = Account {
+            saved_meanwhile: saved.map(|url| row(url, "saved")),
+            saved_before: if saved == Some(B) { 2 } else { 0 },
+            answers_lost,
+            ..Account::default()
+        };
+        let moves = Some(Moves(&[(A, B), (B, C)]));
+        let held = [(A, "a"), (B, "b")];
+        let after = cleaned_with(&held, OnDuplicate::LeaveAlone, rows, moves).await;
+        assert_eq!(after.held, owned(wanted), "{saved:?} {answers_lost}");
+        let left = after.logs.iter().filter(|line| line.contains("leaving "));
+        let wanted_left = wanted.iter().filter(|kept| held.contains(kept)).count();
+        assert_eq!(left.count(), wanted_left, "{:#?}", after.logs);
+        let refused = after.logs.iter().any(|line| line.contains("not made"));
+        assert!(!refused, "{:#?}", after.logs);
     }
 }

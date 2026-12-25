@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use log::info;
 
 use crate::bookmark::{
-    AccountState, AccountView, Bookmark, BookmarkStore, CleanupStore, WriteMode,
+    AccountState, AccountView, Bookmark, BookmarkStore, CleanupStore, OnDuplicate, WriteMode,
 };
 use crate::cli::{BackupCmd, CleanupCmd, CleanupSource, DateFlags, SyncCmd, SyncSource};
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
@@ -347,12 +347,13 @@ fn resolve_backup_dir(flags: [Option<String>; 2], config: &Config) -> Result<Pat
 
 pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
     let mode = WriteMode::from(cmd.dry_run);
+    let merge = cmd.merge_duplicates();
     let top_destination = cmd.destination.destination.take();
     let (destinations, token_flag, cleanup, mode) = match (cmd.all, cmd.source) {
         (true, Some(_)) => bail!("--all cannot be combined with a source subcommand"),
         (true, None) => {
             let destinations = Destination::select(config, top_destination.as_deref(), None)?;
-            return run_cleanup_all(&destinations, mode, &cmd.dates, config).await;
+            return run_cleanup_all(&destinations, mode, merge, &cmd.dates, config).await;
         }
         (false, Some(CleanupSource::Reddit(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
@@ -412,7 +413,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
         (false, None) => bail!("specify a source (e.g. `cleanup reddit`) or pass --all"),
     };
     let open = async |d: &Destination| d.open(TokenFlag::Taken(token_flag.as_deref())).await;
-    run_cleanup_source(&destinations, open, &cleanup, mode).await
+    run_cleanup_source(&destinations, open, &cleanup, mode, merge).await
 }
 
 /// `cleanup --all`: a pass per source, as its first account, since the bookmarks are
@@ -420,6 +421,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
 async fn run_cleanup_all(
     destinations: &[Destination<'_>],
     mode: WriteMode,
+    merge: Option<bool>,
     flags: &DateFlags,
     config: &Config,
 ) -> Result<()> {
@@ -459,7 +461,7 @@ async fn run_cleanup_all(
         run.record(&label, cleanup.map(|cleanup| cleanups.push(cleanup)));
     }
     let open = async |destination: &Destination| destination.open(TokenFlag::NotTaken).await;
-    clean_up_all(destinations, open, &cleanups, run, mode).await
+    clean_up_all(destinations, open, &cleanups, run, mode, merge).await
 }
 
 /// Run every one of `cleanups` over each destination, read with `open` just before its
@@ -470,6 +472,7 @@ async fn clean_up_all(
     cleanups: &[SourceCleanup],
     mut run: AllRun,
     mode: WriteMode,
+    merge: Option<bool>,
 ) -> Result<()> {
     if cleanups.is_empty() {
         return run.finish();
@@ -480,7 +483,13 @@ async fn clean_up_all(
             continue;
         };
         // One store for all the passes: each plans against what the one before left.
-        let store = start_cleanup(&open.client, &open.label, open.bookmarks, mode);
+        let store = start_cleanup(
+            &open.client,
+            &open.label,
+            open.bookmarks,
+            mode,
+            destination.on_duplicate(merge),
+        );
         for cleanup in cleanups {
             // The pass it gave up in has failed the run already.
             if store.has_given_up() {
@@ -499,10 +508,11 @@ fn start_cleanup<'a>(
     label: &str,
     bookmarks: Vec<Bookmark>,
     mode: WriteMode,
+    on_duplicate: OnDuplicate,
 ) -> CleanupStore<'a, DestinationClient> {
     print_heading(mode, label);
     naming_destination_sync(label, || {
-        CleanupStore::new(client, AccountView::new(bookmarks), mode)
+        CleanupStore::new(client, AccountView::new(bookmarks), mode, on_duplicate)
     })
 }
 
@@ -520,6 +530,7 @@ async fn run_cleanup_source(
     open: impl AsyncFn(&Destination) -> Result<OpenDestination>,
     cleanup: &SourceCleanup,
     mode: WriteMode,
+    merge: Option<bool>,
 ) -> Result<()> {
     let mut run = AllRun::default();
     for (index, destination) in destinations.iter().enumerate() {
@@ -527,7 +538,13 @@ async fn run_cleanup_source(
         let Some(open) = reachable(opened, destination, destinations.len(), &mut run)? else {
             continue;
         };
-        let store = start_cleanup(&open.client, &open.label, open.bookmarks, mode);
+        let store = start_cleanup(
+            &open.client,
+            &open.label,
+            open.bookmarks,
+            mode,
+            destination.on_duplicate(merge),
+        );
         let result = cleanup.run(index, &open.label, &store).await;
         if destinations.len() == 1 {
             return result;

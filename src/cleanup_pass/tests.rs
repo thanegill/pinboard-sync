@@ -4,7 +4,7 @@
 )]
 
 use super::*;
-use crate::bookmark::{AccountState, AccountView, CleanupStore, WriteMode};
+use crate::bookmark::{AccountState, AccountView, CleanupStore, OnDuplicate, WriteMode};
 use crate::pinboard::TRUNCATION_MARKER;
 use crate::test_support::{stored_at, strings, tag_list, url as u, FakePinboard, Op, NO_DATING};
 use anyhow::anyhow;
@@ -15,7 +15,12 @@ fn store<'a>(
     all: &[Bookmark],
     mode: WriteMode,
 ) -> CleanupStore<'a, FakePinboard> {
-    CleanupStore::new(pinboard, AccountView::new(all.to_vec()), mode)
+    CleanupStore::new(
+        pinboard,
+        AccountView::new(all.to_vec()),
+        mode,
+        OnDuplicate::Merge,
+    )
 }
 
 /// [`run_pass`] over `slice`, with the account seeded from `all` and dating off.
@@ -5419,4 +5424,506 @@ async fn a_mover_too_long_alone_still_merges_behind_an_incumbent() {
         *pinboard.deleted.borrow(),
         strings(&["https://long/", "https://short/"])
     );
+}
+
+/// Merging off, as it is unless `merge_duplicates` turns it on.
+mod leaving_duplicates_alone {
+    use super::*;
+    use crate::test_support::replay;
+    use proptest::prelude::*;
+
+    fn moving<'m>(moves: &'m [(&'m str, &'m str)]) -> impl CleanupPass + 'm {
+        FakePass(move |b: &Bookmark| {
+            let to = moves.iter().find(|(from, _)| u(from) == b.url);
+            Ok(to.map_or(Plan::Unchanged, |(_, to)| {
+                Plan::Bookmark(Bookmark {
+                    url: u(to),
+                    tags: tag_list(&["tidied"]),
+                    ..b.clone()
+                })
+            }))
+        })
+    }
+
+    /// What the account holds after a run, its outcome, and what a second run did.
+    async fn settled(
+        books: &[Bookmark],
+        slice: &[Bookmark],
+        moves: &[(&str, &str)],
+    ) -> (Vec<Bookmark>, PassOutcome) {
+        let pinboard = FakePinboard::default();
+        let run = async |books: &[Bookmark], slice: &[Bookmark], mode| {
+            let view = AccountView::new(books.to_vec());
+            let store = CleanupStore::new(&pinboard, view, mode, OnDuplicate::LeaveAlone);
+            let outcome = run_pass(&store, slice, "test", NO_DATING, &moving(moves)).await;
+            (store.snapshot(|_| true), outcome)
+        };
+        let (previewed, dry) = run(books, slice, WriteMode::DryRun).await;
+        let (after, outcome) = run(books, slice, WriteMode::Live).await;
+        assert_eq!(previewed, after, "the dry run");
+        assert_eq!(
+            (dry.changed, dry.left_alone),
+            (outcome.changed, outcome.left_alone)
+        );
+
+        let slice: Vec<Bookmark> = after
+            .iter()
+            .filter(|b| !books.contains(b) || slice.contains(b))
+            .cloned()
+            .collect();
+        let (again, second) = run(&after, &slice, WriteMode::Live).await;
+        assert_eq!(again, after, "a second run");
+        assert_eq!(second.changed, 0, "a second run");
+        assert_eq!(second.left_alone, outcome.left_alone, "a second run");
+        (after, outcome)
+    }
+
+    /// What the account holds after one run, and its outcome.
+    async fn once(
+        pinboard: &FakePinboard,
+        books: &[Bookmark],
+        moves: &[(&str, &str)],
+    ) -> (Vec<Bookmark>, PassOutcome) {
+        let view = AccountView::new(books.to_vec());
+        let store = CleanupStore::new(pinboard, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+        let outcome = run_pass(&store, books, "test", NO_DATING, &moving(moves)).await;
+        (store.snapshot(|_| true), outcome)
+    }
+
+    fn urls(books: &[Bookmark]) -> Vec<&str> {
+        let mut urls: Vec<&str> = books.iter().map(|b| b.url.as_str()).collect();
+        urls.sort_unstable();
+        urls
+    }
+
+    const A: &str = "https://a/";
+    const B: &str = "https://b/";
+    const T: &str = "https://t/";
+    const U: &str = "https://u/";
+
+    /// Whether the occupant is another source's or this pass's own, which is still tidied.
+    #[tokio::test]
+    async fn a_bookmark_whose_target_is_taken_stays_as_it_is() {
+        let books = [bookmark(A), bookmark(T)];
+        for (slice, changed) in [(&books[..1], 0), (&books[..], 1)] {
+            let (after, outcome) = settled(&books, slice, &[(A, T), (T, T)]).await;
+
+            assert_eq!(urls(&after), [A, T]);
+            assert!(after.contains(&books[0]), "{after:?}");
+            assert_eq!((outcome.changed, outcome.left_alone), (changed, 1));
+            assert_eq!(outcome.refused, 0);
+            outcome.into_result().unwrap();
+        }
+    }
+
+    /// Even where a merge would store nothing and only delete.
+    #[tokio::test]
+    async fn an_exact_duplicate_is_not_deleted() {
+        let books = [bookmark(A), bookmark(T)];
+        let pass = FakePass(|b: &Bookmark| {
+            Ok(Plan::Bookmark(Bookmark {
+                url: u(T),
+                ..b.clone()
+            }))
+        });
+        for (on_duplicate, held) in [
+            (OnDuplicate::Merge, &[T][..]),
+            (OnDuplicate::LeaveAlone, &[A, T]),
+        ] {
+            let pinboard = FakePinboard::default();
+            let view = AccountView::new(books.to_vec());
+            let store = CleanupStore::new(&pinboard, view, WriteMode::Live, on_duplicate);
+            let outcome = run_pass(&store, &books, "test", NO_DATING, &pass).await;
+            assert_eq!(urls(&store.snapshot(|_| true)), held);
+            assert_eq!(outcome.left_alone, held.len() - 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_of_two_moves_to_a_free_url() {
+        let books = [bookmark(A), bookmark(B)];
+
+        let (after, outcome) = settled(&books, &books, &[(A, T), (B, T), (T, T)]).await;
+
+        assert_eq!(urls(&after), [B, T]);
+        assert!(after.contains(&books[1]), "{after:?}");
+        assert_eq!((outcome.changed, outcome.left_alone), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_target_whose_occupant_moves_away_is_free() {
+        for books in [[bookmark(A), bookmark(T)], [bookmark(T), bookmark(A)]] {
+            let pinboard = FakePinboard::default();
+            let (held, outcome) = once(&pinboard, &books, &[(A, T), (T, U)]).await;
+
+            assert_eq!(urls(&held), [T, U]);
+            assert_eq!((outcome.changed, outcome.left_alone), (2, 0));
+        }
+    }
+
+    /// Nothing tells the copy a failed delete left behind from one the user made, so the next
+    /// run leaves it; this one failed.
+    #[tokio::test]
+    async fn a_half_made_move_leaves_a_duplicate() {
+        let books = [bookmark(A)];
+        let pinboard = FakePinboard {
+            fail_delete_urls: HashSet::from([A.to_owned()]),
+            ..FakePinboard::default()
+        };
+        let (held, outcome) = once(&pinboard, &books, &[(A, T)]).await;
+        assert_eq!(urls(&held), [A, T]);
+        outcome.into_result().unwrap_err();
+
+        let (after, outcome) = once(&FakePinboard::default(), &held, &[(A, T)]).await;
+
+        assert_eq!(urls(&after), [A, T]);
+        assert_eq!((outcome.changed, outcome.left_alone), (0, 1));
+        outcome.into_result().unwrap();
+    }
+
+    /// Each is logged and previewed once with why, then counted, and a run that left none alone
+    /// says nothing of it.
+    #[tokio::test]
+    async fn a_duplicate_is_reported_once_with_why() {
+        let c = "https://c/";
+        let taken = format!("it is a duplicate of {T}");
+        let moves = format!("{A} would move to {T} too");
+        let blocked = format!("it would move to {B}, occupied by a bookmark left alone");
+        for (urls, table, left) in [
+            (vec![A, T], vec![(A, T)], vec![(A, &taken)]),
+            (vec![A, T], vec![(A, T), (T, T)], vec![(A, &taken)]),
+            (vec![A, B], vec![(A, T), (B, T)], vec![(B, &moves)]),
+            (
+                vec![T, B, c],
+                vec![(B, T), (c, B)],
+                vec![(B, &taken), (c, &blocked)],
+            ),
+            (vec![A], vec![(A, T)], vec![]),
+        ] {
+            let books: Vec<_> = urls.into_iter().map(bookmark).collect();
+            let pinboard = FakePinboard::default();
+            let view = AccountView::new(books.clone());
+            let store =
+                CleanupStore::new(&pinboard, view, WriteMode::DryRun, OnDuplicate::LeaveAlone);
+            let pass = moving(&table);
+            let run = run_pass(&store, &books, "test", NO_DATING, &pass);
+            let (outcome, logs) = crate::test_support::capturing_logs(run).await;
+
+            let mut wanted: Vec<_> = left
+                .iter()
+                .map(|(url, why)| format!("INFO leaving {url} alone: {why}"))
+                .collect();
+            if !left.is_empty() {
+                wanted.push(format!(
+                    "INFO {} bookmark(s) left alone because of duplicates, each logged above; \
+                     see `merge_duplicates`",
+                    left.len()
+                ));
+            }
+            let told = logs.iter().filter(|line| line.contains("alone"));
+            assert_eq!(told.collect::<Vec<_>>(), wanted.iter().collect::<Vec<_>>());
+            let preview = outcome.preview.join("\n");
+            for (url, why) in &left {
+                let line = format!("[dry-run] {url}\n          (left alone: {why})");
+                assert_eq!(preview.matches(&line).count(), 1, "{preview}");
+            }
+        }
+    }
+
+    /// So nothing lands on the bookmark that never left.
+    #[tokio::test]
+    async fn a_target_whose_occupant_fails_to_move_stays_taken() {
+        let books = [bookmark(A), bookmark(T)];
+        let pinboard = FakePinboard {
+            fail_update_urls: HashSet::from([U.to_owned()]),
+            ..FakePinboard::default()
+        };
+
+        let (held, outcome) = once(&pinboard, &books, &[(A, T), (T, U)]).await;
+
+        assert!(books.iter().all(|b| held.contains(b)), "{held:?}");
+        assert_eq!((outcome.changed, outcome.write_failed), (0, 1));
+    }
+
+    /// B's way is blocked, so A's is too, in whichever order they are read.
+    #[tokio::test]
+    async fn a_target_whose_occupant_is_left_alone_stays_taken() {
+        let books = [bookmark(A), bookmark(B), bookmark(T)];
+        let reversed = [bookmark(T), bookmark(B), bookmark(A)];
+        for books in [books, reversed] {
+            let (after, outcome) = settled(&books, &books, &[(A, B), (B, T)]).await;
+
+            assert_eq!(after.len(), 3);
+            assert!(books.iter().all(|b| after.contains(b)), "{after:?}");
+            assert_eq!((outcome.changed, outcome.left_alone), (0, 2));
+            assert_eq!(outcome.refused, 0);
+        }
+    }
+
+    /// However long the way to the one that can't move, and whichever is read first.
+    #[tokio::test]
+    async fn a_whole_chain_behind_a_duplicate_is_left_alone() {
+        let c = "https://c/";
+        let mut books = [bookmark(A), bookmark(B), bookmark(c), bookmark(T)];
+        for _ in 0..2 {
+            books.reverse();
+            let (after, outcome) = settled(&books, &books, &[(A, B), (B, c), (c, T)]).await;
+
+            assert_eq!(after, books);
+            assert_eq!((outcome.changed, outcome.left_alone), (0, 3));
+            assert_eq!(outcome.refused, 0);
+        }
+    }
+
+    /// Two that would move to one URL, where the bookmark there stays for another reason.
+    #[tokio::test]
+    async fn neither_of_two_moves_to_a_url_that_stays_taken() {
+        let c = "https://c/";
+        let books = [bookmark(A), bookmark(B), bookmark(c), bookmark(T)];
+        let (after, outcome) = settled(&books, &books, &[(A, c), (B, c), (c, T)]).await;
+        assert_eq!(after, books);
+        assert_eq!((outcome.left_alone, outcome.refused), (3, 0));
+
+        let pass = FakePass(|b: &Bookmark| {
+            if b.url == u(c) {
+                return Err(item_error());
+            }
+            Ok(Plan::Bookmark(Bookmark {
+                url: u(c),
+                ..b.clone()
+            }))
+        });
+        let pinboard = FakePinboard::default();
+        let view = AccountView::new(books[..3].to_vec());
+        let store = CleanupStore::new(&pinboard, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+        let outcome = run_pass(&store, &books[..3], "test", NO_DATING, &pass).await;
+        assert_eq!(store.snapshot(|_| true), books[..3]);
+        assert_eq!((outcome.left_alone, outcome.refused), (0, 1));
+    }
+
+    /// Whichever went first would be written over the other, which its own move might then
+    /// fail to save.
+    #[tokio::test]
+    async fn a_swap_is_refused() {
+        let books = [bookmark(A), bookmark(B)];
+
+        let (held, outcome) = once(&FakePinboard::default(), &books, &[(A, B), (B, A)]).await;
+
+        assert_eq!(held, books);
+        assert_eq!((outcome.changed, outcome.refused), (0, 2));
+        assert_eq!(outcome.left_alone, 0);
+    }
+
+    /// The occupant's old copy may be all that is left of an edit made meanwhile.
+    #[tokio::test]
+    async fn a_target_its_occupant_left_a_copy_at_stays_taken() {
+        let books = [bookmark(A), bookmark(T)];
+        let pinboard = FakePinboard {
+            fail_delete_urls: HashSet::from([T.to_owned()]),
+            ..FakePinboard::default()
+        };
+
+        let (held, outcome) = once(&pinboard, &books, &[(A, T), (T, U)]).await;
+
+        assert_eq!(urls(&held), [A, T, U]);
+        assert!(books.iter().all(|b| held.contains(b)), "{held:?}");
+        assert_eq!((outcome.changed, outcome.write_failed), (1, 1));
+        assert_eq!(outcome.refused, 1);
+    }
+
+    const URLS: [&str; 6] = [A, B, "https://c/", "https://d/", T, U];
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Saved {
+        BeforeTheRun,
+        /// Once the run has read the account.
+        Meanwhile,
+        Never,
+    }
+
+    /// One bookmark of a random account, at the URL of its position in [`URLS`].
+    #[derive(Debug, Clone)]
+    struct Drawn {
+        saved: Saved,
+        is_scanned: bool,
+        public: bool,
+        /// Where it is to move, or `None` for a failed lookup.
+        target: Option<usize>,
+        /// What fails at its URL: an update, a delete, an update as too long, any write; an
+        /// update or a delete that is made all the same, and a move only a retry answers.
+        faults: [bool; 7],
+    }
+
+    fn drawn() -> impl Strategy<Value = Vec<Drawn>> {
+        let fault = || proptest::bool::weighted(0.15);
+        let one = (
+            prop_oneof![
+                8 => Just(Saved::BeforeTheRun),
+                1 => Just(Saved::Meanwhile),
+                1 => Just(Saved::Never),
+            ],
+            proptest::bool::weighted(0.8),
+            any::<bool>(),
+            proptest::option::weighted(0.9, 0..URLS.len()),
+            std::array::from_fn(|_| fault()),
+        );
+        let one = one.prop_map(|(saved, is_scanned, public, target, faults)| Drawn {
+            saved,
+            is_scanned,
+            public,
+            target,
+            faults,
+        });
+        proptest::collection::vec(one, URLS.len())
+    }
+
+    /// Each bookmark's note is its own, so that it can be told wherever it is.
+    fn account(drawn: &[Drawn]) -> Vec<Bookmark> {
+        let held = drawn
+            .iter()
+            .zip(URLS)
+            .filter(|(drawn, _)| drawn.saved == Saved::BeforeTheRun);
+        held.map(|(drawn, url)| Bookmark {
+            note: format!("the one at {url}"),
+            public: drawn.public,
+            ..bookmark(url)
+        })
+        .collect()
+    }
+
+    fn saved_meanwhile(drawn: &[Drawn]) -> Vec<Bookmark> {
+        let drawn = drawn.iter().zip(URLS);
+        let saved = drawn.filter(|(drawn, _)| drawn.saved == Saved::Meanwhile);
+        saved
+            .map(|(_, url)| Bookmark {
+                note: format!("saved at {url}"),
+                ..bookmark(url)
+            })
+            .collect()
+    }
+
+    fn faulty(drawn: &[Drawn]) -> FakePinboard {
+        let at = |fault: usize| {
+            let faulty = drawn.iter().zip(URLS).filter(|(d, _)| d.faults[fault]);
+            faulty.map(|(_, url)| url.to_owned()).collect()
+        };
+        FakePinboard {
+            fail_update_urls: at(0),
+            fail_delete_urls: at(1),
+            too_long_urls: at(2),
+            unwritable_urls: at(3),
+            lose_update_answers: at(4),
+            lose_delete_answers: at(5),
+            retry_move_urls: at(6),
+            saved_meanwhile: saved_meanwhile(drawn),
+            ..FakePinboard::default()
+        }
+    }
+
+    /// `b` as the pass plans it.
+    fn plan_of(b: &Bookmark, targets: &[Option<usize>]) -> Option<Bookmark> {
+        let at = URLS.iter().position(|url| u(url) == b.url)?;
+        targets[at].map(|to| Bookmark {
+            url: u(URLS[to]),
+            tags: tag_list(&["tidied"]),
+            ..b.clone()
+        })
+    }
+
+    /// The account after a run over `books`, by the writes that landed, and its outcome.
+    fn run_drawn(
+        pinboard: &FakePinboard,
+        books: &[Bookmark],
+        scanned: &[Bookmark],
+        targets: &[Option<usize>],
+    ) -> (Vec<Bookmark>, PassOutcome) {
+        let runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = { runtime }.enable_all().build().unwrap();
+        let pass = FakePass(|b: &Bookmark| {
+            let plan = plan_of(b, targets).ok_or_else(item_error)?;
+            Ok(Plan::Bookmark(plan))
+        });
+        let view = AccountView::new(books.to_vec());
+        let store = CleanupStore::new(pinboard, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+        let outcome = runtime.block_on(run_pass(&store, scanned, "test", NO_DATING, &pass));
+        let account = [books, &pinboard.saved_meanwhile].concat();
+        let held = replay(&account, &pinboard.ops.borrow());
+        // What the run can't know of: a write or a delete without an answer, or someone's own.
+        let is_known = |b: &&Bookmark| {
+            let url = b.url.as_str();
+            !(pinboard.lose_update_answers.contains(url)
+                || pinboard.lose_delete_answers.contains(url)
+                || pinboard.retry_move_urls.contains(url)
+                || pinboard
+                    .saved_meanwhile
+                    .iter()
+                    .any(|saved| saved.url == b.url))
+        };
+        let viewed = store.snapshot(|_| true);
+        let viewed: Vec<_> = viewed.iter().filter(is_known).collect();
+        let known: Vec<_> = held.iter().filter(is_known).collect();
+        assert_eq!(viewed.len(), known.len(), "{viewed:?} {known:?}");
+        assert!(
+            viewed.iter().all(|b| known.contains(b)),
+            "{viewed:?} {known:?}"
+        );
+        (held, outcome)
+    }
+
+    proptest! {
+        #![proptest_config(crate::test_support::proptest_config())]
+
+        /// Chains, cycles, bookmarks other passes own or someone saves meanwhile, failed
+        /// lookups, writes and deletes, and those made without an answer: each bookmark is
+        /// where it was as it was, or whole where it was to go.
+        #[test]
+        fn no_bookmark_is_lost_or_written_over(drawn in drawn()) {
+            let books = account(&drawn);
+            let targets: Vec<_> = drawn.iter().map(|d| d.target).collect();
+            let is_scanned = |b: &Bookmark| {
+                drawn.iter().zip(URLS).any(|(d, url)| d.is_scanned && u(url) == b.url)
+            };
+            let scanned: Vec<_> = books.iter().filter(|b| is_scanned(b)).cloned().collect();
+            let pinboard = faulty(&drawn);
+
+            let (held, _) = run_drawn(&pinboard, &books, &scanned, &targets);
+
+            for b in &books {
+                let planned = plan_of(b, &targets).filter(|_| scanned.contains(b));
+                let moved = planned.as_ref().is_some_and(|planned| held.contains(planned));
+                prop_assert!(moved || held.contains(b), "{b:?} is lost: {held:?}");
+            }
+            for b in &pinboard.saved_meanwhile {
+                prop_assert!(held.contains(b), "{b:?} is lost: {held:?}");
+            }
+            for b in held.iter().filter(|b| !pinboard.saved_meanwhile.contains(b)) {
+                let origin = books.iter().find(|own| own.note == b.note).unwrap();
+                prop_assert!(
+                    b == origin || Some(b) == plan_of(origin, &targets).as_ref(),
+                    "{b:?} is neither as it was nor as planned"
+                );
+            }
+        }
+
+        /// A real pass plans nothing more for a bookmark it moved, so here a target is where
+        /// its own bookmark stays.
+        #[test]
+        fn a_second_run_writes_nothing(drawn in drawn()) {
+            let books = account(&drawn);
+            let settles = |to: usize| if drawn[to].public { to } else { 4 + to % 2 };
+            let targets: Vec<_> = (0..URLS.len())
+                .map(|at| Some(if at < 4 { settles(at) } else { at }))
+                .collect();
+
+            let (held, first) = run_drawn(&FakePinboard::default(), &books, &books, &targets);
+            let again = FakePinboard::default();
+            let (after, second) = run_drawn(&again, &held, &held, &targets);
+
+            prop_assert_eq!(after, held);
+            prop_assert_eq!(again.ops.borrow().len(), 0);
+            prop_assert_eq!(second.changed, 0);
+            prop_assert_eq!(second.left_alone, first.left_alone);
+            prop_assert_eq!(second.refused, 0);
+        }
+    }
 }

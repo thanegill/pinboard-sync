@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Map, Value};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use super::LinkdingClient;
+use super::{url_identity, LinkdingClient};
 use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
 
@@ -42,6 +42,8 @@ pub struct Fault {
     times: usize,
     /// Whether each is carried out all the same.
     is_made: bool,
+    /// Whether that leaves out the tags, which linkding saves last.
+    is_halfway: bool,
     status: u16,
     /// The one of [`Held::requests`] it is for, if not for any.
     at: Option<usize>,
@@ -54,6 +56,7 @@ impl Fault {
             path: "",
             times,
             is_made: false,
+            is_halfway: false,
             status: 502,
             at: None,
         }
@@ -63,6 +66,14 @@ impl Fault {
         Self {
             is_made: true,
             ..Self::unmade(method, times)
+        }
+    }
+
+    /// Bookmarks saved without their tags.
+    pub const fn halfway(times: usize) -> Self {
+        Self {
+            is_halfway: true,
+            ..Self::lost("POST", times)
         }
     }
 
@@ -137,7 +148,8 @@ impl Held {
 
     fn answer(&mut self, request: &Request) -> ResponseTemplate {
         let path = request.url.path().trim_start_matches("/api/bookmarks/");
-        let is_for_all = matches!(path, "" | "archived/")
+        let is_for_all = request.method.as_str() == "GET"
+            && matches!(path, "" | "archived/")
             && !request
                 .url
                 .query_pairs()
@@ -157,6 +169,9 @@ impl Held {
         if fault.is_made {
             self.carry_out(request);
         }
+        if fault.is_halfway {
+            self.bookmarks.last_mut().unwrap()["tag_names"] = json!([]);
+        }
         ResponseTemplate::new(fault.status).set_body_string("<html>")
     }
 
@@ -171,6 +186,9 @@ impl Held {
                 .map(|tag| tag.to_lowercase())
                 .collect();
             return json_answer(200, &json!({ "bookmark": null, "auto_tags": tags }));
+        }
+        if first.is_none() && request.method.as_str() == "POST" {
+            return self.create(request);
         }
         let Some(id) = first.and_then(|part| part.parse::<i64>().ok()) else {
             return self.listing(request, first == Some("archived"));
@@ -220,8 +238,33 @@ impl Held {
         json_answer(200, &self.bookmarks[at])
     }
 
+    /// Store a new bookmark, or, as linkding does, replace what it can of the one it holds.
+    fn create(&mut self, request: &Request) -> ResponseTemplate {
+        let sent: Map<String, Value> = request.body_json().unwrap();
+        let url = sent["url"].as_str().unwrap().to_owned();
+        self.changes.push(format!("POST {url}"));
+        let is_same =
+            |held: &&mut Value| url_identity(held["url"].as_str().unwrap()) == url_identity(&url);
+        if let Some(held) = self.bookmarks.iter_mut().find(is_same) {
+            for (field, value) in sent {
+                if !matches!(field.as_str(), "url" | "date_added") {
+                    held[field] = value;
+                }
+            }
+            return json_answer(201, held);
+        }
+        let mut created = json!({
+            "id": self.bookmarks.len() + 1,
+            "is_archived": false,
+            "date_modified": "2021-01-01T00:00:00Z",
+        });
+        created.as_object_mut().unwrap().extend(sent);
+        self.bookmarks.push(created.clone());
+        json_answer(201, &created)
+    }
+
     fn listing(&self, request: &Request, archived: bool) -> ResponseTemplate {
-        assert_eq!(request.method.as_str(), "GET", "nothing may be posted");
+        assert_eq!(request.method.as_str(), "GET");
         let query = |key: &str| {
             let mut pairs = request.url.query_pairs();
             pairs.find(|(k, _)| k == key).map(|(_, value)| value)

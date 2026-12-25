@@ -231,11 +231,19 @@ impl PinboardClient {
 
     /// Every bookmark in the account (`posts/all`).
     pub async fn all(&self) -> Result<Vec<Bookmark>> {
+        Ok(self.all_and_unreadable().await?.0)
+    }
+
+    /// [`Self::all`], and how many more there are whose URL can't be read, each logged.
+    pub async fn all_and_unreadable(&self) -> Result<(Vec<Bookmark>, usize)> {
         let resp = self.get_posts_all("no").await?;
         let body = resp.text().await.context("reading posts/all")?;
         let wire: Vec<PinboardBookmark> =
             serde_json::from_str(&body).context("parsing posts/all")?;
-        Ok(wire_to_bookmarks(wire))
+        let answered = wire.len();
+        let bookmarks = wire_to_bookmarks(wire);
+        let unreadable = answered - bookmarks.len();
+        Ok((bookmarks, unreadable))
     }
 
     /// `posts/add` with `public`/`read_later` as `shared`/`toread`, `timestamp` as `dt`, and

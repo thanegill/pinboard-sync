@@ -16,6 +16,7 @@ mod hackernews;
 mod hook;
 mod htmltext;
 mod http;
+mod import;
 mod jobs;
 mod keys;
 mod linkding;
@@ -66,6 +67,10 @@ async fn main() -> ExitCode {
             Command::Cleanup(cmd) => {
                 log_start("cleanup");
                 run_cleanup(cmd, &load_config(cli.config)?).await
+            }
+            Command::Import(cmd) => {
+                log_start("import");
+                import::run_import(cmd, &load_config(cli.config)?).await
             }
             Command::Doctor => {
                 log_start("doctor");

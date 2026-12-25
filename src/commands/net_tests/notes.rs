@@ -10,19 +10,19 @@ use crate::linkding::fake::{held, with, Fake, Fault};
 use NoteField::{Description, Notes};
 use QuoteStyle::{Html, Markdown};
 
-const REPO: &str = "https://github.com/o/r";
-const GIST: &str = "https://gist.github.com/o/aa5a315d61ae9438b18d";
-const POST: &str = "https://old.reddit.com/r/rust/comments/ghi/x/";
-const COMMENT: &str = "https://old.reddit.com/r/rust/comments/abc/x/def/";
+pub(super) const REPO: &str = "https://github.com/o/r";
+pub(super) const GIST: &str = "https://gist.github.com/o/aa5a315d61ae9438b18d";
+pub(super) const POST: &str = "https://old.reddit.com/r/rust/comments/ghi/x/";
+pub(super) const COMMENT: &str = "https://old.reddit.com/r/rust/comments/abc/x/def/";
 const THREAD: &str = "Thread: https://old.reddit.com/r/rust/comments/abc/x/";
-const ITEM: &str = "https://news.ycombinator.com/item?id=42";
+pub(super) const ITEM: &str = "https://news.ycombinator.com/item?id=42";
 const ARTICLE: &str = "https://example.com/x";
 const LINK: &str = "HN Link: https://news.ycombinator.com/item?id=42";
 const SAID: &str = "<blockquote>said</blockquote>";
 
 /// Whether `/api/info` has the `link_permalink` of a comment, as the saved listing does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Thread {
+pub(super) enum Thread {
     Given,
     LeftOut,
 }
@@ -35,7 +35,7 @@ fn story_html(text: &str) -> String {
 
 /// Every source with one of each thing it has, whose text is `text`: a repo with a homepage,
 /// a gist of two files that is `starred` or not, a post, a comment and a story.
-async fn sources(text: &str, thread: Thread, starred: bool) -> MockServer {
+pub(super) async fn sources(text: &str, thread: Thread, starred: bool) -> MockServer {
     let gist = json!({
         "id": "aa5a315d61ae9438b18d", "html_url": GIST, "description": text,
         "files": { "a.md": { "filename": "a.md" }, "b.md": { "filename": "b.md" } },
@@ -88,7 +88,7 @@ async fn sources(text: &str, thread: Thread, starred: bool) -> MockServer {
 }
 
 /// The pass of the source that `url` is of.
-fn pass_for(url: &str, sources: &MockServer) -> CleanupPass {
+pub(super) fn pass_for(url: &str, sources: &MockServer) -> CleanupPass {
     if url.contains("github.com") {
         let config = GitHubConfig::default();
         CleanupPass::GitHub(GitHubCleanup {

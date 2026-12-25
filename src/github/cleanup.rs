@@ -232,6 +232,26 @@ fn base_tag(cfg: &GitHubConfig) -> Option<&str> {
         .find(|tag| !tag.is_empty())
 }
 
+/// What a tag of [`markers`] marks, when that is gists alone.
+pub const GISTS: &str = "gists";
+
+/// The tags marking what is synced under `cfg`, each with what is known by it.
+pub fn markers(cfg: &GitHubConfig) -> Vec<(String, &'static str)> {
+    let star = base_tag(cfg);
+    let mut gists = gists::markers(cfg);
+    let stars = star.map(|tag| {
+        let marks_gists = gists.remove(tag) && cfg.gists.enabled;
+        let marked = if marks_gists {
+            "stars and gists"
+        } else {
+            "stars"
+        };
+        (tag.to_owned(), marked)
+    });
+    let gists = gists.into_iter().map(|tag| (tag, GISTS));
+    stars.into_iter().chain(gists).collect()
+}
+
 /// Whether a repo bookmark's `note` is the tool's, so a rebuild may replace it, rather than
 /// the user's or another source's (an HN `HN Link:`). The tool's shapes, each with or
 /// without its `Project homepage:` line: empty, the current description in a `<blockquote>`

@@ -57,7 +57,7 @@ pub(super) async fn run<S: BookmarkStore + AccountState>(
 /// marks a hand-saved gist tagged like a star. Two, not every entry, so a tag added to
 /// `gist_tags` later still reaches older gists. With every entry also in `tags` the first
 /// is the sole marker, and a gist tagged like a star counts.
-fn markers(cfg: &GitHubConfig) -> BTreeSet<String> {
+pub(super) fn markers(cfg: &GitHubConfig) -> BTreeSet<String> {
     let mut gist_tags = cfg.gists.tags.iter().filter(|tag| !tag.is_empty());
     let first = gist_tags.clone().next();
     let own = gist_tags.find(|tag| !cfg.tags.contains(tag));

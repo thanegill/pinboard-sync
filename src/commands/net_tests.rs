@@ -11,6 +11,7 @@ use crate::test_support::{open_destination, stored_at, FakePinboard, NO_DATING};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod imported;
 mod notes;
 
 /// A destination holding `bookmarks` whose writes go to `server`.

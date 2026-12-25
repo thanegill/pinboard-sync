@@ -110,7 +110,7 @@ fn id_of(bookmark: &Value) -> Result<i64> {
     bookmark
         .get("id")
         .and_then(Value::as_i64)
-        .context("a linkding bookmark has no `id`")
+        .context("a bookmark has no `id`")
 }
 
 /// When the last of `bookmarks` changed, by linkding's clock. One dated ahead of time says
@@ -403,7 +403,7 @@ impl LinkdingClient {
             let stored = self.parse(id, raw.clone())?;
             let url = Url::parse(&stored.url)
                 .inspect_err(|e| {
-                    warn!("skipping linkding bookmark {id} with an unparseable URL: {e}");
+                    warn!("skipping bookmark {id} with an unparseable URL: {e}");
                 })
                 .ok();
             records.read(id, url.clone(), &raw, stored.clone());
@@ -431,7 +431,7 @@ impl LinkdingClient {
     fn parse(&self, id: i64, stored: Value) -> Result<LinkdingBookmark> {
         serde_json::from_value(stored).map_err(|e| {
             let problem = redact(&e.to_string(), &[&self.token]);
-            anyhow!("parsing linkding bookmark {id}: {problem}")
+            anyhow!("parsing bookmark {id}: {problem}")
         })
     }
 
@@ -482,7 +482,7 @@ impl LinkdingClient {
                     .get("url")
                     .and_then(Value::as_str)
                     .map(url_identity)
-                    .with_context(|| format!("linkding bookmark {id} has no readable `url`"))
+                    .with_context(|| format!("bookmark {id} has no readable `url`"))
             })
             .collect()
     }
@@ -609,7 +609,7 @@ impl LinkdingClient {
         access: Access,
     ) -> Result<T> {
         let status = resp.status();
-        let what = format!("linkding {endpoint} returned {status}");
+        let what = format!("{endpoint} returned {status}");
         if status.is_redirection() {
             bail!("{what}, a redirect; set `url` to the address it leads to");
         }
@@ -617,7 +617,7 @@ impl LinkdingClient {
             .text()
             .await
             .map_err(reqwest::Error::without_url)
-            .with_context(|| format!("reading linkding {endpoint}"))?;
+            .with_context(|| format!("reading {endpoint}"))?;
         if !status.is_success() {
             let advice = match (status, access) {
                 (StatusCode::UNAUTHORIZED, _) | (StatusCode::FORBIDDEN, Access::Read) => {
@@ -635,7 +635,7 @@ impl LinkdingClient {
         serde_json::from_str(&body).map_err(|e| {
             error_with_body(
                 &format!(
-                    "linkding {endpoint} answered something other than bookmarks (line {}, \
+                    "{endpoint} answered something other than bookmarks (line {}, \
                      column {})",
                     e.line(),
                     e.column()
@@ -691,10 +691,10 @@ impl LinkdingClient {
                 let all = listings.iter().flat_map(|(_, held)| held.values());
                 latest_change = latest_change_among(all);
             }
-            debug!("no two reads of linkding's bookmarks agree yet");
+            debug!("no two reads of the bookmarks agree yet");
             previous_ids = ids;
         }
-        bail!("linkding's bookmarks kept changing while they were read; try again later")
+        bail!("the bookmarks kept changing while they were read; try again later")
     }
 
     async fn read_all_once(&self, page_size: usize) -> Result<Option<Listings>> {
@@ -716,7 +716,7 @@ impl BackupSource for LinkdingClient {
         let mut records = Ok(Vec::new());
         for (listing, bookmarks) in listings {
             let body = serde_json::to_string(&bookmarks.values().collect::<Vec<_>>())
-                .context("writing linkding bookmarks")?;
+                .context("writing bookmarks")?;
             sink.push(listing.stream(), RawKind::Json, &body);
             let parsed = bookmarks
                 .into_iter()

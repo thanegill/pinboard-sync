@@ -11,6 +11,7 @@ use reqwest::StatusCode;
 use time::OffsetDateTime;
 use url::Url;
 
+use crate::pinboard::REQUEST_URL;
 use crate::tags::Tags;
 
 /// A bookmark, with domain field names (`title`, `note`, `public`, `read_later`) for
@@ -249,13 +250,13 @@ pub fn warn_note_cut<S: BookmarkStore>(store: &S, url: &Url, from: &str, to: &st
     }
     if store.kept_of_cut(to).unwrap_or(to).is_empty() {
         warn!(
-            "note dropped to fit the request URL for {url}: none of its {} bytes fit",
+            "note dropped to fit {REQUEST_URL} for {url}: none of its {} bytes fit",
             from.len()
         );
         return;
     }
     warn!(
-        "note trimmed to fit the request URL for {url}: {} bytes -> {}",
+        "note trimmed to fit {REQUEST_URL} for {url}: {} bytes -> {}",
         from.len(),
         to.len()
     );

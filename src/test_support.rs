@@ -30,6 +30,7 @@ use crate::timefmt::DateOpts;
 tokio::task_local! {
     static CAPTURED_LOGS: RefCell<Vec<String>>;
     static CAPTURED_STDOUT: RefCell<String>;
+    static DEPENDENCIES_TOO: ();
 }
 
 /// Runs `fut`, returning its output and everything it wrote through [`crate::stdout`].
@@ -61,14 +62,19 @@ impl log::Log for CaptureLogger {
         let ours = target
             .strip_prefix(crate_name)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
-        ours && CAPTURED_LOGS.try_with(|_| ()).is_ok()
+        let wanted = if ours {
+            metadata.level() <= log::Level::Debug
+        } else {
+            DEPENDENCIES_TOO.try_with(|()| ()).is_ok()
+        };
+        wanted && CAPTURED_LOGS.try_with(|_| ()).is_ok()
     }
 
     fn log(&self, record: &log::Record) {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let line = format!("{} {}", record.level(), record.args());
+        let line = format!("{} {}", record.level(), crate::log_context::line(record));
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a record logged outside `capturing_logs` is dropped"
@@ -84,7 +90,7 @@ pub async fn capturing_logs<T>(fut: impl Future<Output = T>) -> (T, Vec<String>)
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         log::set_logger(&CaptureLogger).expect("no other logger in tests");
-        log::set_max_level(log::LevelFilter::Debug);
+        log::set_max_level(log::LevelFilter::Trace);
     });
     CAPTURED_LOGS
         .scope(RefCell::default(), async {
@@ -92,6 +98,11 @@ pub async fn capturing_logs<T>(fut: impl Future<Output = T>) -> (T, Vec<String>)
             (output, CAPTURED_LOGS.with(RefCell::take))
         })
         .await
+}
+
+/// [`capturing_logs`] with every line its dependencies log too, as `-vvv` shows them.
+pub async fn capturing_all_logs<T>(fut: impl Future<Output = T>) -> (T, Vec<String>) {
+    DEPENDENCIES_TOO.scope((), capturing_logs(fut)).await
 }
 
 /// The warnings among lines [`capturing_logs`] returned.

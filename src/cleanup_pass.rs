@@ -37,6 +37,7 @@ use url::Url;
 use crate::bookmark::{
     warn_note_cut, AccountState, Bookmark, BookmarkStore, TooLongToSend, WriteMode,
 };
+use crate::pinboard::REQUEST_URL;
 use crate::preview;
 use crate::source::{Halt, SourceError};
 use crate::stdout::outln;
@@ -151,13 +152,19 @@ enum Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+        let reason = match self {
             Self::Unreadable => "occupied by a bookmark this pass could not read",
             Self::OccupiedByRefused => "occupied by a rewrite that was itself refused",
             Self::WriteFailed => "occupied by a bookmark whose own rewrite failed",
-            Self::TooLong => "occupied by a bookmark whose rewrite is too long for Pinboard",
+            Self::TooLong => {
+                return write!(
+                    f,
+                    "occupied by a bookmark whose rewrite is too long for {REQUEST_URL}"
+                )
+            }
             Self::Declined => "occupied by a bookmark whose own rewrite was not made",
-        })
+        };
+        f.write_str(reason)
     }
 }
 
@@ -891,15 +898,21 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
                 let merge = merge_members(store, key, &merging, resident);
                 let (why, preview_tail) = if merge.would_lose(store, member) {
                     (
-                        "its note would not all fit there, and merging it would lose the rest",
-                        ", which has no room for its note",
+                        format!(
+                            "its note would not all fit in {REQUEST_URL} there, and merging it would \
+                             lose the rest"
+                        ),
+                        format!(", with no room for its note in {REQUEST_URL}"),
                     )
                 } else if merging.iter().any(|other| merge.would_lose(store, other))
                     || !kept_text(store, merge.kept()).starts_with(&lead_note)
                 {
                     (
-                        "merging it would cut the note of a bookmark merging there",
-                        ", cutting a note there",
+                        format!(
+                            "merging it would cut the note of a bookmark merging there, to fit \
+                             {REQUEST_URL}"
+                        ),
+                        format!(", cutting a note there to fit {REQUEST_URL}"),
                     )
                 } else {
                     continue;
@@ -908,8 +921,8 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
                 self.hold_back_mover(
                     &member.stored.url,
                     key,
-                    why,
-                    preview_tail,
+                    &why,
+                    &preview_tail,
                     Refusal::OccupiedByRefused,
                 );
                 held.push(member.stored.url.clone());
@@ -969,7 +982,7 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
                     &member.stored.url,
                     key,
                     &match &why {
-                        Unwritable::TooLong(_) => format!("the merge would be {why}"),
+                        Unwritable::TooLong(..) => format!("the merge would be {why}"),
                         Unwritable::Refused(why) => format!("the merge can't be stored: {why}"),
                     },
                     &format!(", {}", why.brief()),
@@ -1075,10 +1088,10 @@ impl Unwritable {
     }
 
     /// The reason in a preview, short.
-    fn brief(&self) -> &str {
+    fn brief(&self) -> String {
         match self {
-            Self::TooLong(_) => "too long for Pinboard even with no note",
-            Self::Refused(why) => why,
+            Self::TooLong(_) => format!("too long for {REQUEST_URL} even with no note"),
+            Self::Refused(why) => why.clone(),
         }
     }
 
@@ -1092,7 +1105,7 @@ impl Unwritable {
 
 impl std::fmt::Display for Unwritable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.brief())?;
+        f.write_str(&self.brief())?;
         match self {
             Self::TooLong(lengths) => write!(f, " ({lengths})"),
             Self::Refused(_) => Ok(()),
@@ -1137,12 +1150,12 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
         match self.written_over(stored) {
             None => {
                 self.outcome.refused += 1;
-                warn!("{what}: the write is too long for Pinboard");
+                warn!("{what}: the write is too long for {REQUEST_URL}");
             }
             Some(lost) => {
                 self.outcome.write_failed += 1;
                 error!(
-                    "{what}: the write is too long for Pinboard, after a cycle of moves \
+                    "{what}: the write is too long for {REQUEST_URL}, after a cycle of moves \
                      wrote over the record at {lost}"
                 );
             }
@@ -1801,7 +1814,8 @@ fn fit_plan<S: BookmarkStore>(
         return fitted;
     }
     debug!(
-        "using the stored note of {} in place of the plan's, which would be cut inside it",
+        "using the stored note of {} in place of the plan's, which would be cut inside it to \
+         fit {REQUEST_URL}",
         stored.url
     );
     store.fit(Bookmark {

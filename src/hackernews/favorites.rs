@@ -82,18 +82,18 @@ impl HackerNewsClient {
             page += 1;
             if page > MAX_FAVORITES_PAGES {
                 warn!(
-                    "hn {stream} for '{}': hit the {MAX_FAVORITES_PAGES}-page cap; \
+                    "{stream} for '{}': hit the {MAX_FAVORITES_PAGES}-page cap; \
                      stopping (some favorites may be missing)",
                     self.username
                 );
                 sink.mark_truncated(format!(
-                    "hn {stream} stopped at the {MAX_FAVORITES_PAGES}-page cap"
+                    "{stream} stopped at the {MAX_FAVORITES_PAGES}-page cap"
                 ));
                 break;
             }
             if !visited.insert(url.clone()) {
                 warn!(
-                    "hn {stream} for '{}': 'More' link looped back to {url}; stopping",
+                    "{stream} for '{}': 'More' link looped back to {url}; stopping",
                     self.username
                 );
                 break;
@@ -109,8 +109,8 @@ impl HackerNewsClient {
                 FavoritesPage::Recognized { ids, more } => (ids, more),
                 FavoritesPage::Unrecognized => {
                     return Err(anyhow::anyhow!(
-                        "hn {stream} for '{}' had no recognizable favorites structure \
-                         (page {page}); HN's markup may have changed",
+                        "{stream} for '{}' had no recognizable favorites structure \
+                         (page {page}); Hacker News's markup may have changed",
                         self.username
                     )
                     .into());
@@ -122,7 +122,7 @@ impl HackerNewsClient {
                     id.parse()
                         .map_err(|NotHnItemId| {
                             warn!(
-                                "hn {stream} for '{}': skipping a row with the non-numeric \
+                                "{stream} for '{}': skipping a row with the non-numeric \
                                  id {id:?}",
                                 self.username
                             );
@@ -132,7 +132,7 @@ impl HackerNewsClient {
                 .collect();
             if ids.is_empty() && !scraped.is_empty() {
                 return Err(anyhow::anyhow!(
-                    "hn {stream} for '{}' had no numeric item ids (page {page}); HN's markup \
+                    "{stream} for '{}' had no numeric item ids (page {page}); Hacker News's markup \
                      may have changed",
                     self.username
                 )
@@ -151,7 +151,7 @@ impl HackerNewsClient {
             out.extend(ids);
             if caught_up {
                 debug!(
-                    "hn {stream} for '{}': page {page} has nothing new; stopping",
+                    "{stream} for '{}': page {page} has nothing new; stopping",
                     self.username
                 );
                 break;
@@ -169,10 +169,9 @@ impl HackerNewsClient {
         stream: &str,
         page: usize,
     ) -> Result<String, SourceError> {
-        let label = format!("hn {stream}");
         let resp = self
             .http
-            .send_with(&label, retry_after_up_to(FAVORITES_MAX_RETRY_AFTER), || {
+            .send_with(stream, retry_after_up_to(FAVORITES_MAX_RETRY_AFTER), || {
                 self.http.get(url)
             })
             .await?;
@@ -185,16 +184,16 @@ impl HackerNewsClient {
                 .map(|value| format!(" (Retry-After: {value})"))
                 .unwrap_or_default();
             return Err(SourceError::Halted(Halt::RateLimited(format!(
-                "hn {stream} for '{}' returned {status}{retry_after}",
+                "Hacker News rate limit hit: {stream} for '{}' returned {status}{retry_after}",
                 self.username
             ))));
         }
         if !status.is_success() {
             return Err(
-                anyhow::anyhow!("hn {stream} for '{}' returned {status}", self.username).into(),
+                anyhow::anyhow!("{stream} for '{}' returned {status}", self.username).into(),
             );
         }
-        Ok(read_body(resp, true, || format!("reading {label} page {page}")).await?)
+        Ok(read_body(resp, true, || format!("reading {stream} page {page}")).await?)
     }
 
     /// A "More" href (usually relative, `favorites?id=u&p=2`) resolved against `base`, or
@@ -204,7 +203,7 @@ impl HackerNewsClient {
         let resolved = base.join(href).ok()?;
         if resolved.host_str() != base.host_str() {
             warn!(
-                "hn {stream} for '{}': ignoring 'More' link to foreign host {resolved}",
+                "{stream} for '{}': ignoring 'More' link to foreign host {resolved}",
                 self.username
             );
             return None;
@@ -231,7 +230,7 @@ pub(super) fn is_caught_up(
 }
 
 /// A parsed favorites page. `Unrecognized` has neither favorite rows nor the favorites
-/// marker: HN's markup likely changed, so the scrape fails rather than import nothing.
+/// marker: Hacker News's markup likely changed, so the scrape fails rather than import nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FavoritesPage {
     Recognized {

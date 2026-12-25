@@ -175,7 +175,7 @@ fn build_all_jobs_isolates_a_failing_account() {
     let skipped: Vec<&str> = skipped.iter().map(|target| target.label.as_str()).collect();
     assert_eq!(
         skipped,
-        ["github[default]"],
+        ["github"],
         "the tokenless github account is skipped, not aborted"
     );
 }
@@ -240,6 +240,29 @@ fn a_variable_reaches_only_the_account_that_names_it() {
     assert_eq!(skipped, ["github[home]"]);
 }
 
+#[tokio::test]
+async fn one_account_that_cannot_be_built_is_named_in_its_warning_and_error() {
+    let config =
+        Config::parse("[[github]]\nname = \"work\"\ntoken_env = \"WORK_TOKEN\"\n").unwrap();
+    let build = async {
+        let one = Selection::One(Some("work"));
+        build_jobs::<GitHubAccount>(one, &SyncOverrides::default(), &config).err()
+    };
+    let (error, logs) = crate::test_support::capturing_logs(build).await;
+    let error = format!("{:#}", error.unwrap());
+    assert!(
+        error.starts_with("github[work]: missing GitHub token"),
+        "{error}"
+    );
+    assert_eq!(
+        logs,
+        [
+            "WARN github[work]: the variable that the config's `token_env` names is not set, or is \
+             blank"
+        ]
+    );
+}
+
 #[test]
 fn each_skipped_target_counts_as_a_failed_account() {
     let skipped = |label: &str| SkippedTarget {
@@ -253,7 +276,10 @@ fn each_skipped_target_counts_as_a_failed_account() {
     );
     assert_eq!(labels, ["github[a]", "reddit[b]"]);
     let error = run.finish().expect_err("a skipped target fails the run");
-    assert_eq!(error.to_string(), "2 account(s) failed");
+    assert_eq!(
+        error.to_string(),
+        "2 account(s) failed (github[a], reddit[b])"
+    );
 }
 
 /// Failed writes after a failed account are reported beside it, not instead of it or
@@ -261,26 +287,44 @@ fn each_skipped_target_counts_as_a_failed_account() {
 #[test]
 fn all_run_reports_failed_accounts_and_failed_writes() {
     let mut run = AllRun::default();
-    run.record(Err(anyhow::anyhow!("fetching reddit[a]")));
-    run.record_write_failures(3);
+    run.record("reddit[a]", Err(anyhow::anyhow!("fetching reddit[a]")));
+    run.record_unwritten("pinboard", 3, 0);
+    run.record_unwritten("linkding[b]", 0, 0);
     let error = run.finish().expect_err("both fail the run");
     assert_eq!(
         error.to_string(),
-        "1 account(s) failed; 3 bookmark(s) failed to write"
+        "1 account(s) failed (reddit[a]); pinboard: 3 bookmark(s) failed to write"
     );
 
     let mut run = AllRun::default();
-    run.record_write_failures(2);
+    run.record_unwritten("pinboard", 2, 0);
     let error = run.finish().expect_err("failed writes alone fail the run");
-    assert_eq!(error.to_string(), "2 bookmark(s) failed to write");
+    assert_eq!(error.to_string(), "pinboard: 2 bookmark(s) failed to write");
 
     let mut run = AllRun::default();
-    run.record_write_failures(3);
-    run.record_left_unwritten(40);
+    run.record_unwritten("pinboard", 3, 40);
+    run.record_unwritten("linkding[b]", 1, 0);
     let error = run.finish().expect_err("so does stopping early");
     assert_eq!(
         error.to_string(),
-        "3 bookmark(s) failed to write; 40 more bookmark(s) not written"
+        "pinboard: 3 bookmark(s) failed to write, 40 more not written; \
+         linkding[b]: 1 bookmark(s) failed to write"
+    );
+}
+
+/// Each destination is named once, whatever number of passes failed on it.
+#[test]
+fn a_run_names_each_destination_its_cleanup_failed_on() {
+    let mut run = AllRun::default();
+    let failure = || Err(anyhow::anyhow!("no answer"));
+    run.record_on(Some("linkding[a]"), "github", failure());
+    run.record_on(Some("linkding[a]"), "reddit", failure());
+    run.record_on(Some("pinboard"), "github", Ok(()));
+    run.record_on(Some("pinboard"), "reddit", failure());
+    let error = run.finish().expect_err("a failed pass fails the run");
+    assert_eq!(
+        error.to_string(),
+        "3 account(s) failed (github, reddit on linkding[a]; reddit on pinboard)"
     );
 }
 
@@ -290,15 +334,20 @@ fn all_run_reports_failed_accounts_and_failed_writes() {
 async fn an_all_run_logs_each_failure_as_an_error() {
     let (failed, logs) = crate::test_support::capturing_logs(async {
         let mut run = AllRun::default();
-        run.record(Ok(()));
-        run.record(Err(
-            anyhow::anyhow!("no token").context("github[a] could not be built")
-        ));
+        run.record("reddit[a]", Ok(()));
+        let error = anyhow::anyhow!("no token").context("github[a]: could not be built");
+        run.record("github[a]", Err(error));
         run.failed
     })
     .await;
-    assert_eq!(failed, 1);
-    assert_eq!(logs, ["ERROR github[a] could not be built: no token"]);
+    let [group] = failed.as_slice() else {
+        panic!("{} groups", failed.len());
+    };
+    assert_eq!(
+        (&group.on, group.accounts.as_slice()),
+        (&None, &["github[a]".to_owned()][..])
+    );
+    assert_eq!(logs, ["ERROR github[a]: could not be built: no token"]);
 }
 
 /// Every setting a secret is read from is one an operator can use, so a "missing X"

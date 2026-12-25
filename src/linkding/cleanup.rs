@@ -790,7 +790,7 @@ impl LinkdingClient {
         let query = page_query(0, WHOLE_LISTING);
         let assets = self.read(&endpoint, &query, |raw| {
             let page: AssetPage = serde_json::from_value(raw)
-                .with_context(|| format!("parsing the assets linkding {endpoint} listed"))?;
+                .with_context(|| format!("parsing the assets {endpoint} listed"))?;
             Ok(page.results)
         });
         // A bookmark that is gone has none to lose.

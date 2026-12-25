@@ -2,7 +2,9 @@
 //! stem its files are named by. Built through [`SourceAccount`] as `sync` jobs are, so
 //! account selection and the secret ladder match, with Pinboard and linkding as more targets.
 
-use anyhow::{bail, Result};
+use std::future::Future;
+
+use anyhow::{bail, Context, Result};
 use log::warn;
 
 use super::{
@@ -18,6 +20,9 @@ use crate::config::{
 use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
 use crate::linkding::LinkdingClient;
+use crate::log_context::{
+    expect_destination, naming_destination, naming_destination_sync, naming_source,
+};
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -29,6 +34,17 @@ pub struct BackupJob {
     pub hook: Option<String>,
 }
 
+impl BackupJob {
+    /// Run `work`, whose log lines are about this job's source account or destination.
+    pub async fn naming<T>(&self, work: impl Future<Output = T>) -> T {
+        if self.client.is_destination() {
+            naming_destination(&self.label, work).await
+        } else {
+            naming_source(&self.label, work).await
+        }
+    }
+}
+
 /// A backup target's client: a destination is no `Source`, so it can't join `SourceClient`.
 pub enum BackupClient {
     /// Boxed: a `SourceClient` is several times a `DestinationClient`'s size.
@@ -37,8 +53,20 @@ pub enum BackupClient {
     Linkding(LinkdingClient),
 }
 
+impl BackupClient {
+    const fn is_destination(&self) -> bool {
+        match self {
+            Self::Source(_) => false,
+            Self::Destination(_) | Self::Linkding(_) => true,
+        }
+    }
+}
+
 impl BackupSource for BackupClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
+        if self.is_destination() {
+            expect_destination();
+        }
         match self {
             Self::Source(c) => c.dump().await,
             Self::Destination(c) => c.dump().await,
@@ -108,10 +136,12 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let destinations =
                 Destination::select_pinboard(config, args.account.as_deref(), token_flag)?;
             let Built { targets, skipped } = match destinations.as_slice() {
-                [only] => Built::one(build_destination_backup_job(
-                    only,
-                    only.client(TokenFlag::Taken(token_flag)),
-                )?),
+                [only] => Built::one(
+                    build_destination_backup_job(only, |each| {
+                        each.client(TokenFlag::Taken(token_flag))
+                    })
+                    .with_context(|| only.label())?,
+                ),
                 several => build_destination_backup_jobs(several, |each| {
                     each.client(TokenFlag::Taken(token_flag))
                 }),
@@ -136,7 +166,9 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let Built { targets, skipped } = match (entries.as_slice(), args.account) {
                 ([], Some(name)) => bail!("no linkding account named '{name}' configured"),
                 ([], None) => bail!("no `[[linkding]]` entry is configured"),
-                ([only], _) => Built::one(build_linkding_backup_job(only, config)?),
+                ([only], _) => Built::one(
+                    build_linkding_backup_job(only, config).with_context(|| only.label())?,
+                ),
                 (several, _) => build_linkding_backup_jobs(several, config),
             };
             Ok(BackupPlan {
@@ -198,7 +230,7 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     // Never silent: an unprovisioned sops secret would quietly drop an account from a
     // nightly run that still exits 0. A failed target makes the manifest incomplete.
     for target in &built.skipped {
-        warn!("backup --all: {} is NOT in this snapshot", target.label);
+        warn!("{}: NOT in this `backup --all` snapshot", target.label);
     }
     plan.jobs.extend(built.targets);
     plan.skipped.extend(built.skipped);
@@ -255,7 +287,7 @@ fn build_destination_backup_jobs(
 ) -> Built<BackupJob> {
     let mut built = Built::none();
     for destination in destinations {
-        match build_destination_backup_job(destination, client_of(destination)) {
+        match build_destination_backup_job(destination, &client_of) {
             Ok(job) => built.targets.push(job),
             Err(reason) => built.skipped.push(SkippedTarget {
                 label: destination.label(),
@@ -282,22 +314,27 @@ fn build_linkding_backup_jobs(entries: &[&LinkdingAccount], config: &Config) -> 
 }
 
 fn build_linkding_backup_job(entry: &LinkdingAccount, config: &Config) -> Result<BackupJob> {
+    let label = entry.label();
+    let new_client = || LinkdingClient::new(entry, &config.defaults.linkding);
+    let client = naming_destination_sync(&label, new_client)?;
     Ok(BackupJob {
-        client: BackupClient::Linkding(LinkdingClient::new(entry, &config.defaults.linkding)?),
+        client: BackupClient::Linkding(client),
         stem: entry.backup_stem(),
-        label: entry.label(),
+        label,
         hook: None,
     })
 }
 
 fn build_destination_backup_job(
     destination: &Destination,
-    client: Result<DestinationClient>,
+    client_of: impl Fn(&Destination) -> Result<DestinationClient>,
 ) -> Result<BackupJob> {
+    let label = destination.label();
+    let client = naming_destination_sync(&label, || client_of(destination))?;
     Ok(BackupJob {
-        client: BackupClient::Destination(client?),
+        client: BackupClient::Destination(client),
         stem: destination.backup_stem(),
-        label: destination.label(),
+        label,
         hook: None,
     })
 }
@@ -306,6 +343,7 @@ fn build_destination_backup_job(
 mod tests {
     use super::*;
     use crate::cli::OutFlag;
+    use crate::log_context::expect_source;
     use crate::secrets::FakeSecretEnv;
 
     fn backup_all() -> BackupCmd {
@@ -335,6 +373,25 @@ mod tests {
         };
         let plan = build_backup_plan(backup_all(), &config).expect("plans");
         assert_eq!(plan.jobs[0].hook.as_deref(), Some("env-hook"));
+    }
+
+    #[tokio::test]
+    async fn a_job_names_its_account_as_the_source_or_destination_it_is() {
+        let config = Config::parse(
+            "[[reddit]]\nusername = \"alice\"\ncookie = \"reddit_session=x\"\n\
+             [[pinboard]]\ntoken = \"a:x\"\n\
+             [[linkding]]\nurl = \"http://127.0.0.1:1\"\ntoken = \"x\"\n",
+        )
+        .unwrap();
+        let plan = build_backup_plan(backup_all(), &config).expect("plans");
+        assert_eq!(plan.jobs.len(), 3);
+        for job in &plan.jobs {
+            let expect = match job.client {
+                BackupClient::Source(_) => expect_source,
+                BackupClient::Destination(_) | BackupClient::Linkding(_) => expect_destination,
+            };
+            job.naming(async { expect() }).await;
+        }
     }
 
     /// A source account that could not be built still makes it a run with sources, so a

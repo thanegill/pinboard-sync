@@ -143,7 +143,7 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         if let Some(marker_id) = hn_link_marker_id(&bookmark.note) {
             if marker_id != url_id {
                 debug!(
-                    "cleanup HN: leaving {} unchanged; its note's HN Link marker \
+                    "leaving {} unchanged; its note's HN Link marker \
                      references item {marker_id}, not the URL's item {url_id} (meta-post)",
                     bookmark.url
                 );

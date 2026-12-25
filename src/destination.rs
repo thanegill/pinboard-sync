@@ -13,8 +13,11 @@ use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
     AddError, AddOutcome, Bookmark, BookmarkStore, TooLongToSend, UpdateOutcome, WriteOutcome,
 };
-use crate::config::{Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults};
+use crate::config::{
+    account_label, Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults,
+};
 use crate::linkding::LinkdingClient;
+use crate::log_context;
 use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::DestinationTiers;
@@ -190,9 +193,7 @@ impl<'a> Destination<'a> {
 
     /// The label in logs: `pinboard[main]`, or `pinboard` with no name.
     pub fn label(&self) -> String {
-        let kind = self.kind();
-        self.own_name()
-            .map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
+        account_label(self.kind(), self.own_name())
     }
 
     /// The backup file name stem: `pinboard-main`, or `pinboard` with no name.
@@ -252,18 +253,14 @@ impl<'a> Destination<'a> {
     }
 
     /// Its client and bookmarks, read once for the whole run: `posts/all` is Pinboard's
-    /// most rate-limited call.
+    /// most rate-limited call. Called within [`crate::log_context`], which names it.
     pub async fn open(&self, flag: TokenFlag<'_>) -> Result<OpenDestination> {
-        let label = self.label();
         let client = self.client(flag)?;
-        debug!("{label}: fetching existing bookmarks");
-        let bookmarks = client
-            .all()
-            .await
-            .with_context(|| format!("listing the bookmarks of {label}"))?;
-        info!("{label}: {} existing bookmark(s)", bookmarks.len());
+        debug!("fetching existing bookmarks");
+        let bookmarks = client.all().await.context("listing its bookmarks")?;
+        info!("{} existing bookmark(s)", bookmarks.len());
         Ok(OpenDestination {
-            label,
+            label: self.label(),
             tiers: self.tiers(),
             client,
             bookmarks,
@@ -303,6 +300,7 @@ fn only_by_id<T>() -> Result<T> {
 impl DestinationClient {
     /// Every bookmark the destination holds.
     pub async fn all(&self) -> Result<Vec<Bookmark>> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.all().await,
             Self::Linkding(c) => c.all().await,
@@ -312,6 +310,7 @@ impl DestinationClient {
 
 impl BackupSource for DestinationClient {
     async fn dump(&self) -> Result<BackupDump, SourceError> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.dump().await,
             Self::Linkding(c) => c.dump().await,
@@ -325,6 +324,7 @@ impl BackupSource for DestinationClient {
 )]
 impl BookmarkStore for DestinationClient {
     async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.add(b).await,
             Self::Linkding(c) => c.add(b).await,
@@ -332,6 +332,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.update(b).await,
             Self::Linkding(_) => only_by_id(),
@@ -339,6 +340,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn delete(&self, url: &Url) -> Result<()> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.delete(url).await,
             Self::Linkding(_) => only_by_id(),
@@ -346,6 +348,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.apply_update(update, old_url).await,
             Self::Linkding(c) => c.merge(update, old_url.as_slice()).await,
@@ -353,6 +356,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.apply_merge(update, old_urls).await,
             Self::Linkding(c) => c.merge(update, old_urls).await,
@@ -360,6 +364,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.apply_absorb(target, old_urls).await,
             Self::Linkding(c) => c.absorb(target, old_urls).await,
@@ -414,6 +419,7 @@ impl BookmarkStore for DestinationClient {
         into: &Url,
         target: &Url,
     ) -> Result<Option<String>> {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.absorb_objection(url, into, target).await,
             Self::Linkding(c) => c.absorb_objection(url, into, target).await,
@@ -421,6 +427,7 @@ impl BookmarkStore for DestinationClient {
     }
 
     async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {
+        log_context::expect_destination();
         match self {
             Self::Pinboard(c) => c.planned_tags(stored, planned).await,
             Self::Linkding(c) => c.planned_tags(stored, planned).await,
@@ -666,7 +673,8 @@ mod tests {
             });
             let view = AccountView::new(bookmarks.to_vec());
             let store = CleanupStore::new(&client, view, WriteMode::DryRun);
-            let outcome = run_pass(&store, &bookmarks, "test", NO_DATING, &ToOneUrl).await;
+            let run = run_pass(&store, &bookmarks, "test", NO_DATING, &ToOneUrl);
+            let outcome = log_context::naming_destination("pinboard", run).await;
             let preview = outcome.preview.join("\n");
             assert_eq!(
                 preview.matches("absorb https").count(),
@@ -793,22 +801,6 @@ mod net_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// When it is the only destination, nothing else in the error says which it was.
-    #[tokio::test]
-    async fn a_destination_that_cannot_be_read_is_named() {
-        let server = MockServer::start().await;
-        let config = Config::parse(&format!(
-            "[[linkding]]\nname = \"home\"\nurl = \"{}\"\ntoken = \"t\"\n",
-            server.uri()
-        ))
-        .unwrap();
-        let opened = Destination::all(&config)[0].open(TokenFlag::NotTaken).await;
-        assert_eq!(
-            opened.err().unwrap().to_string(),
-            "listing the bookmarks of linkding[home]"
-        );
-    }
-
     /// Every forward reaches the Pinboard client, whose own tests cover what each does.
     #[tokio::test]
     async fn pinboard_calls_reach_the_client() {
@@ -831,29 +823,32 @@ mod net_tests {
         );
         let stored = stored_at("https://example.com/");
 
-        assert_eq!(destination.all().await.unwrap().len(), 1);
-        assert_eq!(destination.dump().await.unwrap().raw[0].body, posts);
-        destination.add(&stored).await.unwrap();
-        assert_eq!(
-            destination.update(&stored).await.unwrap(),
-            UpdateOutcome::Written
-        );
-        destination.delete(&stored.url).await.unwrap();
+        log_context::naming_destination("pinboard", async {
+            assert_eq!(destination.all().await.unwrap().len(), 1);
+            assert_eq!(destination.dump().await.unwrap().raw[0].body, posts);
+            destination.add(&stored).await.unwrap();
+            assert_eq!(
+                destination.update(&stored).await.unwrap(),
+                UpdateOutcome::Written
+            );
+            destination.delete(&stored.url).await.unwrap();
 
-        let long = Bookmark {
-            note: "a long note ".repeat(800),
-            ..stored.clone()
-        };
-        let fitted = destination.fit(long.clone());
-        assert!(fitted.note.len() < long.note.len());
-        let kept = destination.kept_of_cut(&fitted.note).unwrap();
-        assert!(!kept.is_empty() && long.note.starts_with(kept));
-        let unsendable = stored_at(&format!("https://example.com/{}", "a".repeat(10_000)));
-        assert!(destination.can_write(&unsendable).is_err());
-        assert!(destination.add(&unsendable).await.is_err());
-        assert_eq!(
-            destination.update(&unsendable).await.unwrap(),
-            UpdateOutcome::TooLong
-        );
+            let long = Bookmark {
+                note: "a long note ".repeat(800),
+                ..stored.clone()
+            };
+            let fitted = destination.fit(long.clone());
+            assert!(fitted.note.len() < long.note.len());
+            let kept = destination.kept_of_cut(&fitted.note).unwrap();
+            assert!(!kept.is_empty() && long.note.starts_with(kept));
+            let unsendable = stored_at(&format!("https://example.com/{}", "a".repeat(10_000)));
+            assert!(destination.can_write(&unsendable).is_err());
+            assert!(destination.add(&unsendable).await.is_err());
+            assert_eq!(
+                destination.update(&unsendable).await.unwrap(),
+                UpdateOutcome::TooLong
+            );
+        })
+        .await;
     }
 }

@@ -153,7 +153,7 @@ impl HackerNewsItem {
                     (parsed, key)
                 }
                 Err(e) => {
-                    warn!("skipping HN story with unparseable article URL {u}: {e}");
+                    warn!("skipping a story with unparseable article URL {u}: {e}");
                     return None;
                 }
             },

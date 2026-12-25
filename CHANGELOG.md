@@ -31,6 +31,13 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** setting one secret both inline and by `*_file` is an error.
 - **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
   secret you load with your own `LoadCredential`, give the original file's path instead.
+- Every log line about a destination or a source's account starts with its name, such as
+  `pinboard:` or `linkding[home]: github[work]:`.
+- A dry run's listing has the destination as a heading.
+- A failed run's last line names the accounts and destinations.
+- An account with no name is `github`, no longer `github[default]`, in the log and in the
+  `failed` list of a backup's manifest.
+- `doctor` prints `github[work]`, no longer `github [work]`.
 
 ### Removed
 

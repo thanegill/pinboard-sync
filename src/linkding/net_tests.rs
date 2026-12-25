@@ -6,6 +6,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::*;
 use crate::bookmark::{BookmarkStore, WriteMode};
+use crate::log_context::naming_destination;
 use crate::test_support::stored_at;
 
 fn client(server: &MockServer) -> LinkdingClient {
@@ -288,7 +289,7 @@ async fn an_unknown_shape_costs_only_the_normalized_half() {
     assert_eq!(raw_ids(&dump, PRIMARY_STREAM), [7]);
     let error = format!("{:#}", dump.records.unwrap_err());
     assert!(
-        error.starts_with("parsing linkding bookmark 7: ") && !error.contains("SECRET"),
+        error.starts_with("parsing bookmark 7: ") && !error.contains("SECRET"),
         "{error}"
     );
 }
@@ -488,16 +489,21 @@ async fn linkding_is_read_again_once_and_only_before_a_write() {
     });
 
     for (drafts, mode) in [(&[][..], WriteMode::Live), (&drafts, WriteMode::DryRun)] {
-        let tally = crate::sync::write_drafts(&store, drafts, mode).await;
+        let write = crate::sync::write_drafts(&store, drafts, mode);
+        let tally = naming_destination("linkding", write).await;
         assert_eq!((tally.written, tally.failed), (0, 0));
     }
     assert_eq!(reads(&server).await, 0);
 
     let [first, second] = &drafts;
-    store.add(&first.bookmark).await.unwrap();
+    naming_destination("linkding", store.add(&first.bookmark))
+        .await
+        .unwrap();
     let once = reads(&server).await;
     assert_ne!(once, 0);
-    store.add(&second.bookmark).await.unwrap();
+    naming_destination("linkding", store.add(&second.bookmark))
+        .await
+        .unwrap();
     assert_eq!(reads(&server).await, once);
     assert_eq!(writes(&server).await.len(), 2);
 }

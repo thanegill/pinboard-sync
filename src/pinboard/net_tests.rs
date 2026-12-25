@@ -108,7 +108,7 @@ async fn debug_logged_body_is_whole_escaped_and_has_no_token() {
     let [line] = body_lines.as_slice() else {
         panic!("expected one body line, got {logs:?}");
     };
-    assert!(line.starts_with("DEBUG Pinboard "), "{line}");
+    assert!(line.starts_with("DEBUG http://"), "{line}");
     assert!(line.contains("auth_token=[redacted]"), "{line}");
     assert!(line.contains(ERROR_PAGE_TAIL), "body cut: {line}");
     assert!(!line.contains('\n'), "not escaped: {line}");
@@ -127,7 +127,7 @@ async fn status_error_quotes_a_capped_one_line_excerpt() {
     let err = client(&server).all().await.unwrap_err();
     assert_quotes_capped_excerpt(
         &err.to_string(),
-        &format!("Pinboard {}/posts/all returned 404 Not Found", server.uri()),
+        &format!("{}/posts/all returned 404 Not Found", server.uri()),
     );
 }
 
@@ -254,7 +254,7 @@ async fn an_add_refused_on_a_retry_may_have_written_its_cut_note() {
     assert!(
         crate::test_support::warnings(&logs)
             .iter()
-            .any(|log| log.starts_with("WARN note trimmed to fit the request URL")),
+            .any(|log| log.starts_with("WARN note trimmed to fit Pinboard's request URL")),
         "{logs:?}"
     );
 }
@@ -348,7 +348,7 @@ async fn add_retries_after_414_then_succeeds() {
     assert_eq!(
         crate::test_support::warnings(&logs),
         [format!(
-            "WARN note trimmed to fit the request URL for https://old.reddit.com/r/x/: {} \
+            "WARN note trimmed to fit Pinboard's request URL for https://old.reddit.com/r/x/: {} \
              bytes -> {}",
             long.note.len(),
             sent[1].len()
@@ -757,7 +757,7 @@ mod between_the_budget_and_the_limit {
         assert_eq!(
             crate::test_support::warnings(&logs)[0],
             format!(
-                "WARN skipping cleanup write to {url} from {url}: too long for Pinboard even \
+                "WARN skipping cleanup write to {url} from {url}: too long for Pinboard's request URL even \
                  with no note ({} bytes without the note, over the 8201-byte limit)",
                 client.sent_without_note(&retagged),
                 url = stored.url
@@ -773,7 +773,8 @@ mod between_the_budget_and_the_limit {
             dry.preview,
             [
                 format!("[dry-run] {}", stored.url),
-                "          (refused: too long for Pinboard even with no note)".to_owned(),
+                "          (refused: too long for Pinboard's request URL even with no note)"
+                    .to_owned(),
             ]
         );
         let live = cleanup(&client, &stored, &retagged, WriteMode::Live).await;
@@ -809,7 +810,7 @@ async fn add_warns_a_note_none_of_which_fits_was_dropped() {
         assert_eq!(
             crate::test_support::warnings(&logs),
             [
-                "WARN note dropped to fit the request URL for https://old.reddit.com/r/x/: none \
+                "WARN note dropped to fit Pinboard's request URL for https://old.reddit.com/r/x/: none \
               of its 12 bytes fit"
             ]
         );
@@ -850,7 +851,7 @@ async fn add_errors_on_non_done_result() {
     let err = leak_client(&server).add(&post()).await.unwrap_err();
     assert_eq!(
         err.to_string(),
-        "Pinboard posts/add failed: missing url for [redacted]"
+        "posts/add failed: missing url for [redacted]"
     );
 }
 

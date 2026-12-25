@@ -4,20 +4,26 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
-use log::{info, warn};
+use log::info;
 
-use crate::bookmark::{AccountState, AccountView, BookmarkStore, CleanupStore, WriteMode};
+use crate::bookmark::{
+    AccountState, AccountView, Bookmark, BookmarkStore, CleanupStore, WriteMode,
+};
 use crate::cli::{BackupCmd, CleanupCmd, CleanupSource, DateFlags, SyncCmd, SyncSource};
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
-use crate::destination::{Destination, OpenDestination, TokenFlag};
+use crate::destination::{Destination, DestinationClient, OpenDestination, TokenFlag};
 use crate::github::{GitHubClient, GitHubConfig, Lookups};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
 use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
 use crate::jobs::backup_jobs::{build_backup_plan, BackupJob};
 use crate::jobs::{
-    build_all_jobs, build_jobs, AllRun, RepeatWith, Selection, SkippedTarget, SourceAccount,
-    SyncJob, SyncOverrides,
+    build_all_jobs, build_jobs, source_label, AllRun, RepeatWith, Selection, SkippedTarget,
+    SourceAccount, SyncJob, SyncOverrides,
+};
+use crate::log_context::{
+    expect_source, naming_destination, naming_destination_sync, naming_source, naming_source_sync,
+    on_destination,
 };
 use crate::reddit::cleanup::RedditCleanupOverrides;
 use crate::reddit::model::RedditConfig;
@@ -62,7 +68,7 @@ async fn sync_to(
     mut run: AllRun,
     mode: WriteMode,
 ) -> Result<()> {
-    let opened = futures::future::join_all(destinations.iter().map(|d| open(d))).await;
+    let opened = futures::future::join_all(destinations.iter().map(|d| read(d, &open))).await;
     let mut readable = Vec::new();
     for (destination, result) in destinations.iter().zip(opened) {
         readable.extend(reachable(
@@ -76,6 +82,14 @@ async fn sync_to(
         return run.finish();
     }
     run_sync_jobs(jobs, run, &readable, mode).await
+}
+
+/// Read `destination` with `open`, naming it in what that logs and in its error.
+async fn read(
+    destination: &Destination<'_>,
+    open: impl AsyncFn(&Destination) -> Result<OpenDestination>,
+) -> Result<OpenDestination> {
+    on_destination(&destination.label(), open(destination)).await
 }
 
 /// An `opened` destination, or `None` for one that couldn't be read, which `run` reports at
@@ -175,34 +189,35 @@ async fn run_sync_jobs(
         match result {
             Ok(drafts) => per_job.push((job, drafts)),
             Err(e) => {
-                warn!("{}: fetch failed", job.label);
-                run.record(Err(handle_source_err(e, job.hook.as_deref())));
+                let hook = job.hook.as_deref();
+                let error = naming_source_sync(&job.label, || handle_source_err(e, hook))
+                    .context(job.label.clone());
+                run.record(&job.label, Err(error));
             }
         }
     }
 
     for destination in destinations {
-        let new = per_job
-            .iter()
-            .map(|(job, drafts)| new_drafts(job, drafts, destination, now))
-            .collect();
-        let merged = sync::merge_deduped(new);
-        info!(
-            "{}: {} new bookmark(s) to write{}",
-            destination.label,
-            merged.len(),
-            if mode.is_dry_run() { " (dry run)" } else { "" }
-        );
-        print_heading(mode, destinations.len(), &destination.label);
-        let outcome = sync::write_drafts(&destination.client, &merged, mode).await;
-        if !mode.is_dry_run() {
+        let write = async {
+            let new = per_job
+                .iter()
+                .map(|(job, drafts)| new_drafts(job, drafts, destination, now))
+                .collect();
+            let merged = sync::merge_deduped(new);
             info!(
-                "{}: wrote {}, failed {}",
-                destination.label, outcome.written, outcome.failed
+                "{} new bookmark(s) to write{}",
+                merged.len(),
+                if mode.is_dry_run() { " (dry run)" } else { "" }
             );
-        }
-        run.record_write_failures(outcome.failed);
-        run.record_left_unwritten(outcome.left);
+            print_heading(mode, &destination.label);
+            let outcome = sync::write_drafts(&destination.client, &merged, mode).await;
+            if !mode.is_dry_run() {
+                info!("wrote {}, failed {}", outcome.written, outcome.failed);
+            }
+            outcome
+        };
+        let outcome = naming_destination(&destination.label, write).await;
+        run.record_unwritten(&destination.label, outcome.failed, outcome.left);
         if outcome.tried_once + outcome.left > 0 {
             let repeat_with = |job: &SyncJob| {
                 let settings = job.settings.on(&destination.tiers).job_settings();
@@ -235,13 +250,9 @@ fn new_drafts(
         &settings,
         now,
     );
-    info!(
-        "{}: fetched {}, {} new to {} after dedup",
-        job.label,
-        drafts.len(),
-        new.len(),
-        destination.label
-    );
+    naming_source_sync(&job.label, || {
+        info!("fetched {}, {} new after dedup", drafts.len(), new.len());
+    });
     new
 }
 
@@ -273,8 +284,14 @@ async fn back_up(
     // Sequential, unlike `sync`: writes are local, so concurrency only adds API pressure
     // and interleaves the dry-run output.
     for job in &jobs {
-        info!("{}: backing up", job.label);
-        match backup::run_job(&job.client, &job.stem, dir, mode).await {
+        let work = async {
+            info!("backing up");
+            backup::run_job(&job.client, &job.stem, dir, mode)
+                .await
+                .map_err(|e| handle_source_err(e, job.hook.as_deref()))
+        };
+        let result = job.naming(work).await;
+        match result {
             Ok(outcome) => {
                 // Recorded even when untrustworthy: it replaced these files either way, and
                 // the merged manifest would keep the stale entries. The reason goes on each
@@ -286,13 +303,14 @@ async fn back_up(
                 removed.extend(outcome.removed);
                 if let Some(reason) = outcome.unusable {
                     failed.push(job.label.clone());
-                    run.record(Err(anyhow!("backing up {}: {reason}", job.label)));
+                    let error = anyhow!("{}: backing up: {reason}", job.label);
+                    run.record(&job.label, Err(error));
                 }
             }
             Err(e) => {
                 failed.push(job.label.clone());
-                run.record(Err(handle_source_err(e, job.hook.as_deref())
-                    .context(format!("backing up {}", job.label))));
+                let error = e.context(format!("{}: backing up", job.label));
+                run.record(&job.label, Err(error));
             }
         }
     }
@@ -418,31 +436,31 @@ async fn run_cleanup_all(
     let lookups = Lookups::default();
     let built = [
         github.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 GitHubCleanup::build(account, None, dates, config, &lookups)
                     .map(CleanupPass::GitHub)
-            })
+            });
+            (target.label(), cleanup)
         }),
         reddit.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 RedditCleanup::build(account, RedditCleanupOverrides::default(), dates, config)
                     .map(CleanupPass::Reddit)
-            })
+            });
+            (target.label(), cleanup)
         }),
         hackernews.map(|target| {
-            target.build(config, |account, dates| {
+            let cleanup = target.build(config, |account, dates| {
                 HackerNewsCleanup::build(account, HackerNewsCleanupOverrides::default(), dates)
                     .map(CleanupPass::HackerNews)
-            })
+            });
+            (target.label(), cleanup)
         }),
     ];
     let mut run = AllRun::default();
     let mut cleanups = Vec::new();
-    for cleanup in built.into_iter().flatten() {
-        match cleanup {
-            Ok(cleanup) => cleanups.push(cleanup),
-            Err(e) => run.record(Err(e)),
-        }
+    for (label, cleanup) in built.into_iter().flatten() {
+        run.record(&label, cleanup.map(|cleanup| cleanups.push(cleanup)));
     }
     let open = async |destination: &Destination| destination.open(TokenFlag::NotTaken).await;
     clean_up_all(destinations, open, &cleanups, run, mode).await
@@ -461,27 +479,39 @@ async fn clean_up_all(
         return run.finish();
     }
     for (index, destination) in destinations.iter().enumerate() {
-        let opened = open(destination).await;
+        let opened = read(destination, &open).await;
         let Some(open) = reachable(opened, destination, destinations.len(), &mut run)? else {
             continue;
         };
-        // One view for all the passes: each plans against what the one before left.
-        let store = CleanupStore::new(&open.client, AccountView::new(open.bookmarks), mode);
-        print_heading(mode, destinations.len(), &open.label);
+        // One store for all the passes: each plans against what the one before left.
+        let store = start_cleanup(&open.client, &open.label, open.bookmarks, mode);
         for cleanup in cleanups {
             // The pass it gave up in has failed the run already.
             if store.has_given_up() {
                 break;
             }
-            run.record(cleanup.run(index, &open.label, &store).await);
+            let result = cleanup.run(index, &open.label, &store).await;
+            run.record_on(Some(&open.label), &cleanup.label, result);
         }
     }
     run.finish()
 }
 
-/// Name the destination a dry run's lines are about, when it covers several.
-fn print_heading(mode: WriteMode, selected: usize, label: &str) {
-    if mode.is_dry_run() && selected > 1 {
+/// The store for the cleanup passes over the destination `label`, which holds `bookmarks`.
+fn start_cleanup<'a>(
+    client: &'a DestinationClient,
+    label: &str,
+    bookmarks: Vec<Bookmark>,
+    mode: WriteMode,
+) -> CleanupStore<'a, DestinationClient> {
+    print_heading(mode, label);
+    let view = naming_destination_sync(label, || AccountView::new(bookmarks));
+    CleanupStore::new(client, view, mode)
+}
+
+/// Name the destination a dry run's lines are about.
+fn print_heading(mode: WriteMode, label: &str) {
+    if mode.is_dry_run() {
         outln!("{label}:");
     }
 }
@@ -496,17 +526,16 @@ async fn run_cleanup_source(
 ) -> Result<()> {
     let mut run = AllRun::default();
     for (index, destination) in destinations.iter().enumerate() {
-        let opened = open(destination).await;
+        let opened = read(destination, &open).await;
         let Some(open) = reachable(opened, destination, destinations.len(), &mut run)? else {
             continue;
         };
-        let store = CleanupStore::new(&open.client, AccountView::new(open.bookmarks), mode);
-        print_heading(mode, destinations.len(), &open.label);
+        let store = start_cleanup(&open.client, &open.label, open.bookmarks, mode);
         let result = cleanup.run(index, &open.label, &store).await;
         if destinations.len() == 1 {
             return result;
         }
-        run.record(result);
+        run.record_on(Some(&open.label), &cleanup.label, result);
     }
     run.finish()
 }
@@ -520,18 +549,26 @@ struct CleanupTarget<'a, A> {
 }
 
 impl<A: SourceAccount> CleanupTarget<'_, A> {
-    /// The pass for each destination, through `build_pass`.
+    fn label(&self) -> String {
+        source_label(self.account)
+    }
+
+    /// The pass for each destination, through `build_pass`, whose error names the account.
     fn build(
         &self,
         config: &Config,
         build_pass: impl Fn(Option<&A>, DateOpts) -> Result<CleanupPass>,
     ) -> Result<SourceCleanup> {
-        let passes = self
-            .dates
-            .iter()
-            .map(|dates| build_pass(self.account, *dates))
-            .collect::<Result<_>>()?;
+        let label = self.label();
+        let build_all = || {
+            self.dates
+                .iter()
+                .map(|dates| build_pass(self.account, *dates))
+                .collect::<Result<_>>()
+        };
+        let passes = naming_source_sync(&label, build_all).with_context(|| label.clone())?;
         Ok(SourceCleanup {
+            label,
             hook: HookOnce::new(cleanup_hook(self.account, config)),
             passes,
         })
@@ -547,15 +584,12 @@ fn cleanup_target<'a, A: SourceAccount>(
     config: &Config,
 ) -> Result<CleanupTarget<'a, A>> {
     let tiers = SourceTiers::new(flags.into(), account, config);
+    let source = source_label(account);
     let dates = destinations
         .iter()
         .map(|destination| {
             let dates = tiers.on(&destination.tiers()).dates();
-            if destinations.len() > 1 {
-                dates.check_redating(&format!("{pass} on {}", destination.label()))?;
-            } else {
-                dates.check_redating(pass)?;
-            }
+            dates.check_redating(&format!("{}: {source}: {pass}", destination.label()))?;
             Ok(dates.opts())
         })
         .collect::<Result<_>>()?;
@@ -584,33 +618,45 @@ fn cleanup_all_target<'a, A: SourceAccount>(
     let Some(account) = A::configured(config).first() else {
         return Ok(None);
     };
-    let pass = format!("`cleanup --all` ({} pass)", A::SOURCE);
-    cleanup_target(&pass, Some(account), flags, destinations, config).map(Some)
+    cleanup_target(
+        "`cleanup --all`",
+        Some(account),
+        flags,
+        destinations,
+        config,
+    )
+    .map(Some)
 }
 
 /// One source's cleanup, ready to run: a pass per destination, in the run's order, whose
 /// settings can differ, and one hook for them all.
 struct SourceCleanup {
+    /// [`source_label`] of the account it runs as.
+    label: String,
     hook: HookOnce,
     passes: Vec<CleanupPass>,
 }
 
 impl SourceCleanup {
-    /// Run the pass of the run's destination number `index`, named `label`, over its `store`.
+    /// Run the pass of the run's destination number `index`, named `on`, over its `store`.
     async fn run<S: BookmarkStore + AccountState>(
         &self,
         index: usize,
-        label: &str,
+        on: &str,
         store: &S,
     ) -> Result<()> {
-        let pass = self
-            .passes
+        let Self {
+            label,
+            hook,
+            passes,
+        } = self;
+        let pass = passes
             .get(index)
-            .with_context(|| format!("no cleanup pass for {label}"))?;
-        pass.run(store).await.map_err(|e| {
-            self.hook
-                .handle_source_err(e)
-                .context(format!("cleaning up {label}"))
+            .with_context(|| format!("no cleanup pass for {on}"))?;
+        let run = naming_destination(on, naming_source(label, pass.run(store)));
+        run.await.map_err(|e| {
+            naming_source_sync(label, || hook.handle_source_err(e))
+                .context(format!("{on}: {label}: cleaning up"))
         })
     }
 }
@@ -624,6 +670,7 @@ enum CleanupPass {
 
 impl CleanupPass {
     async fn run<S: BookmarkStore + AccountState>(&self, store: &S) -> Result<(), SourceError> {
+        expect_source();
         match self {
             Self::GitHub(pass) => pass.run(store).await,
             Self::Reddit(pass) => pass.run(store).await,

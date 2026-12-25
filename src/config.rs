@@ -935,7 +935,6 @@ impl From<&HackerNewsAccount> for HackerNewsConfig {
 impl PinboardAccount {
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -957,7 +956,6 @@ impl LinkdingAccount {
 
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -970,10 +968,7 @@ impl LinkdingAccount {
 
     /// The label in logs: `linkding[home]`, or `linkding` with no name.
     pub fn label(&self) -> String {
-        self.name.as_ref().map_or_else(
-            || Self::KIND.to_owned(),
-            |name| format!("{}[{name}]", Self::KIND),
-        )
+        account_label(Self::KIND, self.name.as_deref())
     }
 
     /// The backup file name stem: `linkding-home`, or `linkding` with no name.
@@ -988,7 +983,6 @@ impl LinkdingAccount {
 impl RedditAccount {
     pub fn username_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.username.as_deref(),
             env: self.username_env.as_deref(),
             file: self.username_file.as_deref(),
@@ -997,7 +991,6 @@ impl RedditAccount {
 
     pub fn cookie_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.cookie.as_deref(),
             env: self.cookie_env.as_deref(),
             file: self.cookie_file.as_deref(),
@@ -1008,7 +1001,6 @@ impl RedditAccount {
 impl GitHubAccount {
     pub fn token_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.token.as_deref(),
             env: self.token_env.as_deref(),
             file: self.token_file.as_deref(),
@@ -1019,7 +1011,6 @@ impl GitHubAccount {
 impl HackerNewsAccount {
     pub fn username_setting(&self) -> SecretSetting<'_> {
         SecretSetting {
-            account: self.name.as_deref(),
             inline: self.username.as_deref(),
             env: self.username_env.as_deref(),
             file: self.username_file.as_deref(),
@@ -1265,6 +1256,11 @@ impl PinboardDefaults {
     pub const fn settings(&self) -> WriteSettings {
         shared_settings!(self)
     }
+}
+
+/// What messages call an entry of `kind`: `kind[name]`, or `kind` with no name.
+pub fn account_label(kind: &str, name: Option<&str>) -> String {
+    name.map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
 }
 
 /// One source's account type: where its accounts and defaults live, and the settings every

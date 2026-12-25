@@ -6,7 +6,7 @@ pub mod backup_jobs;
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use log::error;
 use url::Url;
 
@@ -17,6 +17,7 @@ use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccoun
 use crate::destination::OpenDestination;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
+use crate::log_context::{expect_source, naming_source, naming_source_sync};
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
 use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretSpec};
@@ -68,12 +69,10 @@ pub fn build_every<A: SourceAccount, T>(
 ) -> Built<T> {
     let mut every = Built::none();
     for account in A::configured(config) {
-        match build(Some(account), overrides, config) {
+        let label = source_label(Some(account));
+        match naming_source_sync(&label, || build(Some(account), overrides, config)) {
             Ok(target) => every.targets.push(target),
-            Err(reason) => every.skipped.push(SkippedTarget {
-                label: job_label(Some(account)),
-                reason,
-            }),
+            Err(reason) => every.skipped.push(SkippedTarget { label, reason }),
         }
     }
     every
@@ -100,7 +99,10 @@ pub fn build_selected<A: SourceAccount, T>(
         }
         Selection::One(name) => {
             let account = config::select_account(accounts, name)?;
-            Ok(Built::one(build(account, overrides, config)?))
+            let label = source_label(account);
+            naming_source_sync(&label, || build(account, overrides, config))
+                .map(Built::one)
+                .context(label)
         }
     }
 }
@@ -173,7 +175,7 @@ impl SyncOverrides {
 /// each destination completes.
 pub struct SyncJob {
     pub client: SourceClient,
-    /// Human label for logs, e.g. `reddit[alice]`.
+    /// [`source_label`], for logs.
     pub label: String,
     pub hook: Option<String>,
     pub settings: SourceTiers,
@@ -192,24 +194,21 @@ impl SyncJob {
             .iter()
             .all(|destination| self.settings.on(&destination.tiers).limit() == SyncLimit::Auto);
         if !incremental {
-            return self.client.fetch().await;
+            return naming_source(&self.label, self.client.fetch()).await;
         }
         let synced_keys = destinations
             .iter()
             .map(|destination| self.client.synced_keys(&destination.bookmarks))
             .reduce(|everywhere, keys| &everywhere & &keys)
             .unwrap_or_default();
-        self.client.fetch_incremental(&synced_keys).await
+        naming_source(&self.label, self.client.fetch_incremental(&synced_keys)).await
     }
 }
 
-/// `source[account]`, or `source[default]` for the implicit CLI account.
-fn job_label<A: SourceAccount>(account: Option<&A>) -> String {
-    format!(
-        "{}[{}]",
-        A::SOURCE,
-        account.and_then(|a| a.account_name()).unwrap_or("default")
-    )
+/// `reddit[alice]`, or `reddit` for an account with no name, as the implicit CLI one: what
+/// a destination's label is made like.
+pub fn source_label<A: config::Account>(account: Option<&A>) -> String {
+    config::account_label(A::SOURCE, account.and_then(A::account_name))
 }
 
 /// One of the source clients, behind the `Source` port so `--all` fetches them
@@ -222,6 +221,7 @@ pub enum SourceClient {
 
 impl Source for SourceClient {
     async fn fetch(&self) -> Result<Vec<BookmarkDraft>, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.fetch().await,
             Self::GitHub(c) => c.fetch().await,
@@ -233,6 +233,7 @@ impl Source for SourceClient {
         &self,
         synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.fetch_incremental(synced_keys).await,
             Self::GitHub(c) => c.fetch_incremental(synced_keys).await,
@@ -243,6 +244,7 @@ impl Source for SourceClient {
 
 impl BackupSource for SourceClient {
     async fn dump(&self) -> Result<backup::BackupDump, SourceError> {
+        expect_source();
         match self {
             Self::Reddit(c) => c.dump().await,
             Self::GitHub(c) => c.dump().await,
@@ -377,7 +379,7 @@ pub fn build_job<A: SourceAccount>(
 ) -> Result<SyncJob> {
     Ok(SyncJob {
         client: A::client(account, overrides, config)?,
-        label: job_label(account),
+        label: source_label(account),
         hook: A::hook(account, overrides.on_auth_failure.clone(), config),
         settings: SourceTiers::new((&overrides.flags).into(), account, config),
     })
@@ -387,14 +389,29 @@ pub fn build_job<A: SourceAccount>(
 /// end if any of them, or any bookmark write, did.
 #[derive(Default)]
 pub struct AllRun {
-    pub failed: usize,
+    pub failed: Vec<FailedAccounts>,
     /// The labels of the destinations that couldn't be read.
     pub unreachable: Vec<String>,
-    pub write_failed: usize,
-    pub left_unwritten: usize,
+    pub unwritten: Vec<Unwritten>,
     /// The limit to repeat the run with, if it left bookmarks that an `auto` one may not
     /// get to.
     pub repeat_with: Option<RepeatWith>,
+}
+
+/// The accounts that failed on one destination, by label.
+pub struct FailedAccounts {
+    /// Its label, or `None` where they failed whatever the destination: only a cleanup pass
+    /// is over one.
+    pub on: Option<String>,
+    pub accounts: Vec<String>,
+}
+
+/// The new bookmarks one destination didn't get.
+pub struct Unwritten {
+    pub label: String,
+    pub failed: usize,
+    /// Not tried, since the destination kept failing.
+    pub left: usize,
 }
 
 /// The greater covers the lesser, for a run whose sources had different limits.
@@ -405,60 +422,86 @@ pub enum RepeatWith {
 }
 
 impl AllRun {
-    pub fn record(&mut self, result: Result<()>) {
-        if let Err(e) = result {
-            error!("{e:#}");
-            self.failed += 1;
+    /// Record the `result` of the account `name`, whose error names it too, logging a failure.
+    pub fn record(&mut self, name: &str, result: Result<()>) {
+        self.record_on(None, name, result);
+    }
+
+    /// [`Self::record`] for a cleanup of the `destination`.
+    pub fn record_on(&mut self, destination: Option<&str>, name: &str, result: Result<()>) {
+        let Err(e) = result else {
+            return;
+        };
+        error!("{e:#}");
+        let mut groups = self.failed.iter_mut();
+        match groups.find(|group| group.on.as_deref() == destination) {
+            Some(group) => group.accounts.push(name.to_owned()),
+            None => self.failed.push(FailedAccounts {
+                on: destination.map(str::to_owned),
+                accounts: vec![name.to_owned()],
+            }),
         }
     }
 
-    /// Count each skipped target as failed, logged as `<label> <what>: <reason>`; returns
+    /// Count each skipped target as failed, logged as `<label>: <what>: <reason>`; returns
     /// the skipped labels.
     pub fn record_skipped(&mut self, skipped: Vec<SkippedTarget>, what: &str) -> Vec<String> {
         skipped
             .into_iter()
             .map(|target| {
-                self.record(Err(target
-                    .reason
-                    .context(format!("{} {what}", target.label))));
+                let reason = target.reason.context(format!("{}: {what}", target.label));
+                self.record(&target.label, Err(reason));
                 target.label
             })
             .collect()
     }
 
-    /// Record a destination left out of the run, logging why.
+    /// Record a destination left out of the run, logging `reason`, which names it.
     pub fn record_unreachable(&mut self, label: String, reason: &anyhow::Error) {
-        error!("{label}: {reason:#}");
+        error!("{reason:#}");
         self.unreachable.push(label);
     }
 
-    /// Count bookmarks that failed to write, already logged.
-    pub const fn record_write_failures(&mut self, count: usize) {
-        self.write_failed += count;
-    }
-
-    /// Count new bookmarks not tried, for a destination that kept failing, already logged.
-    pub const fn record_left_unwritten(&mut self, count: usize) {
-        self.left_unwritten += count;
+    /// Record what `label` didn't get, already logged.
+    pub fn record_unwritten(&mut self, label: &str, failed: usize, left: usize) {
+        if failed + left > 0 {
+            self.unwritten.push(Unwritten {
+                label: label.to_owned(),
+                failed,
+                left,
+            });
+        }
     }
 
     /// The run's verdict, naming every kind of failure it had.
     pub fn finish(self) -> Result<()> {
         let mut failures = Vec::new();
-        if self.failed > 0 {
-            failures.push(format!("{} account(s) failed", self.failed));
+        if !self.failed.is_empty() {
+            let count: usize = self.failed.iter().map(|group| group.accounts.len()).sum();
+            let groups: Vec<String> = self
+                .failed
+                .iter()
+                .map(|FailedAccounts { on, accounts }| {
+                    let on = on.as_ref().map(|label| format!(" on {label}"));
+                    format!("{}{}", accounts.join(", "), on.unwrap_or_default())
+                })
+                .collect();
+            failures.push(format!("{count} account(s) failed ({})", groups.join("; ")));
         }
         if !self.unreachable.is_empty() {
             failures.push(format!("couldn't read {}", self.unreachable.join(", ")));
         }
-        if self.write_failed > 0 {
-            failures.push(format!("{} bookmark(s) failed to write", self.write_failed));
-        }
-        if self.left_unwritten > 0 {
-            failures.push(format!(
-                "{} more bookmark(s) not written",
-                self.left_unwritten
-            ));
+        for Unwritten {
+            label,
+            failed,
+            left,
+        } in &self.unwritten
+        {
+            let failure = format!("{label}: {failed} bookmark(s) failed to write");
+            failures.push(match left {
+                0 => failure,
+                left => format!("{failure}, {left} more not written"),
+            });
         }
         if failures.is_empty() {
             return Ok(());

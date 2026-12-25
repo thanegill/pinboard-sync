@@ -123,18 +123,18 @@ impl AlgoliaClient {
             let hits_per_page = chunk.len().to_string();
             let resp = self
                 .http
-                .send("hn algolia", || {
+                .send("Algolia", || {
                     self.http.get(&endpoint).query(&[
                         ("filters", filters.as_str()),
                         ("hitsPerPage", hits_per_page.as_str()),
                     ])
                 })
                 .await?;
-            let resp = algolia_success(resp, "hn algolia").await?;
-            let body = resp.text().await.context("reading hn algolia response")?;
+            let resp = algolia_success(resp, "Algolia").await?;
+            let body = resp.text().await.context("reading Algolia's response")?;
             sink.push(PRIMARY_STREAM, RawKind::Json, &body);
             let search: AlgoliaSearchResponse =
-                serde_json::from_str(&body).context("parsing hn algolia response")?;
+                serde_json::from_str(&body).context("parsing Algolia's response")?;
             let items = search
                 .hits
                 .into_iter()
@@ -152,7 +152,7 @@ impl AlgoliaClient {
         let endpoint = format!("{}/api/v1/search", self.base);
         let resp = self
             .http
-            .send("hn algolia url", || {
+            .send("Algolia's URL search", || {
                 self.http.get(&endpoint).query(&[
                     ("restrictSearchableAttributes", "url"),
                     ("query", url.as_str()),
@@ -160,9 +160,9 @@ impl AlgoliaClient {
                 ])
             })
             .await?;
-        let resp = algolia_success(resp, "hn algolia url search").await?;
+        let resp = algolia_success(resp, "Algolia's URL search").await?;
         let search: AlgoliaSearchResponse =
-            resp.json().await.context("parsing hn algolia response")?;
+            resp.json().await.context("parsing Algolia's response")?;
         let want = url_key(url);
         Ok(search.hits.into_iter().find_map(|h| {
             let hit_key = h
@@ -177,7 +177,7 @@ impl AlgoliaClient {
             id.parse()
                 .map_err(|NotHnItemId| {
                     warn!(
-                        "hn algolia url search for {url}: ignoring a hit with the non-numeric \
+                        "Algolia's URL search for {url}: ignoring a hit with the non-numeric \
                          objectID {id:?}"
                     );
                 })

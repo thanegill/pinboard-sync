@@ -19,6 +19,7 @@ mod http;
 mod jobs;
 mod keys;
 mod linkding;
+mod log_context;
 mod pinboard;
 mod preview;
 mod reddit;
@@ -100,8 +101,9 @@ fn exit_code(result: Result<()>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Initialize logging, written to stderr with a short `LEVEL message` format so stdout
-/// stays clean for generated output (dry-run listings, completions, man, config).
+/// Initialize logging, written to stderr as `LEVEL message`, the message after the labels
+/// of the destination and source it is about ([`log_context`]), so stdout stays clean for
+/// generated output (dry-run listings, completions, man, config).
 /// Verbosity escalates with repeated `-v`: info -> debug (`-v`) -> trace (`-vv`) -> trace
 /// for every crate, including dependencies (`-vvv`). `RUST_LOG` overrides the filter.
 fn init_logging(verbose: u8) {
@@ -109,7 +111,7 @@ fn init_logging(verbose: u8) {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or(default_filter(verbose)),
     )
-    .format(|buf, record| writeln!(buf, "{:5} {}", record.level(), record.args()))
+    .format(|buf, record| writeln!(buf, "{:5} {}", record.level(), log_context::line(record)))
     .init();
 }
 

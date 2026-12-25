@@ -2,14 +2,14 @@
 self:
 { pkgs, lib, ... }:
 let
-  # Stands in for api.github.com, so that `sync` has something to write.
-  githubCertificate =
-    pkgs.runCommand "github-certificate" { nativeBuildInputs = [ pkgs.openssl ]; }
-      ''
-        mkdir "$out"
-        openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj /CN=api.github.com \
-          -addext subjectAltName=DNS:api.github.com -keyout "$out/key.pem" -out "$out/cert.pem"
-      '';
+  # Stands in for api.github.com and api.pinboard.in, so that `sync` and `import` have
+  # something to write.
+  apiCertificate = pkgs.runCommand "api-certificate" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir "$out"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj /CN=api.github.com \
+      -addext subjectAltName=DNS:api.github.com,DNS:api.pinboard.in \
+          -keyout "$out/key.pem" -out "$out/cert.pem"
+  '';
   star = name: fields: {
     starred_at = "2015-06-07T08:09:10Z";
     repo = {
@@ -65,14 +65,17 @@ in
       };
     };
 
-    networking.hosts."127.0.0.1" = [ "api.github.com" ];
-    security.pki.certificateFiles = [ "${githubCertificate}/cert.pem" ];
+    networking.hosts."127.0.0.1" = [
+      "api.github.com"
+      "api.pinboard.in"
+    ];
+    security.pki.certificateFiles = [ "${apiCertificate}/cert.pem" ];
     services.nginx = {
       enable = true;
       virtualHosts."api.github.com" = {
         onlySSL = true;
-        sslCertificate = "${githubCertificate}/cert.pem";
-        sslCertificateKey = "${githubCertificate}/key.pem";
+        sslCertificate = "${apiCertificate}/cert.pem";
+        sslCertificateKey = "${apiCertificate}/key.pem";
         extraConfig = "default_type application/json;";
         locations = {
           "= /user/starred".alias = "${jsonFile "stars" stars}/stars";
@@ -82,6 +85,13 @@ in
           };
           "= /gists/starred".alias = "${jsonFile "gists" [ ]}/gists";
         };
+      };
+      virtualHosts."api.pinboard.in" = {
+        onlySSL = true;
+        sslCertificate = "${apiCertificate}/cert.pem";
+        sslCertificateKey = "${apiCertificate}/key.pem";
+        extraConfig = "default_type application/json;";
+        locations."= /v1/posts/all".alias = "/var/lib/pinboard/all.json";
       };
     };
   };
@@ -482,5 +492,161 @@ in
       with subtest("delete removes the bookmark, and again is a 404"):
           expect(204, "DELETE", f"{moved['id']}/")
           expect(404, "DELETE", f"{moved['id']}/")
+
+      with subtest("import copies Pinboard into linkding and changes nothing it holds"):
+          pinboard = [
+              {
+                  "href": "https://github.com/o/new",
+                  "description": "o/new",
+                  "extended": "<blockquote>A thing</blockquote>\n\n"
+                  "Project homepage: https://example.com/home",
+                  "tags": "github-star author:github:o lang:rust",
+                  "shared": "yes",
+              },
+              {
+                  "href": "https://example.com/import/plain",
+                  "description": "\u65e5\u672c <i>&</i> \u00e9t\u00e9",
+                  "extended": "<b>bold</b> *text*\r\n\r\nna\u00efve ",
+                  "tags": "Rust rust JS \u00e9t\u00e9 " + " ".join(f"t{i}" for i in range(100)),
+                  "toread": "yes",
+              },
+              {"href": "https://example.com/import/untitled", "extended": "long " * 20000},
+              {"href": "https://example.com/import/undated", "time": "", "description": "x"},
+              {"href": "https://example.com/import/future", "time": "2096-10-02T07:06:40Z"},
+              {"href": "https://example.com/import/private", "tags": ".mine", "shared": "yes"},
+              {"href": "https://EXAMPLE.com/import/held/?b=2&a=1", "description": "other"},
+              {"href": "https://example.com/import/archived", "description": "other"},
+              {"href": "https://example.com/import/twice", "description": "first"},
+              {"href": "https://example.com/import/twice/", "description": "second"},
+              {"href": "http://intranet/x", "description": "refused by linkding"},
+              {"href": "no url"},
+          ]
+          exported = [{"time": "2015-06-07T08:09:10Z", **bookmark} for bookmark in pinboard]
+          clear = shlex.join([
+              "linkding-manage", "shell", "-c",
+              "from bookmarks.models import Bookmark, Tag, UserProfile; "
+              "Bookmark.objects.all().delete(); Tag.objects.all().delete(); "
+              "UserProfile.objects.update(auto_tagging_rules=str())",
+          ])
+          config = (
+              '[[pinboard]]\ntoken = "synthetic:token"\n'
+              f'[[linkding]]\nurl = "{SERVER}"\ntoken = "{TOKEN}"\npublic = true\n'
+              '[[github]]\ntoken = "synthetic"\n'
+          )
+          machine.succeed(f"echo {shlex.quote(config)} > /tmp/config.toml")
+          IMPORT = f"{TOOL} import --from pinboard --to linkding"
+
+
+          def answer_from_pinboard(body: str) -> None:
+              machine.succeed(f"echo {shlex.quote(body)} > /var/lib/pinboard/all.json")
+
+
+          def summary(text: str) -> str:
+              return next(line for line in text.splitlines() if ": read " in line)
+
+
+          def restart() -> Any:
+              """linkding with two bookmarks alone, which every import must leave as they are."""
+              machine.succeed(clear)
+              mine = {"notes": "mine", "tag_names": ["mine"], "unread": True}
+              create("https://example.com/import/held?a=1&b=2", **mine)
+              create("https://example.com/import/archived/", is_archived=True, **mine)
+              return held()
+
+
+          machine.succeed("mkdir -p /var/lib/pinboard")
+          before = restart()
+          for broken in ["[]", json.dumps(exported)[:-2], "<html>"]:
+              answer_from_pinboard(broken)
+              machine.fail(IMPORT)
+              same(held(), before)
+
+          answer_from_pinboard(json.dumps(exported))
+          machine.succeed(f"{IMPORT} --dry-run")
+          same(held(), before)
+          report = machine.fail(f"{IMPORT} 2>&1")
+          expected = (
+              "read 12 from pinboard: 7 written, 2 already there (2 of them different), "
+              "1 left out as the same URL, 2 failed, 0 not tried; of the 7 written, "
+              "1 not shared for a private tag"
+          )
+          assert expected in summary(report), report
+          assert TOKEN not in report and "synthetic:token" not in report, report
+          for named in ["http://intranet/x", "no url", "import/twice/ is left out", "/undated has no"]:
+              assert named in report, f"{named} in {report}"
+
+          after = held()
+          same({url: after[url] for url in before}, before)
+          same(len(after), 9)
+          plain = after["https://example.com/import/plain"]
+          same(plain["title"], "\u65e5\u672c <i>&</i> \u00e9t\u00e9")
+          same(plain["notes"], "<b>bold</b> *text*\r\n\r\nna\u00efve")
+          same(plain["description"], "")
+          same(len(plain["tag_names"]), 103)
+          same(plain["date_added"], "2015-06-07T08:09:10Z")
+          same((plain["unread"], plain["shared"]), (True, False))
+          starred = after["https://github.com/o/new"]
+          same(starred["notes"], "> A thing\n\nProject homepage: https://example.com/home")
+          same(starred["tag_names"], ["author:github:o", "github-star", "lang:rust"])
+          same(starred["shared"], True)
+          private = after["https://example.com/import/private"]
+          same((private["tag_names"], private["shared"]), ([".mine"], False))
+          untitled = after["https://example.com/import/untitled"]
+          same((untitled["title"], untitled["notes"]), ("", ("long " * 20000).strip()))
+          same(after["https://example.com/import/future"]["date_added"], "2096-10-02T07:06:40Z")
+          same(after["https://example.com/import/twice"]["title"], "first")
+
+          report = machine.fail(f"{IMPORT} 2>&1")
+          assert "0 written, 9 already there (2 of them different), 1 left out" in summary(report), report
+          same(held(), after)
+
+      with subtest("sync and cleanup leave what an import copied alone"):
+          machine.succeed(f"{TOOL} sync --all --destination linkding")
+          synced = held()
+          same({url: synced[url] for url in after}, after)
+          same(
+              synced.keys() - after.keys(),
+              {f"https://github.com/o/{name}" for name in ["plain", "held", "archived"]},
+          )
+          machine.succeed(f"{TOOL} cleanup github --destination linkding")
+          same(held(), synced)
+
+      with subtest("import maps the fields as told, and cleanup undoes only what it warned of"):
+          before = restart()
+          # The refused ones aside, so that it succeeds.
+          answer_from_pinboard(json.dumps(exported[:-2]))
+          options = (
+              "--note-field description --public always --toread never --toread-tag later "
+              "--drop-tag github-star --rename-tag js=javascript --add-tag imported --date now"
+          )
+          report = machine.succeed(f"{IMPORT} {options} 2>&1")
+          assert "1 not shared for a private tag, 5 shared though private on Pinboard" in report, report
+          assert "will move there from `description` the notes" in report, report
+          assert "no longer knows the stars and gists" in report, report
+          after = held()
+          same({url: after[url] for url in before}, before)
+          same(len(after), 9)
+          plain = after["https://example.com/import/plain"]
+          same((plain["notes"], plain["description"][:4]), ("", "<b>b"))
+          same((plain["unread"], plain["shared"]), (False, True))
+          assert {"javascript", "later", "imported"} <= set(plain["tag_names"]), plain
+          assert "js" not in [tag.lower() for tag in plain["tag_names"]], plain
+          assert plain["date_added"] > "2025", plain
+          starred = after["https://github.com/o/new"]
+          same(starred["tag_names"], ["author:github:o", "imported", "lang:rust"])
+          same(after["https://example.com/import/private"]["shared"], False)
+
+          report = machine.succeed(f"{IMPORT} {options} 2>&1")
+          assert "0 written, 9 already there (2 of them different), 1 left out" in summary(report), report
+          same(held(), after)
+
+          machine.succeed(f"{TOOL} cleanup github --destination linkding")
+          cleaned = held()
+          same({url for url in after if after[url] != cleaned.get(url)}, {starred["url"]})
+          moved = {**starred, "notes": starred["description"], "description": ""}
+          same(
+              {**cleaned[starred["url"]], "date_modified": None}, {**moved, "date_modified": None}
+          )
+          same(cleaned.keys(), after.keys())
     '';
 }

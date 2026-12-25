@@ -348,11 +348,11 @@ fn resolve_backup_dir(flags: [Option<String>; 2], config: &Config) -> Result<Pat
 pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
     let mode = WriteMode::from(cmd.dry_run);
     let top_destination = cmd.destination.destination.take();
-    match (cmd.all, cmd.source) {
+    let (destinations, token_flag, cleanup, mode) = match (cmd.all, cmd.source) {
         (true, Some(_)) => bail!("--all cannot be combined with a source subcommand"),
         (true, None) => {
             let destinations = Destination::select(config, top_destination.as_deref(), None)?;
-            run_cleanup_all(&destinations, mode, &cmd.dates, config).await
+            return run_cleanup_all(&destinations, mode, &cmd.dates, config).await;
         }
         (false, Some(CleanupSource::Reddit(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
@@ -370,9 +370,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
                 RedditCleanup::build(account, overrides.clone(), dates, config)
                     .map(CleanupPass::Reddit)
             })?;
-            let open =
-                async |d: &Destination| d.open(TokenFlag::Taken(token_flag.as_deref())).await;
-            run_cleanup_source(&destinations, open, &cleanup, mode).await
+            (destinations, token_flag, cleanup, mode)
         }
         (false, Some(CleanupSource::Github(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
@@ -391,9 +389,7 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
                     .map(CleanupPass::GitHub)
             })?;
             let mode = mode.or(args.dry_run.into());
-            let open =
-                async |d: &Destination| d.open(TokenFlag::Taken(token_flag.as_deref())).await;
-            run_cleanup_source(&destinations, open, &cleanup, mode).await
+            (destinations, token_flag, cleanup, mode)
         }
         (false, Some(CleanupSource::Hackernews(mut args))) => {
             let name = top_destination.or_else(|| args.destination.destination.take());
@@ -411,12 +407,12 @@ pub async fn run_cleanup(mut cmd: CleanupCmd, config: &Config) -> Result<()> {
                 HackerNewsCleanup::build(account, overrides.clone(), dates)
                     .map(CleanupPass::HackerNews)
             })?;
-            let open =
-                async |d: &Destination| d.open(TokenFlag::Taken(token_flag.as_deref())).await;
-            run_cleanup_source(&destinations, open, &cleanup, mode).await
+            (destinations, token_flag, cleanup, mode)
         }
         (false, None) => bail!("specify a source (e.g. `cleanup reddit`) or pass --all"),
-    }
+    };
+    let open = async |d: &Destination| d.open(TokenFlag::Taken(token_flag.as_deref())).await;
+    run_cleanup_source(&destinations, open, &cleanup, mode).await
 }
 
 /// `cleanup --all`: a pass per source, as its first account, since the bookmarks are

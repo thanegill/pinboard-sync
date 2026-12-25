@@ -16,6 +16,7 @@ use crate::destination::Destination;
 use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
 use crate::hackernews::HackerNewsConfig;
+use crate::import::mapping::{ImportSettings, Mapping};
 use crate::reddit::model::RedditConfig;
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::SourceTiers;
@@ -230,6 +231,9 @@ pub struct LinkdingAccount {
     pub cleanup_stale_to_now: Option<bool>,
     #[serde(default, rename = "override")]
     pub overrides: DestinationOverride,
+    /// What `import` does with each field.
+    #[serde(default)]
+    pub import: ImportSettings,
 }
 
 /// `[defaults.linkding]`: what every `[[linkding]]` entry falls back to.
@@ -245,6 +249,8 @@ pub struct LinkdingDefaults {
     pub use_post_date: Option<bool>,
     pub post_date_max_age_days: Option<u64>,
     pub cleanup_stale_to_now: Option<bool>,
+    #[serde(default)]
+    pub import: ImportSettings,
 }
 
 /// The linkding field a bookmark's note goes in.
@@ -500,9 +506,16 @@ impl Config {
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
         self.check_secret_settings()?;
         self.check_destination_names()?;
+        // By itself, so that a mistake in it is named once, and with no entry to use it.
+        LinkdingAccount::default()
+            .import_mapping(&ImportSettings::default(), &self.defaults.linkding)
+            .map_err(|problem| anyhow!("config: `defaults.linkding.import`: {problem}"))?;
         for (index, entry) in self.linkding.iter().enumerate() {
             crate::linkding::parse_server_url(&entry.url)
                 .map_err(|problem| anyhow!("config: `linkding[{index}].url` {problem}"))?;
+            entry
+                .import_mapping(&ImportSettings::default(), &self.defaults.linkding)
+                .map_err(|problem| anyhow!("config: `linkding[{index}].import`: {problem}"))?;
         }
         self.check_stale_to_now_cap(&self.reddit)?;
         self.check_stale_to_now_cap(&self.github)?;
@@ -1069,6 +1082,7 @@ impl fmt::Debug for LinkdingAccount {
             post_date_max_age_days,
             cleanup_stale_to_now,
             overrides,
+            import,
         } = self;
         f.debug_struct("LinkdingAccount")
             .field("name", name)
@@ -1086,6 +1100,7 @@ impl fmt::Debug for LinkdingAccount {
             .field("post_date_max_age_days", post_date_max_age_days)
             .field("cleanup_stale_to_now", cleanup_stale_to_now)
             .field("overrides", overrides)
+            .field("import", import)
             .finish()
     }
 }
@@ -1260,6 +1275,16 @@ impl PinboardAccount {
 }
 
 impl LinkdingAccount {
+    /// How an import into it maps the fields, `flags` first.
+    pub fn import_mapping(
+        &self,
+        flags: &ImportSettings,
+        defaults: &LinkdingDefaults,
+    ) -> Result<Mapping> {
+        let note_field = self.note_field.or(defaults.note_field).unwrap_or_default();
+        Mapping::new(&[flags, &self.import, &defaults.import], note_field)
+    }
+
     pub const fn settings(&self) -> WriteSettings {
         shared_settings!(self)
     }

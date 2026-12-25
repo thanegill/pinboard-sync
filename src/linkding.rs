@@ -51,7 +51,7 @@ const PAGE_SIZES: [usize; 5] = [
 /// The most characters linkding takes in a URL, a title and a tag.
 const MAX_URL_CHARS: usize = 2048;
 const MAX_TITLE_CHARS: usize = 512;
-const MAX_TAG_CHARS: usize = 64;
+pub const MAX_TAG_CHARS: usize = 64;
 
 /// The stream archived bookmarks are backed up under, ending their file's name.
 pub const ARCHIVED_STREAM: &str = "archived";

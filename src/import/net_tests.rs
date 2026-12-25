@@ -3,13 +3,15 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::NoteTarget;
+use crate::config::{NoteField, NoteTarget};
 use crate::linkding::fake::{held, Change, Fake, Fault, Held};
 use crate::test_support::{
     capturing_logs, capturing_stdout, open_destination, stored_at, tag_list,
 };
 use crate::timefmt::from_unix;
+use mapping::{Date, ImportSettings, Sharing, Unread};
 
+const NEVER_CHANGES: &str = "an import never changes what is already there";
 const ADVICE: &str = "run the same import again for the rest";
 
 /// The linkding `fake`, holding nothing when the import read it.
@@ -26,6 +28,16 @@ async fn import_into(
     bookmarks: &[Bookmark],
     mode: WriteMode,
 ) -> (Result<()>, Vec<String>) {
+    import_mapped(fake, &ImportSettings::default(), bookmarks, mode).await
+}
+
+async fn import_mapped(
+    fake: &Fake,
+    settings: &ImportSettings,
+    bookmarks: &[Bookmark],
+    mode: WriteMode,
+) -> (Result<()>, Vec<String>) {
+    let mapping = Mapping::new(&[settings], NoteField::Notes).unwrap();
     let client = fake.client();
     let read = naming_destination("linkding", client.all()).await.unwrap();
     let to = OpenDestination {
@@ -33,7 +45,7 @@ async fn import_into(
         client,
         ..open_destination(&read)
     };
-    let run = Box::pin(import(export(bookmarks), to, NoteTarget::Notes, mode));
+    let run = Box::pin(import(export(bookmarks), to, &mapping, mode));
     let (result, logs) = capturing_logs(async { crate::http::recording_waits(run).await.0 }).await;
     let said = format!("{result:?} {logs:?}");
     for never in ["SECRET", "api/bookmarks/?"] {
@@ -117,6 +129,7 @@ async fn an_import_brings_every_field_and_a_second_one_finds_nothing_to_do() {
     result.unwrap();
     assert_eq!(fake.changes().len(), 1);
     assert_eq!(logs.last().unwrap(), summary(&logs));
+    assert!(!logs.iter().any(|line| line.contains(NEVER_CHANGES)));
     assert!(
         summary(&logs).contains("0 written, 1 already there (0 of them different)"),
         "{logs:?}"
@@ -200,6 +213,113 @@ async fn a_write_whose_answer_was_lost_is_not_made_twice() {
     assert_eq!(fake.held.lock().unwrap().bookmarks.len(), 2);
 }
 
+#[tokio::test]
+async fn a_mapping_decides_what_is_written_and_what_differs() {
+    let fake = Fake::holding(Vec::new()).await;
+    let settings = ImportSettings {
+        note_field: Some(NoteTarget::Both),
+        public: Some(Sharing::Never),
+        toread: Some(Unread::Never),
+        toread_tag: Some("later".into()),
+        add_tags: Some(vec!["imported".into()]),
+        date: Some(Date::Now),
+        ..ImportSettings::default()
+    };
+    let bookmark = Bookmark {
+        public: true,
+        read_later: true,
+        ..on_pinboard(1)
+    };
+    let bookmarks = std::slice::from_ref(&bookmark);
+    let (result, _) = import_mapped(&fake, &settings, bookmarks, WriteMode::Live).await;
+    result.unwrap();
+    let stored = fake.bookmark(1);
+    for (field, wanted) in [
+        ("notes", json!("> quoted\n\nmine")),
+        ("description", json!("> quoted\n\nmine")),
+        ("tag_names", json!(["tag", "later", "imported"])),
+        ("shared", json!(false)),
+        ("unread", json!(false)),
+    ] {
+        assert_eq!(stored[field], wanted, "{field}");
+    }
+    assert!(stored["date_added"].as_str().unwrap() > "2025", "{stored}");
+
+    let (_, logs) = import_mapped(&fake, &settings, bookmarks, WriteMode::Live).await;
+    assert!(summary(&logs).contains("(0 of them different)"), "{logs:?}");
+
+    let undated = Bookmark {
+        timestamp: None,
+        ..on_pinboard(2)
+    };
+    let (_, logs) = import_mapped(&fake, &settings, &[undated], WriteMode::DryRun).await;
+    assert!(!logs.iter().any(|line| line.contains("has no date")));
+
+    let (_, logs) = import_into(&fake, bookmarks, WriteMode::Live).await;
+    let differs = "INFO linkding: https://new.test/1 is already there and left as it is, but \
+                   differs in: date, public, unread";
+    assert!(logs.iter().any(|line| line == differs), "{logs:?}");
+    assert!(logs.iter().any(|line| line.contains(NEVER_CHANGES)));
+    assert_eq!(fake.bookmark(1), stored);
+
+    // A copy of the note in each field, and one has been changed since.
+    fake.held.lock().unwrap().bookmarks[0]["description"] = json!("changed");
+    let (_, logs) = import_mapped(&fake, &settings, bookmarks, WriteMode::Live).await;
+    assert!(
+        logs.iter()
+            .any(|line| line.ends_with("but differs in: note")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn sharing_what_is_private_on_pinboard_is_counted_and_marked() {
+    let fake = Fake::holding(Vec::new()).await;
+    let settings = ImportSettings {
+        public: Some(Sharing::Always),
+        ..ImportSettings::default()
+    };
+    let public = |number, public| Bookmark {
+        public,
+        ..on_pinboard(number)
+    };
+    let private_tag = Bookmark {
+        tags: tag_list(&[".x"]),
+        ..on_pinboard(4)
+    };
+    let bookmarks = [
+        public(1, true),
+        public(2, false),
+        public(3, false),
+        private_tag,
+    ];
+    for mode in [WriteMode::DryRun, WriteMode::Live] {
+        let run = import_mapped(&fake, &settings, &bookmarks, mode);
+        let ((result, logs), out) = capturing_stdout(run).await;
+        result.unwrap();
+        let before =
+            "INFO linkding: 4 bookmark(s) to write, 3 public (2 of them private on Pinboard)";
+        assert!(logs.iter().any(|line| line.starts_with(before)), "{logs:?}");
+        let after = "1 not shared for a private tag, 2 shared though private on Pinboard";
+        assert!(summary(&logs).ends_with(after), "{logs:?}");
+        let mark = "shared: yes, though private on Pinboard";
+        let marked: Vec<_> = out
+            .split("[dry-run] ")
+            .filter(|shown| shown.contains(mark))
+            .map(|shown| shown.lines().next().unwrap())
+            .collect();
+        if mode.is_dry_run() {
+            assert_eq!(marked, ["https://new.test/2", "https://new.test/3"]);
+        } else {
+            assert_eq!(out, "");
+        }
+    }
+    let shared: Vec<_> = (1..=4)
+        .map(|id| fake.bookmark(id)["shared"].clone())
+        .collect();
+    assert_eq!(shared, [true, true, true, false]);
+}
+
 /// linkding gone for good from any request on, or for that one alone, whether or not it did
 /// what was asked: an import that says it is done is, and another finishes one that isn't.
 #[tokio::test]
@@ -245,8 +365,9 @@ async fn an_import_that_cannot_read_linkding_again_writes_nothing() {
     let fake = Fake::holding(Vec::new()).await;
     fake.fail(Fault::unmade("GET", 1000));
     let bookmarks: Vec<_> = (1..=3).map(on_pinboard).collect();
+    let mapping = Mapping::new(&[], NoteField::Notes).unwrap();
     let (from, to) = (export(&bookmarks), read_empty(&fake));
-    let run = Box::pin(import(from, to, NoteTarget::Notes, WriteMode::Live));
+    let run = Box::pin(import(from, to, &mapping, WriteMode::Live));
     let (result, logs) = capturing_logs(async { crate::http::recording_waits(run).await.0 }).await;
     result.unwrap_err();
     assert!(summary(&logs).contains("0 written"), "{logs:?}");
@@ -291,12 +412,8 @@ async fn a_bookmark_saved_meanwhile_is_kept_or_named_as_replaced() {
     let fake = Fake::holding(Vec::new()).await;
     let to = read_empty(&fake);
     saves(&mut fake.held.lock().unwrap());
-    let run = Box::pin(import(
-        export(&bookmarks),
-        to,
-        NoteTarget::Notes,
-        WriteMode::Live,
-    ));
+    let mapping = Mapping::new(&[], NoteField::Notes).unwrap();
+    let run = Box::pin(import(export(&bookmarks), to, &mapping, WriteMode::Live));
     let (result, logs) = capturing_logs(run).await;
     result.unwrap();
     assert!(
@@ -346,13 +463,9 @@ async fn a_bookmark_saved_meanwhile_that_cannot_be_compared_is_counted_as_such()
             let first_write = 0;
             now.interloper = Some((first_write, Box::new(change)));
         }
+        let mapping = Mapping::new(&[], NoteField::Notes).unwrap();
         let bookmarks = [on_pinboard(1), on_pinboard(2)];
-        let run = Box::pin(import(
-            export(&bookmarks),
-            to,
-            NoteTarget::Notes,
-            WriteMode::Live,
-        ));
+        let run = Box::pin(import(export(&bookmarks), to, &mapping, WriteMode::Live));
         let quick = async { crate::http::recording_waits(run).await.0 };
         let (result, logs) = capturing_logs(quick).await;
         result.unwrap();
@@ -449,16 +562,12 @@ async fn awkward_bookmarks_are_imported_as_they_are_or_named() {
         stored_at(&long_url),
     ];
     let fake = Fake::holding(Vec::new()).await;
+    let mapping = Mapping::new(&[], NoteField::Notes).unwrap();
     let from = Export {
         unreadable: 2,
         ..export(&bookmarks)
     };
-    let run = Box::pin(import(
-        from,
-        read_empty(&fake),
-        NoteTarget::Notes,
-        WriteMode::Live,
-    ));
+    let run = Box::pin(import(from, read_empty(&fake), &mapping, WriteMode::Live));
     let (result, logs) = capturing_logs(run).await;
     let error = result.unwrap_err().to_string();
     assert_eq!(error, "linkding: 3 bookmark(s) failed to write");

@@ -1,7 +1,10 @@
 //! `import`: a Pinboard account's bookmarks copied into a linkding, for moving from one to
 //! the other. It only adds, through [`sync::write_in_turn`], and keeps no record of its own:
 //! each run reads both sides, so running it again goes on where the last one stopped, and
-//! reports what the two hold differently.
+//! reports what the two hold differently. What goes where is the [`mapping`]'s to say.
+
+pub mod mapping;
+mod warnings;
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,16 +14,17 @@ use url::Url;
 
 use crate::bookmark::{Bookmark, WriteMode};
 use crate::cli::ImportCmd;
-use crate::config::{Config, NoteTarget};
+use crate::config::Config;
 use crate::destination::{Destination, DestinationClient, OpenDestination, TokenFlag};
 use crate::jobs::AllRun;
 use crate::linkding::{over_limit, url_identity, HeldByUrl, LinkdingBookmark, LinkdingClient};
-use crate::log_context::{naming_destination, on_destination};
+use crate::log_context::{naming_destination, naming_destination_sync, on_destination};
 use crate::pinboard::PinboardClient;
 use crate::preview::INDENT;
 use crate::source::BookmarkDraft;
 use crate::stdout::outln;
 use crate::sync::{self, LaterRuns};
+use mapping::{Mapping, Sharedness};
 
 pub async fn run_import(cmd: ImportCmd, config: &Config) -> Result<()> {
     let from = Destination::select(config, Some(&cmd.from), None)?;
@@ -33,8 +37,20 @@ pub async fn run_import(cmd: ImportCmd, config: &Config) -> Result<()> {
              `[[pinboard]]` entry, and `--to` that of a `[[linkding]]` one"
         );
     };
-    let note_field = entry.note_field.or(defaults.note_field).unwrap_or_default();
+    let mapping = entry
+        .import_mapping(&cmd.mapping.settings()?, defaults)
+        .context("how to map the fields")?;
+    let quote_style = entry.quote_style.or(defaults.quote_style);
     let (from_label, to_label) = (from.label(), to.label());
+    naming_destination_sync(&to_label, || {
+        info!("importing from {from_label}, each field so:");
+        for line in mapping.lines(quote_style.unwrap_or_default()) {
+            info!("  {line}");
+        }
+        for warning in mapping.warnings(config, &from.tiers(), &to.tiers()) {
+            warn!("{warning}");
+        }
+    });
     let (export, to) = futures::future::try_join(
         on_destination(&from_label, async {
             let DestinationClient::Pinboard(client) = from.client(TokenFlag::NotTaken)? else {
@@ -45,7 +61,7 @@ pub async fn run_import(cmd: ImportCmd, config: &Config) -> Result<()> {
         on_destination(&to_label, to.open(TokenFlag::NotTaken)),
     )
     .await?;
-    import(export, to, note_field.into(), WriteMode::from(cmd.dry_run)).await
+    import(export, to, &mapping, WriteMode::from(cmd.dry_run)).await
 }
 
 /// What a Pinboard account holds.
@@ -79,22 +95,22 @@ impl Export {
 pub async fn import(
     from: Export,
     to: OpenDestination,
-    note: NoteTarget,
+    mapping: &Mapping,
     mode: WriteMode,
 ) -> Result<()> {
     let to_label = to.label;
     let DestinationClient::Linkding(client) = to.client else {
         bail!("{to_label} is no linkding");
     };
-    let store = DestinationClient::Linkding(client.for_import(note));
+    let store = DestinationClient::Linkding(client.for_import(mapping.note));
     let work = async {
         let DestinationClient::Linkding(client) = &store else {
             bail!("{to_label} is no linkding");
         };
         let read = from.bookmarks.len() + from.unreadable;
-        let plan = Plan::new(client, from.bookmarks, &client.held_by_url());
+        let plan = Plan::new(client, mapping, from.bookmarks, &client.held_by_url());
         plan.log();
-        plan.log_new(mode);
+        plan.log_new(mapping, mode);
         let mut done = Done {
             already_there: plan.already_there,
             differing: plan.differing.len(),
@@ -119,7 +135,7 @@ pub async fn import(
             done.differing += differing.len();
             done.uncompared = uncompared;
         }
-        info!("{}", plan.summary(&done, read, &from.label, mode));
+        info!("{}", plan.summary(&done, read, &from.label, mapping, mode));
         if done.failed + done.left + done.uncompared > 0 {
             info!("once that is put right, run the same import again for the rest");
         }
@@ -164,19 +180,26 @@ struct Plan {
     refused: Vec<(Url, String)>,
     /// Those of `new` not shared for a tag Pinboard shows only to its owner.
     held_back: HashSet<Url>,
-    /// Those of `new` that Pinboard gives no date.
+    /// Those of `new` shared though private on Pinboard.
+    exposed: HashSet<Url>,
+    /// Those of `new` that are to keep a date Pinboard doesn't give.
     undated: Vec<Url>,
 }
 
 impl Plan {
-    fn new(to: &LinkdingClient, mut bookmarks: Vec<Bookmark>, held: &HeldByUrl) -> Self {
+    fn new(
+        to: &LinkdingClient,
+        mapping: &Mapping,
+        mut bookmarks: Vec<Bookmark>,
+        held: &HeldByUrl,
+    ) -> Self {
         let mut taken: HashMap<String, Url> = HashMap::new();
         let mut plan = Self::default();
         bookmarks.sort_by_key(|bookmark| bookmark.timestamp);
-        for mut bookmark in bookmarks {
+        for bookmark in bookmarks {
             let key = url_identity(bookmark.url.as_str());
-            let is_unshared = bookmark.public && has_private_tag(&bookmark);
-            bookmark.public &= !is_unshared;
+            let is_undated = mapping.keeps_dates() && bookmark.timestamp.is_none();
+            let (bookmark, sharedness) = mapping.apply(bookmark);
             // First, or a second run would take it for there by a twin written in the first.
             if let Some(mut why) = over_limit(&bookmark) {
                 if held.get(&bookmark.url).is_some() {
@@ -191,10 +214,16 @@ impl Plan {
                 plan.differing.extend(difference(to, bookmark, there));
             } else {
                 taken.insert(key.clone(), bookmark.url.clone());
-                if is_unshared {
-                    plan.held_back.insert(bookmark.url.clone());
+                match sharedness {
+                    Some(Sharedness::HeldBack) => {
+                        plan.held_back.insert(bookmark.url.clone());
+                    }
+                    Some(Sharedness::Exposed) => {
+                        plan.exposed.insert(bookmark.url.clone());
+                    }
+                    None => {}
                 }
-                if bookmark.timestamp.is_none() {
+                if is_undated {
                     plan.undated.push(bookmark.url.clone());
                 }
                 plan.new.push(BookmarkDraft {
@@ -226,13 +255,18 @@ impl Plan {
         }
     }
 
-    fn log_new(&self, mode: WriteMode) {
+    fn log_new(&self, mapping: &Mapping, mode: WriteMode) {
         let count = |is_so: fn(&Bookmark) -> bool| {
             let drafts = self.new.iter();
             drafts.filter(|draft| is_so(&draft.bookmark)).count()
         };
+        let exposing = if mapping.exposes_private() {
+            format!(" ({} of them private on Pinboard)", self.exposed.len())
+        } else {
+            String::new()
+        };
         info!(
-            "{} bookmark(s) to write, {} public and {} unread{}",
+            "{} bookmark(s) to write, {} public{exposing} and {} unread{}",
             self.new.len(),
             count(|b| b.public),
             count(|b| b.read_later),
@@ -244,7 +278,9 @@ impl Plan {
     fn preview(&self, to: &LinkdingClient) {
         for BookmarkDraft { bookmark, .. } in &self.new {
             sync::preview_draft(&to.fit_new(bookmark.clone()));
-            let shared = if self.held_back.contains(&bookmark.url) {
+            let shared = if self.exposed.contains(&bookmark.url) {
+                "yes, though private on Pinboard"
+            } else if self.held_back.contains(&bookmark.url) {
                 "no, for a private tag"
             } else {
                 yes_or_no(bookmark.public)
@@ -286,7 +322,14 @@ impl Plan {
     }
 
     /// The last line, whose numbers add up to `read`.
-    fn summary(&self, done: &Done, read: usize, from: &str, mode: WriteMode) -> String {
+    fn summary(
+        &self,
+        done: &Done,
+        read: usize,
+        from: &str,
+        mapping: &Mapping,
+        mode: WriteMode,
+    ) -> String {
         let written = done.written.len();
         let verb = if mode.is_dry_run() {
             "to write"
@@ -297,26 +340,28 @@ impl Plan {
             0 => String::new(),
             count => format!(", {count} not compared"),
         };
-        let held_back = self.held_back.iter();
-        let held_back = held_back.filter(|url| done.written.contains(*url)).count();
+        let of_written = |urls: &HashSet<Url>| {
+            let urls = urls.iter();
+            urls.filter(|url| done.written.contains(*url)).count()
+        };
+        let exposing = if mapping.exposes_private() {
+            let exposed = of_written(&self.exposed);
+            format!(", {exposed} shared though private on Pinboard")
+        } else {
+            String::new()
+        };
         format!(
             "read {read} from {from}: {written} {verb}, {} already there ({} of them \
              different{uncompared}), {} left out as the same URL, {} failed, {} not tried; of \
-             the {written} {verb}, {held_back} not shared for a private tag",
+             the {written} {verb}, {} not shared for a private tag{exposing}",
             done.already_there,
             done.differing,
             self.doubles.len(),
             done.failed,
-            done.left
+            done.left,
+            of_written(&self.held_back)
         )
     }
-}
-
-/// Whether `bookmark` has a tag that Pinboard hides from everyone but its owner, which
-/// linkding can't. It makes a tag with a comma several.
-fn has_private_tag(bookmark: &Bookmark) -> bool {
-    let mut tags = bookmark.tags.iter().flat_map(|tag| tag.split(','));
-    tags.any(|tag| tag.starts_with('.'))
 }
 
 const fn yes_or_no(is_so: bool) -> &'static str {
@@ -330,6 +375,9 @@ const fn yes_or_no(is_so: bool) -> &'static str {
 /// Name each of `differing`, but only count those that differ in the date alone: `sync` dates
 /// a bookmark when it writes it, so after one to both, that can be every one.
 fn log_differing(differing: &[Difference]) {
+    if differing.is_empty() {
+        return;
+    }
     let (by_date, otherwise): (Vec<_>, Vec<_>) = differing
         .iter()
         .partition(|(_, fields)| *fields == ["date"]);
@@ -349,9 +397,13 @@ fn log_differing(differing: &[Difference]) {
             debug!("{url} differs in the date alone");
         }
     }
+    info!(
+        "an import never changes what is already there: a mapping changed since an earlier one \
+         shows as such a difference, and is only for new bookmarks"
+    );
 }
 
-/// The fields in which `there` isn't as `bookmark` would be written, if any.
+/// The fields in which `there` isn't as `bookmark`, already mapped, would be written, if any.
 /// A tag only `there` has is no difference, since linkding may have added it itself.
 fn difference(
     to: &LinkdingClient,

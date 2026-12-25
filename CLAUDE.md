@@ -120,6 +120,12 @@ checks `url_identity` first; that must match at least whatever linkding's `norma
 does. [`src/linkding/url_pairs.json`](src/linkding/url_pairs.json) holds both to that, the
 VM test reading linkding's, so a spelling found to differ goes there.
 
+**`import` warns of what `cleanup` will undo**, from its own list of the tags each cleanup
+writes, removes or goes by (`SourceTags` in
+[`src/import/warnings.rs`](src/import/warnings.rs)). A cleanup that changes one of those, or
+how it moves notes or dates bookmarks, needs the same there and a case in
+[`src/commands/net_tests/imported.rs`](src/commands/net_tests/imported.rs).
+
 ## Secrets, errors and the hook
 
 **A secret is read only through a `SecretSpec`**, not `secrets::env_var`, and never from a

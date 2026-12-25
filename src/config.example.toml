@@ -52,6 +52,17 @@ public = false                           # share bookmarks, once sharing is on i
 toread = false                           # mark new bookmarks unread
 # As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, cleanup_stale_to_now
 # and override.
+# What `import` from Pinboard does with each field; its flags beat each key. Shown is what
+# every key but the last four is when left out. Write the table on one line.
+#   note_field  = "notes"                # or "description" or "both"; default: as above
+#   public      = "keep"                 # or "never", or "always": also what is private there
+#   toread      = "keep"                 # or "never"
+#   date        = "keep"                 # or "now"
+#   toread_tag  = "toread"               # tag what is to read; default: no tag
+#   drop_tags   = ["old"]                # default: none, as for the two below
+#   rename_tags = { js = "javascript" }
+#   add_tags    = ["imported"]
+# import = { public = "never", add_tags = ["imported"] }
 
 # Where `backup` writes `raw/` (API responses, every field kept), `normalized/` and
 # `manifest.json`. Each run overwrites the last snapshot. `--out` overrides this.

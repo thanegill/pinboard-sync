@@ -265,7 +265,8 @@ do. One started too soon can fail before it writes anything; wait and run it aga
 3. Check two settings in linkding. With its Internet Archive setting on, it asks for a
    snapshot of every imported page. With sharing on, public bookmarks are visible at once.
 4. Run `pinboard-sync cleanup --all`, so that both spell URLs alike.
-5. See what the import would do:
+5. See what the import would do, and change [the mapping](#choosing-what-goes-where) until
+   it is right, as a later import doesn't change what an earlier one wrote:
 
    ```sh
    pinboard-sync import --from pinboard --to linkding --dry-run
@@ -298,11 +299,12 @@ do. One started too soon can fail before it writes anything; wait and run it aga
 An import makes one request for each bookmark. 3,000 took 15 seconds with linkding on the
 same computer; over a network, add the time of a new connection for each.
 
-- **Every bookmark brings its own** title, note, tags, date, public (as shared) and unread
-  (as unread). The config's `public`, `toread`, `limit` and date settings are for `sync`
-  and don't apply.
+- **What goes where** is in [the table below](#choosing-what-goes-where). The config's
+  `public`, `toread`, `limit` and date settings are for `sync` and don't apply.
 - **A bookmark linkding already has is left alone**, as in `sync`. The log names each that
-  differs, with the fields, so you can decide which side is right.
+  differs, with the fields, so you can decide which side is right. It compares with what
+  the mapping in use would write, so after you change the mapping and run it again, only
+  bookmarks still missing follow the new one, and the others show as different.
 - **Different dates** are likely on every bookmark an earlier `sync` wrote to both, as it
   dates one when it writes it, unless `use_post_date` is on. Those that differ in nothing
   else that is compared are counted in one line, and named each with `-v`. If Pinboard's
@@ -311,16 +313,16 @@ same computer; over a network, add the time of a new connection for each.
   tags, and the text field (`notes` or `description`) not imported to.
 - **Running it again is safe.** It keeps no state: it reads both sides and writes what is
   still missing, oldest first. That is also how to go on after an interruption.
-- **Notes** are written as `sync` writes them, to `note_field` and in `quote_style`, so
-  `cleanup` still knows its own. Your own notes keep their text. One with several quotes, or
-  text right beside a quote, keeps its `<blockquote>`, which linkding renders too. A note
-  `sync` had cut to fit Pinboard stays cut.
+- **Notes** are written as `sync` writes them, in `quote_style`, so `cleanup` still knows
+  its own. Your own notes keep their text. One with several quotes, or text right beside a
+  quote, keeps its `<blockquote>`, which linkding renders too. A note `sync` had cut to fit
+  Pinboard stays cut.
 - **What can't be stored** is named, and fails the run: see the limits under
-  [Syncing to linkding](#syncing-to-linkding). Shorten a long tag on Pinboard and run it
-  again. Two Pinboard URLs that are one to linkding, such as with and without a trailing
-  slash, become one bookmark: the older is imported and the other named. An entry whose URL
-  can't be read is named too, and counts as failed. A dry run finds all of these but an
-  address linkding itself thinks invalid.
+  [Syncing to linkding](#syncing-to-linkding). Give a long tag a shorter name with
+  `rename_tags`, or on Pinboard, and run it again. Two Pinboard URLs that are one to
+  linkding, such as with and without a trailing slash, become one bookmark: the older is
+  imported and the other named. An entry whose URL can't be read is named too, and counts as
+  failed. A dry run finds all of these but an address linkding itself thinks invalid.
 - **Private tags.** Pinboard shows a tag starting with `.` only to you, and linkding can't
   hide one. A public bookmark with such a tag keeps it and is imported as not shared, and
   the log names it.
@@ -332,6 +334,58 @@ The last line adds up to what was read:
 ```text
 INFO  linkding: read 4210 from pinboard: 3120 written, 1085 already there (12 of them different), 1 left out as the same URL, 4 failed, 0 not tried; of the 3120 written, 2 not shared for a private tag
 ```
+
+#### Choosing what goes where
+
+With nothing set, each Pinboard field goes to its counterpart as it is. The `import` table
+of the `[[linkding]]` entry changes that, and a flag beats its key for one run:
+
+| Pinboard | linkding | Key | Flag | Values, the default first |
+| --- | --- | --- | --- | --- |
+| `href` | `url` | | | always as it is |
+| `description` | `title` | | | always as it is |
+| `extended` | `notes`, `description` | `note_field` | `--note-field` | the entry's own `note_field`; `notes`, `description`, `both` |
+| `tags` | `tag_names` | `drop_tags` | `--drop-tag TAG` | none; a list |
+| | | `rename_tags` | `--rename-tag OLD=NEW` | none; a table |
+| | | `add_tags` | `--add-tag TAG` | none; a list |
+| `time` | `date_added` | `date` | `--date` | `keep`; `now` for the time of the import |
+| `shared` | `shared` | `public` | `--public` | `keep`, `never`, `always` |
+| `toread` | `unread` | `toread` | `--toread` | `keep`, `never` |
+| | `tag_names` | `toread_tag` | `--toread-tag TAG` | none; a tag for what is to read |
+
+```toml
+[[linkding]]
+url = "https://links.example.com"
+token_file = "/run/secrets/linkding-token"
+import = { public = "never", toread = "never", toread_tag = "toread", drop_tags = ["old"], rename_tags = { js = "javascript" }, add_tags = ["imported"] }
+```
+
+```sh
+pinboard-sync import --from pinboard --to linkding --dry-run \
+  --public never --toread never --toread-tag toread \
+  --drop-tag old --rename-tag js=javascript --add-tag imported
+```
+
+- `[defaults.linkding]` takes the table too. Each key comes from the flag, else the entry,
+  else the defaults. A list or table is never combined with another: `--add-tag` replaces the
+  whole of `add_tags`, and `--add-tag ''` empties it.
+- A tag matches whatever its case, as in linkding. A tag is renamed once, so two can swap
+  names. Contradictions, such as a tag both dropped and added, are errors, which
+  `config check` finds too.
+- `public = "always"` also shares what is private on Pinboard. The import counts those, and
+  a dry run marks each. Whatever the setting, a bookmark that ends up with a tag starting
+  with `.` isn't shared. A tag with a comma counts as the several linkding makes of it.
+- Every run starts by printing the mapping, and warns of a choice `cleanup` would undo or
+  react to: notes put elsewhere than the entry's `note_field`, a tag dropped, renamed or
+  added that a source's `cleanup` writes, removes or goes by, `date = "now"` with
+  `use_post_date` on, or kept dates where `cleanup` dates differently than on Pinboard.
+  `cleanup reddit` also removes a tag named like the subreddit, such as `rust` on a post in
+  r/rust, for its own `subreddit:rust`. `cleanup` doesn't merge two bookmarks that disagree
+  about being public, which a different `public` for `sync` can lead to.
+- linkding isn't asked to fetch titles. It takes whatever the page now says, such as `404 Not
+  Found`, as the title, and fills in the description as well. To refresh some bookmarks
+  afterwards, select them in linkding and use "Refresh from website", which has the same
+  effects.
 
 ## What `cleanup` does
 

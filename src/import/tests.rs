@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{LinkdingAccount, NoteTarget};
+use crate::config::{LinkdingAccount, NoteField, NoteTarget};
 use crate::linkding::LinkdingClient;
 use crate::test_support::{parse_cli, stored_at, tag_list};
 use crate::timefmt::from_unix;
@@ -32,9 +32,15 @@ fn holding(held: &[Bookmark]) -> HeldByUrl {
     }))
 }
 
+fn plan_with(settings: &str, bookmarks: Vec<Bookmark>, held: &HeldByUrl) -> Plan {
+    let settings = toml::from_str(settings).unwrap();
+    let mapping = Mapping::new(&[&settings], NoteField::Notes).unwrap();
+    let client = linkding().for_import(mapping.note);
+    Plan::new(&client, &mapping, bookmarks, held)
+}
+
 fn plan_for(bookmarks: Vec<Bookmark>, held: &[Bookmark]) -> Plan {
-    let client = linkding().for_import(NoteTarget::Notes);
-    Plan::new(&client, bookmarks, &holding(held))
+    plan_with("", bookmarks, &holding(held))
 }
 
 fn new_urls(plan: &Plan) -> Vec<&str> {
@@ -113,21 +119,16 @@ fn a_public_bookmark_with_a_private_tag_keeps_the_tag_and_is_not_shared() {
         ..stored_at(url)
     };
     let private = public("https://a.test/", &["seen", ".private"]);
-    let bookmarks = vec![
-        private.clone(),
-        public("https://b.test/", &["a.b"]),
-        public("https://c.test/", &["a,.b"]),
-    ];
+    let bookmarks = vec![private.clone(), public("https://b.test/", &["a.b"])];
     let plan = plan_for(bookmarks, &[]);
     let written: Vec<_> = plan.new.iter().map(|draft| &draft.bookmark).collect();
     assert_eq!(
-        [written[0].public, written[1].public, written[2].public],
-        [false, true, false],
+        [written[0].public, written[1].public],
+        [false, true],
         "{plan:?}"
     );
     assert_eq!(written[0].tags, private.tags);
-    let held_back = [&private.url, &written[2].url].map(Url::clone);
-    assert_eq!(plan.held_back, HashSet::from(held_back));
+    assert_eq!(plan.held_back, HashSet::from([private.url.clone()]));
 
     for (shared_there, wanted) in [(false, vec![]), (true, vec!["public"])] {
         let there = Bookmark {
@@ -232,6 +233,69 @@ async fn only_pinboard_into_linkding_is_taken() {
     }
 }
 
+/// The log of `run_import` with `options`. With no tokens there is nothing it could have read
+/// before the error.
+async fn log_of_run(config: &str, options: &[&str]) -> Vec<String> {
+    let command = ["pinboard-sync", "import"];
+    let ends = ["--from", "pinboard", "--to", "linkding"];
+    let cli = parse_cli(command.iter().chain(&ends).chain(options).copied()).unwrap();
+    let crate::cli::Command::Import(cmd) = cli.command else {
+        panic!("not an import");
+    };
+    let config = Config::parse(config).unwrap();
+    let run = Box::pin(run_import(cmd, &config));
+    let (result, logs) = crate::test_support::capturing_logs(run).await;
+    result.unwrap_err();
+    logs
+}
+
+/// A flag beats the entry, and the entry the defaults, which could else share a private
+/// bookmark.
+#[tokio::test]
+async fn a_run_prints_its_mapping_before_it_reads_anything() {
+    let config = "[defaults.linkding]\nnote_field = \"description\"\nquote_style = \"html\"\n\
+                  import = { public = \"always\", toread = \"never\", date = \"now\" }\n\
+                  [[pinboard]]\n[[linkding]]\nurl = \"http://127.0.0.1:9\"\n\
+                  import = { public = \"never\", toread = \"keep\", add_tags = [\"entry\"] }\n";
+    let logs = log_of_run(config, &["--add-tag", "flag", "--toread", "never"]).await;
+    let wanted = [
+        "importing from pinboard, each field so:",
+        "  href -> url: as it is",
+        "  description -> title: as it is",
+        "  extended -> description: quotes as HTML",
+        "  tags -> tag_names: with `flag` added",
+        "  time -> date_added: the time of the import instead",
+        "  shared -> shared: never",
+        "  toread -> unread: never",
+    ];
+    let wanted = wanted.map(|line| format!("INFO linkding: {line}"));
+    assert_eq!(logs[..8], wanted);
+    assert!(
+        !logs.iter().any(|line| line.starts_with("WARN")),
+        "{logs:?}"
+    );
+
+    let logs = log_of_run(config, &["--note-field", "notes"]).await;
+    let warning = "WARN linkding: the entry's own `note_field` is `description`: `cleanup` will";
+    assert!(logs[8].starts_with(warning), "{logs:?}");
+}
+
+/// Of a `cleanup` on linkding that dates as the one on Pinboard doesn't, not the reverse.
+#[tokio::test]
+async fn a_run_warns_by_the_side_it_writes_to() {
+    let dating = "use_post_date = true\n";
+    for (pinboard, linkding, is_warned) in [("", dating, true), (dating, "", false)] {
+        let config = format!(
+            "[[pinboard]]\n{pinboard}[[linkding]]\nurl = \"http://127.0.0.1:9\"\n{linkding}\
+             [[reddit]]\nusername = \"u\"\n"
+        );
+        let logs = log_of_run(&config, &[]).await;
+        let warning = "WARN linkding: `cleanup` may change the dates of what reddit[u] saved";
+        let warned = logs.iter().any(|line| line.starts_with(warning));
+        assert_eq!(warned, is_warned, "{logs:?}");
+    }
+}
+
 #[test]
 fn a_bookmark_over_a_limit_fails_each_run_though_its_twin_is_there() {
     let long = Bookmark {
@@ -251,7 +315,7 @@ fn a_bookmark_over_a_limit_fails_each_run_though_its_twin_is_there() {
 /// linkding can hold two bookmarks it would itself take for one. An import goes by the one
 /// spelled as Pinboard has it, else by the one linkding would overwrite.
 #[test]
-fn of_several_there_the_right_one_is_compared() {
+fn of_several_there_the_right_one_is_compared_in_the_field_written_to() {
     let on_pinboard = |url: &str| Bookmark {
         note: "note".into(),
         ..stored_at(url)
@@ -269,5 +333,15 @@ fn of_several_there_the_right_one_is_compared() {
     ] {
         let plan = plan_for(vec![on_pinboard(url)], &held);
         assert_eq!(plan.differing.len(), wanted, "{url}");
+    }
+    let held = holding(&[on_pinboard("https://a.test/x")]);
+    for (settings, wanted) in [
+        ("", 0),
+        ("note_field = \"description\"", 1),
+        ("note_field = \"both\"", 1),
+    ] {
+        let bookmarks = vec![on_pinboard("https://a.test/x")];
+        let plan = plan_with(settings, bookmarks, &held);
+        assert_eq!(plan.differing.len(), wanted, "{settings}");
     }
 }

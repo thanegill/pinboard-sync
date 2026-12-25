@@ -1,7 +1,7 @@
 //! The command line: clap's types, and their conversions into the overrides settings
 //! resolve from. Doc comments on clap types are the `--help` text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -12,8 +12,10 @@ use clap::{
 };
 use clap_complete::Shell;
 
+use crate::config::NoteTarget;
 use crate::config::SyncLimit;
 use crate::hackernews::cleanup::HackerNewsCleanupOverrides;
+use crate::import::mapping::{Date, ImportSettings, Sharing, Unread};
 use crate::jobs::SyncOverrides;
 use crate::reddit::cleanup::RedditCleanupOverrides;
 
@@ -223,10 +225,82 @@ pub struct ImportCmd {
     /// Name of the `[[linkding]]` entry to write to (`linkding` for one with no name).
     #[arg(long, value_name = "NAME")]
     pub to: String,
+    #[command(flatten)]
+    pub mapping: MappingFlags,
     /// Show what would be written without writing anything. Exits 0 once it has read both
     /// sides, whatever it lists.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// What `import` does with each field, over the entry's `import` table. A flag for a list
+/// replaces the table's whole list, and an empty value leaves it empty.
+#[derive(Args, Default)]
+pub struct MappingFlags {
+    /// The linkding field for notes (default: the entry's `note_field`).
+    #[arg(long, value_name = "FIELD", help_heading = MAPPING)]
+    pub note_field: Option<NoteTarget>,
+    /// Which bookmarks to share (default: keep). One with a tag starting with `.` never is.
+    #[arg(long, value_name = "WHICH", help_heading = MAPPING)]
+    pub public: Option<Sharing>,
+    /// Which bookmarks to mark unread (default: keep).
+    #[arg(long, value_name = "WHICH", help_heading = MAPPING)]
+    pub toread: Option<Unread>,
+    /// Tag the bookmarks Pinboard has as to read.
+    #[arg(long, value_name = "TAG", help_heading = MAPPING)]
+    pub toread_tag: Option<String>,
+    /// Leave out this tag; repeat for more.
+    #[arg(long = "drop-tag", value_name = "TAG", help_heading = MAPPING)]
+    pub drop_tags: Option<Vec<String>>,
+    /// Rename this tag; repeat for more.
+    #[arg(long = "rename-tag", value_name = "OLD=NEW", value_parser = parse_rename, help_heading = MAPPING)]
+    pub rename_tags: Option<Vec<(String, String)>>,
+    /// Add this tag to every imported bookmark; repeat for more.
+    #[arg(long = "add-tag", value_name = "TAG", help_heading = MAPPING)]
+    pub add_tags: Option<Vec<String>>,
+    /// What to date bookmarks (default: keep).
+    #[arg(long, value_name = "WHEN", help_heading = MAPPING)]
+    pub date: Option<Date>,
+}
+
+const MAPPING: &str = "Mapping (each beats that key of the entry's `import` table)";
+
+fn parse_rename(text: &str) -> Result<(String, String), String> {
+    if text.is_empty() {
+        return Ok(<(String, String)>::default());
+    }
+    let (old, new) = text.split_once('=').ok_or("write it as OLD=NEW")?;
+    Ok((old.to_owned(), new.to_owned()))
+}
+
+impl MappingFlags {
+    /// Errors on a tag renamed twice, of which a table would keep one.
+    pub fn settings(self) -> anyhow::Result<ImportSettings> {
+        let rename_tags = self.rename_tags.map(renames).transpose()?;
+        Ok(ImportSettings {
+            note_field: self.note_field,
+            public: self.public,
+            toread: self.toread,
+            toread_tag: self.toread_tag,
+            drop_tags: self.drop_tags,
+            rename_tags,
+            add_tags: self.add_tags,
+            date: self.date,
+        })
+    }
+}
+
+fn renames(given: Vec<(String, String)>) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut renames = BTreeMap::new();
+    for (old, new) in given {
+        if old.is_empty() && new.is_empty() {
+            continue;
+        }
+        if renames.insert(old.clone(), new).is_some() {
+            anyhow::bail!("`--rename-tag` is given twice for `{old}`");
+        }
+    }
+    Ok(renames)
 }
 
 #[derive(Args)]

@@ -698,6 +698,17 @@ fn example_config_documents_every_field() {
         post_date_max_age_days,
         cleanup_stale_to_now,
         overrides,
+        import,
+    });
+    let import = documented_fields!(crate::import::mapping::ImportSettings {
+        note_field,
+        public,
+        toread,
+        toread_tag,
+        drop_tags,
+        rename_tags,
+        add_tags,
+        date,
     });
     // `Config` itself isn't destructured, so a new top-level table must be added by hand.
     let backup = documented_fields!(BackupConfig { directory });
@@ -788,6 +799,7 @@ fn example_config_documents_every_field() {
         .iter()
         .chain(&pinboard)
         .chain(&linkding)
+        .chain(&import)
         .chain(&backup)
         .chain(&source_defaults)
         .chain(&github_defaults)
@@ -1241,6 +1253,41 @@ fn a_linkding_entry_needs_a_url_and_at_most_one_token() {
         "SECRET",
         "linkding[0]",
     );
+}
+
+#[test]
+fn an_import_mapping_is_checked_with_the_config() {
+    let parse = |import: &str, defaults: &str| {
+        Config::parse(&format!(
+            "[[linkding]]\nurl = \"https://links.example.com\"\nimport = {{ {import} }}\n\
+             [defaults.linkding]\nimport = {{ {defaults} }}\n"
+        ))
+    };
+    parse(
+        "note_field = \"both\", date = \"now\"",
+        "public = \"never\"",
+    )
+    .unwrap();
+    for (import, defaults, wanted) in [
+        ("url = \"x\"", "", "unknown field `url`"),
+        ("public = \"yes\"", "", "unknown variant `yes`"),
+        (
+            "drop_tags = [\"a\"]",
+            "add_tags = [\"A\"]",
+            "config: `linkding[0].import`: `add_tags` gives bookmarks the tag `A`, which \
+             `drop_tags` removes",
+        ),
+    ] {
+        let error = parse(import, defaults).unwrap_err().to_string();
+        assert!(error.contains(wanted), "{error}");
+    }
+    let error = "config: `defaults.linkding.import`: the new tag `a,b` in `add_tags` must not \
+                 contain a comma";
+    for entries in ["", "[[linkding]]\nurl = \"https://links.example.com\"\n"] {
+        let defaults = "[defaults.linkding]\nimport = { add_tags = [\"a,b\"] }\n";
+        let parsed = Config::parse(&format!("{entries}{defaults}"));
+        assert_eq!(parsed.unwrap_err().to_string(), error);
+    }
 }
 
 #[test]

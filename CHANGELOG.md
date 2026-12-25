@@ -53,6 +53,8 @@ All notable changes to this project are documented here. The format is based on
   takes the newest one.
 - `cleanup` no longer repeats a note's text when it merges two bookmarks whose notes differ
   only in their line ends, as after saving one in a browser.
+- `cleanup` no longer drops a paragraph that repeats within a note, such as the closing
+  fence of a code block, when it merges that bookmark into another.
 
 ## [0.7.0] - 2026-11-11
 

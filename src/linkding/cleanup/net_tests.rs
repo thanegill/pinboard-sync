@@ -110,6 +110,18 @@ async fn a_merge_fills_the_bookmark_there_and_deletes_the_other() {
 }
 
 #[tokio::test]
+async fn a_merge_stores_every_paragraph_the_other_note_repeats() {
+    let fenced = json!({ "notes": "```\n\ncode\n\n```" });
+    let fake = Fake::holding(vec![with(held(1, A), &fenced), held(2, B)]).await;
+
+    let outcome = fake.clean(&Moves(&[(A, B)]), WriteMode::Live).await;
+
+    assert_eq!(counts(&outcome), (1, 0, 0));
+    assert_eq!(fake.bookmark(2)["notes"], "note 2\n\n```\n\ncode\n\n```");
+    assert_eq!(fake.held.lock().unwrap().bookmarks.len(), 1);
+}
+
+#[tokio::test]
 async fn a_title_and_a_note_are_stored_trimmed_and_the_title_cut() {
     struct Rewrites;
     impl CleanupPass for Rewrites {

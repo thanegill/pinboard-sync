@@ -2144,6 +2144,57 @@ async fn a_dry_run_previews_a_merge_and_its_absorbed_urls() {
     );
 }
 
+#[tokio::test]
+async fn a_merge_keeps_repeated_blocks_as_its_dry_run_shows_and_settles() {
+    const FENCED: &str = "```\n\ncode\n\n```";
+    let resident = Bookmark {
+        note: "mine".into(),
+        ..bookmark("https://collide/")
+    };
+    let mover = Bookmark {
+        note: FENCED.into(),
+        ..bookmark("https://x/mover")
+    };
+    let slice = vec![mover.clone(), bookmark("https://x/other")];
+    let pass = FakePass(|bookmark: &Bookmark| {
+        let is_mover = bookmark.note == FENCED;
+        // Another plan targets the mover's URL, so it is never absorbed.
+        let target = if is_mover {
+            "https://collide/"
+        } else {
+            "https://x/mover"
+        };
+        Ok(Plan::Bookmark(Bookmark {
+            url: u(target),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let note_written = async |resident: &Bookmark| {
+        let all = [slice.clone(), vec![resident.clone()]].concat();
+        let pinboard = FakePinboard::default();
+        let shown = run_over(&pinboard, &all, &slice, WriteMode::DryRun, &pass).await;
+        let outcome = run_over(&pinboard, &all, &slice, WriteMode::Live, &pass).await;
+        assert_eq!((outcome.refused, outcome.write_failed), (0, 0));
+        let updated = pinboard.updated.borrow();
+        let write = updated.iter().find(|call| call.url == "https://collide/");
+        let note = write.map(|call| call.extended.clone());
+        let line = note
+            .as_ref()
+            .map(|note| format!("          notes -> {note}"));
+        let mut shown = shown.preview.into_iter();
+        assert_eq!(shown.find(|line| line.contains("notes -> mine")), line);
+        note
+    };
+
+    let merged = format!("mine\n\n{FENCED}");
+    assert_eq!(note_written(&resident).await, Some(merged.clone()));
+    let settled = Bookmark {
+        note: merged,
+        ..resident
+    };
+    assert_eq!(note_written(&settled).await, None);
+}
+
 /// More short blocks than a `posts/add` URL holds.
 const BLOCKS_PAST_THE_LIMIT: usize = 800;
 

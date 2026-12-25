@@ -19,9 +19,9 @@ pub(super) fn incumbent_of(members: &[Member<'_>], target: &Url) -> Option<usize
 }
 
 /// Field-merge the plans of a collision group, `lead` then `rest`, into one bookmark: tags
-/// an ordered, case-sensitive union; the note `lead`'s verbatim plus the rest's blank-line
-/// blocks it lacks; the first non-empty title; the earliest timestamp. Privacy never
-/// widens: `public` only if every member is, `read_later` if any is.
+/// an ordered, case-sensitive union; the note `lead`'s verbatim plus, of each of the rest in
+/// turn, the blank-line blocks it lacks by then; the first non-empty title; the earliest
+/// timestamp. Privacy never widens: `public` only if every member is, `read_later` if any is.
 pub(super) fn merge_bookmarks(lead: &Bookmark, rest: &[&Bookmark]) -> Bookmark {
     let group = || std::iter::once(lead).chain(rest.iter().copied());
     let url = lead.url.clone();
@@ -38,8 +38,11 @@ pub(super) fn merge_bookmarks(lead: &Bookmark, rest: &[&Bookmark]) -> Bookmark {
     // them off again.
     let mut note = lead.note.clone();
     for b in rest {
+        // Against the note before `b`, so a block `b` itself repeats, such as a code fence, is
+        // kept each time.
+        let before = note.clone();
         for block in blocks(&b.note) {
-            if holds_block(&note, block) {
+            if holds_block(&before, block) {
                 continue;
             }
             if !note.is_empty() {
@@ -131,6 +134,32 @@ mod tests {
         ] {
             let merged = merge_bookmarks(&noted(resident), &[&noted(mover)]);
             assert_eq!(merged.note, wanted);
+        }
+    }
+
+    #[test]
+    fn merge_bookmarks_keeps_a_block_a_note_repeats_but_one_of_each_members() {
+        let noted = |note: &str| Bookmark {
+            note: note.into(),
+            ..bookmark("https://t/")
+        };
+        for (movers, wanted) in [
+            (&["```\n\ncode\n\n```"][..], "R\n\n```\n\ncode\n\n```"),
+            (
+                &["a\n\n---\n\nb\n\n---\n\nc"],
+                "R\n\na\n\n---\n\nb\n\n---\n\nc",
+            ),
+            (&["```\r\n\r\ncode\r\n\r\n```"], "R\n\n```\n\ncode\n\n```"),
+            (&["same\n\nM", "N\n\nsame"], "R\n\nsame\n\nM\n\nN"),
+            (&["M\n\nR"], "R\n\nM"),
+        ] {
+            let movers: Vec<Bookmark> = movers.iter().map(|note| noted(note)).collect();
+            let rest: Vec<&Bookmark> = movers.iter().collect();
+
+            let once = merge_bookmarks(&noted("R"), &rest);
+            assert_eq!(once.note, wanted);
+            let twice = merge_bookmarks(&once, &rest);
+            assert_eq!(twice.note, wanted, "the note must not grow on re-merge");
         }
     }
 

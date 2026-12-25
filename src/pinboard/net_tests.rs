@@ -1243,6 +1243,26 @@ mod under_a_lower_limit {
     }
 
     #[tokio::test]
+    async fn a_merge_sends_every_paragraph_the_mover_repeats() {
+        let server = limited_server().await;
+        let resident = with_note("https://t.example/", "mine".into());
+        let mover = with_note("https://m.example/", "```\n\ncode\n\n```".into());
+        let all = vec![resident, mover.clone()];
+        let pass = MapPass::new(&[("https://m.example/", "https://t.example/")]);
+
+        assert_eq!(run_over(&server, &all, &[mover], &pass).await, (1, 0));
+
+        assert_eq!(
+            sent(&server, "/posts/add", "https://t.example/").await,
+            ["mine\n\n```\n\ncode\n\n```"]
+        );
+        assert_eq!(
+            sent(&server, "/posts/delete", "https://m.example/").await,
+            ["https://m.example/"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_later_rewrite_in_place_keeps_its_whole_note() {
         let server = limited_server().await;
         let second = with_note("https://c.example/", "second ".repeat(700));

@@ -11,8 +11,10 @@ use crate::test_support::{open_destination, stored_at, FakePinboard, NO_DATING};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod duplicates;
 mod imported;
 mod notes;
+mod pinboard_rows;
 
 /// A destination holding `bookmarks` whose writes go to `server`.
 fn destination_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {
@@ -823,8 +825,8 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
     let config = Config::parse(ONE_DOWN).unwrap();
     let destinations = Destination::all(&config);
     let post = |domain: &str| format!("https://{domain}/r/rust/comments/abc/x/");
-    let twice = stored_at(&post("www.reddit.com"));
-    let stored = [twice.clone(), twice];
+    let twice = stored_at("https://www.reddit.com/r/rust/comments/twice/x/");
+    let stored = [stored_at(&post("www.reddit.com")), twice.clone(), twice];
     let cleanup = || SourceCleanup {
         label: "reddit".into(),
         hook: HookOnce::new(None),
@@ -840,9 +842,18 @@ async fn a_cleanup_runs_each_destinations_own_pass() {
         let run = async {
             if all {
                 let run = AllRun::default();
-                clean_up_all(&destinations, open, &[cleanup()], run, WriteMode::Live).await
+                clean_up_all(
+                    &destinations,
+                    open,
+                    &[cleanup()],
+                    run,
+                    WriteMode::Live,
+                    Some(true),
+                )
+                .await
             } else {
-                run_cleanup_source(&destinations, open, &cleanup(), WriteMode::Live).await
+                run_cleanup_source(&destinations, open, &cleanup(), WriteMode::Live, Some(true))
+                    .await
             }
         };
         let run = Box::pin(crate::http::recording_waits(run));
@@ -900,6 +911,7 @@ async fn a_failed_cleanup_pass_fails_a_run_over_several_destinations() {
         opening(&a, &b, &stored),
         &cleanup,
         WriteMode::Live,
+        Some(true),
     )
     .await;
     let all = clean_up_all(
@@ -908,6 +920,7 @@ async fn a_failed_cleanup_pass_fails_a_run_over_several_destinations() {
         &[cleanup],
         AllRun::default(),
         WriteMode::Live,
+        Some(true),
     )
     .await;
 
@@ -1050,7 +1063,8 @@ async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destina
             passes: destinations.iter().map(|_| pass()).collect(),
         };
         let run = async || {
-            let run = run_cleanup_source(&destinations, open, &cleanup, WriteMode::Live);
+            let run =
+                run_cleanup_source(&destinations, open, &cleanup, WriteMode::Live, Some(true));
             Box::pin(crate::http::recording_waits(run)).await.0
         };
 
@@ -1098,7 +1112,7 @@ async fn after_moving_notes(pass: &CleanupPass, bookmark: serde_json::Value) -> 
         });
         let run = async {
             let view = AccountView::new(client.all().await.unwrap());
-            let store = CleanupStore::new(&client, view, WriteMode::Live);
+            let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::Merge);
             naming_source("test", pass.run(&store)).await.unwrap();
         };
         naming_destination("linkding", run).await;
@@ -1137,7 +1151,7 @@ async fn converting_an_articles_note_keeps_its_date() {
     let client = fake.client();
     let run = async {
         let view = AccountView::new(client.all().await.unwrap());
-        let store = CleanupStore::new(&client, view, WriteMode::Live);
+        let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::Merge);
         naming_source("hackernews", pass.run(&store)).await.unwrap();
     };
     naming_destination("linkding", run).await;
@@ -1208,7 +1222,7 @@ async fn hackernews_looks_up_only_the_notes_it_may_convert() {
         });
         let run = async {
             let view = AccountView::new(client.all().await.unwrap());
-            let store = CleanupStore::new(&client, view, WriteMode::Live);
+            let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::Merge);
             let pass = hackernews_pass(&algolia);
             naming_source("hackernews", pass.run(&store)).await.unwrap();
         };
@@ -1274,7 +1288,16 @@ async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
         hook: HookOnce::new(None),
         passes: destinations.iter().map(|_| pass(&sources)).collect(),
     });
-    let run = |mode| clean_up_all(&destinations, open, &cleanups, AllRun::default(), mode);
+    let run = |mode| {
+        clean_up_all(
+            &destinations,
+            open,
+            &cleanups,
+            AllRun::default(),
+            mode,
+            Some(true),
+        )
+    };
 
     let dry_run = crate::test_support::capturing_stdout(run(WriteMode::DryRun));
     let (result, printed) = Box::pin(dry_run).await;
@@ -1288,6 +1311,7 @@ async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
         &cleanups,
         AllRun::default(),
         WriteMode::DryRun,
+        Some(true),
     );
     let (result, printed) = Box::pin(crate::test_support::capturing_stdout(alone)).await;
     result.unwrap();
@@ -1596,13 +1620,8 @@ async fn every_line_of_a_cleanup_names_its_destination_and_source() {
         let open = async |destination: &Destination| match destination {
             Destination::Linkding { .. } => destination.open(TokenFlag::NotTaken).await,
             Destination::Pinboard { .. } => {
-                let stored = [
-                    stored_at(post),
-                    stored_at(post),
-                    stored_at(repo),
-                    stored_at(repo),
-                ];
-                let held = if destination.name() == "work" { 0 } else { 4 };
+                let stored = [stored_at(post), stored_at(post), stored_at(repo)];
+                let held = if destination.name() == "work" { 0 } else { 3 };
                 Ok(OpenDestination {
                     label: destination.label(),
                     ..destination_at(&pinboard, &stored[..held])
@@ -1633,6 +1652,7 @@ async fn every_line_of_a_cleanup_names_its_destination_and_source() {
             &cleanups,
             AllRun::default(),
             state.mode(),
+            Some(true),
         );
         let run = Box::pin(crate::http::recording_waits(run));
         let ((_, _), logs) = crate::test_support::capturing_logs(run).await;
@@ -1720,7 +1740,7 @@ async fn a_refused_lookup_is_logged_for_each_destination() {
     ];
     let open = opening(&a, &b, &stored);
 
-    let run = run_cleanup_source(&destinations, open, &cleanup, WriteMode::Live);
+    let run = run_cleanup_source(&destinations, open, &cleanup, WriteMode::Live, Some(true));
     let (result, logs) = crate::test_support::capturing_logs(Box::pin(run)).await;
 
     result.unwrap();

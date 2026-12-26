@@ -37,7 +37,7 @@ async fn clean(fake: &Fake, entry: Entry, passes: &[CleanupPass]) -> Vec<String>
         let client = client(fake, entry);
         let run = async {
             let view = AccountView::new(client.all().await.unwrap());
-            let store = CleanupStore::new(&client, view, WriteMode::Live);
+            let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::Merge);
             naming_source("test", pass.run(&store)).await
         };
         Box::pin(naming_destination("linkding", run)).await.unwrap();

@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** setting one secret both inline and by `*_file` is an error.
 - **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
   secret you load with your own `LoadCredential`, give the original file's path instead.
+- **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
+  them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
+  the destination or pass `--merge-duplicates`.
 - Every log line about a destination or a source's account starts with its name, such as
   `pinboard:` or `linkding[home]: github[work]:`.
 - A dry run's listing has the destination as a heading.
@@ -59,6 +62,10 @@ All notable changes to this project are documented here. The format is based on
   only in their line ends, as after saving one in a browser.
 - `cleanup` no longer drops a paragraph that repeats within a note, such as the closing
   fence of a code block, when it merges that bookmark into another.
+- `cleanup` no longer writes over or deletes the wrong one of two Pinboard bookmarks whose
+  URLs differ only in spelling, such as `/é/` and `/%C3%A9/`: it leaves both alone.
+- `cleanup` changes a Pinboard bookmark under the spelling it was saved with, such as
+  `https://example.com` with no slash. It could add a second one beside it.
 
 ## [0.7.0] - 2026-11-11
 

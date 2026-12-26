@@ -680,6 +680,7 @@ fn example_config_documents_every_field() {
         use_post_date,
         post_date_max_age_days,
         cleanup_stale_to_now,
+        merge_duplicates,
         overrides,
     });
     let linkding = documented_fields!(LinkdingAccount {
@@ -697,6 +698,7 @@ fn example_config_documents_every_field() {
         use_post_date,
         post_date_max_age_days,
         cleanup_stale_to_now,
+        merge_duplicates,
         overrides,
         import,
     });
@@ -1333,4 +1335,38 @@ fn a_zero_cap_with_stale_to_now_is_refused_for_the_destination_that_resolves_it(
         ),
         "{error}"
     );
+}
+
+/// Merging is a destination's alone to set: the bookmarks merged can be from several sources.
+#[test]
+fn merge_duplicates_is_refused_anywhere_but_on_a_destination() {
+    let on = "merge_duplicates = true";
+    for destination in [
+        format!("[[pinboard]]\n{on}"),
+        format!("[[linkding]]\nurl = \"https://l.example\"\n{on}"),
+        format!("[defaults.pinboard]\n{on}"),
+        format!("[defaults.linkding]\n{on}"),
+    ] {
+        Config::parse(&destination).unwrap_or_else(|e| panic!("{destination}: {e:#}"));
+    }
+    for elsewhere in [
+        on.to_owned(),
+        format!("[[reddit]]\n{on}"),
+        format!("[[github]]\n{on}"),
+        format!("[[hackernews]]\n{on}"),
+        format!("[defaults.reddit]\n{on}"),
+        format!("[defaults.github]\n{on}"),
+        format!("[defaults.hackernews]\n{on}"),
+        format!("[[pinboard]]\noverride = {{ {on} }}"),
+        format!("[[pinboard]]\noverride = {{ github = {{ {on} }} }}"),
+        format!("[[linkding]]\nurl = \"https://l.example\"\noverride = {{ {on} }}"),
+    ] {
+        let error = Config::parse(&elsewhere).err();
+        let error = error.unwrap_or_else(|| panic!("{elsewhere} parsed"));
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("unknown field `merge_duplicates`"),
+            "{error}"
+        );
+    }
 }

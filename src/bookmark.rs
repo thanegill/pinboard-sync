@@ -3,7 +3,7 @@
 //! ([`crate::pinboard::PinboardBookmark`]), converted on read and in `pinboard::post_add`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use log::warn;
@@ -72,12 +72,20 @@ pub trait BookmarkStore {
     /// Re-add an existing bookmark with normalized fields, as [`Self::fit`] keeps it, or
     /// write nothing when the store refuses it as too long.
     async fn update(&self, b: &Bookmark) -> Result<UpdateOutcome>;
+    /// Store a bookmark that moves to its URL, as [`Self::update`] would, but leave one
+    /// already there as it is.
+    async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
 
     /// What the store tells bookmarks apart by: two URLs with one identity name one bookmark.
     /// Each spelling is its own unless a store says otherwise.
     fn url_identity(&self, url: &Url) -> String {
         url.as_str().to_owned()
+    }
+
+    /// How the store spells the URL of each bookmark it held at `url` when it was read.
+    fn stored_as(&self, _url: &Url) -> Vec<String> {
+        Vec::new()
     }
 
     /// Whether a write to a URL replaces the bookmark stored there. A store where it doesn't
@@ -207,6 +215,36 @@ pub trait BookmarkStore {
         outcome
     }
 
+    /// Move the bookmark at `old_url` to where `moved` is, a URL that held none when the run
+    /// read the account. If one is there now, both stay ([`WriteOutcome::target_taken`]).
+    async fn apply_move(&self, moved: &Bookmark, old_url: &Url) -> WriteOutcome {
+        let to = &moved.url;
+        let written = self.move_to(moved).await;
+        let taken = match written.with_context(|| format!("moving a bookmark to {to}")) {
+            Err(e) => return WriteOutcome::failed(e),
+            Ok(MoveOutcome::TooLong) => return WriteOutcome::too_long(),
+            Ok(MoveOutcome::Written) => {
+                let mut outcome = WriteOutcome::wrote();
+                let deleted = self.delete(old_url).await;
+                let deleted = deleted.with_context(|| format!("deleting old URL {old_url}"));
+                outcome.record_delete(old_url, deleted);
+                return outcome;
+            }
+            Ok(MoveOutcome::AlreadyExists) => {
+                format!("{to}, where it would move, holds one the run did not find there")
+            }
+            // Deleting the old one would lose it if the one there is not this write's.
+            Ok(MoveOutcome::Unconfirmed) => format!(
+                "{to}, where it would move, holds one the run did not find there, perhaps from a \
+                 first try to move it that got no answer"
+            ),
+        };
+        WriteOutcome {
+            target_taken: Some(taken),
+            ..WriteOutcome::default()
+        }
+    }
+
     /// `update` the merged record, then delete each absorbed `old_urls` entry but the
     /// target, so a later run sees one bookmark and converges. A failed delete doesn't stop
     /// the independent rest. A refused write deletes nothing ([`WriteOutcome::too_long`]).
@@ -334,6 +372,18 @@ pub enum UpdateOutcome {
     TooLong,
 }
 
+/// What a store did with a bookmark moving to a URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome {
+    Written,
+    /// As [`UpdateOutcome::TooLong`].
+    TooLong,
+    /// As [`AddOutcome::AlreadyExists`].
+    AlreadyExists,
+    /// As [`AddOutcome::Unconfirmed`].
+    Unconfirmed,
+}
+
 /// What a write accomplished. Not a `Result<()>`: a merge whose write landed and whose
 /// delete failed changed the account, which a caller must tell from "nothing happened".
 #[must_use]
@@ -347,6 +397,8 @@ pub struct WriteOutcome {
     /// Why the store left everything as it was, though it is working: nothing was written or
     /// deleted.
     pub declined: Option<String>,
+    /// Why a move left everything as it was: its target holds a bookmark now.
+    pub target_taken: Option<String>,
     /// URLs the store confirmed hold no bookmark any more: deleted, or moved.
     pub deleted: Vec<Url>,
     /// The first failure, if any. Later deletes are still attempted.
@@ -373,6 +425,7 @@ impl WriteOutcome {
             wrote: false,
             too_long: false,
             declined: Some(why),
+            target_taken: None,
             deleted: Vec::new(),
             error: None,
         }
@@ -417,6 +470,9 @@ pub struct AccountView {
     /// Insertion order: a rewritten URL keeps its place.
     order: Vec<Url>,
     by_url: HashMap<Url, Bookmark>,
+    /// The URLs the account holds several bookmarks at, spelled differently: a write or a
+    /// delete there could reach the wrong one.
+    held_twice: HashSet<Url>,
 }
 
 impl AccountView {
@@ -424,14 +480,11 @@ impl AccountView {
         let mut view = Self {
             order: Vec::with_capacity(bookmarks.len()),
             by_url: HashMap::with_capacity(bookmarks.len()),
+            held_twice: HashSet::new(),
         };
         for bookmark in bookmarks {
-            // Two wire rows can parse to one `Url`: keep the first and say so.
-            if let Some(kept) = view.by_url.get(&bookmark.url) {
-                warn!(
-                    "the account holds {} more than once; keeping the first ({})",
-                    bookmark.url, kept.title
-                );
+            if view.by_url.contains_key(&bookmark.url) {
+                view.held_twice.insert(bookmark.url);
                 continue;
             }
             view.order.push(bookmark.url.clone());
@@ -443,6 +496,11 @@ impl AccountView {
     /// The bookmark stored at `url`, if any.
     pub fn get(&self, url: &Url) -> Option<&Bookmark> {
         self.by_url.get(url)
+    }
+
+    /// Whether the account holds several bookmarks at `url`, of which this has the first.
+    pub fn is_held_twice(&self, url: &Url) -> bool {
+        self.held_twice.contains(url)
     }
 
     /// Every bookmark, in `posts/all` order.
@@ -463,6 +521,25 @@ impl AccountView {
     pub fn remove(&mut self, url: &Url) {
         self.by_url.remove(url);
         self.order.retain(|ordered| ordered != url);
+    }
+}
+
+/// What `cleanup` does with bookmarks that would end up at one URL. A merge deletes all but
+/// one of them, so it is only for whoever asks for it (`merge_duplicates`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum OnDuplicate {
+    #[default]
+    LeaveAlone,
+    Merge,
+}
+
+impl From<bool> for OnDuplicate {
+    fn from(merge_duplicates: bool) -> Self {
+        if merge_duplicates {
+            Self::Merge
+        } else {
+            Self::LeaveAlone
+        }
     }
 }
 
@@ -506,13 +583,19 @@ impl WriteMode {
 pub trait AccountState {
     /// The bookmark stored at `url` right now, if any.
     fn resident(&self, url: &Url) -> Option<Bookmark>;
+    /// Whether the account holds several bookmarks at `url`, told apart only by a spelling
+    /// that parsing drops. Nothing may be written or deleted there.
+    fn is_held_twice(&self, url: &Url) -> bool;
     /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
     /// ([`BookmarkStore::url_identity`]).
     fn spellings(&self, url: &Url) -> Vec<Url>;
-    /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it.
+    /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it, but
+    /// none at a URL that [`Self::is_held_twice`].
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark>;
     /// Whether writes are sent, or only previewed.
     fn write_mode(&self) -> WriteMode;
+    /// Whether bookmarks landing on one URL are merged.
+    fn on_duplicate(&self) -> OnDuplicate;
 }
 
 /// A [`BookmarkStore`] that keeps an [`AccountView`] in step with what it writes.
@@ -529,21 +612,36 @@ pub struct CleanupStore<'a, P> {
     /// The view's URLs by their identity.
     spellings: RefCell<HashMap<String, Vec<Url>>>,
     mode: WriteMode,
+    on_duplicate: OnDuplicate,
 }
 
 impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
-    pub fn new(inner: &'a P, view: AccountView, mode: WriteMode) -> Self {
+    pub fn new(
+        inner: &'a P,
+        view: AccountView,
+        mode: WriteMode,
+        on_duplicate: OnDuplicate,
+    ) -> Self {
         let mut spellings: HashMap<String, Vec<Url>> = HashMap::new();
         for bookmark in view.iter() {
             let identity = inner.url_identity(&bookmark.url);
             let same = spellings.entry(identity).or_default();
             same.push(bookmark.url.clone());
+            if view.is_held_twice(&bookmark.url) {
+                warn!(
+                    "the account holds {} more than once, spelled differently, so cleanup \
+                     leaves each as it is: {}",
+                    bookmark.url,
+                    inner.stored_as(&bookmark.url).join(" and ")
+                );
+            }
         }
         Self {
             inner,
             view: RefCell::new(view),
             spellings: RefCell::new(spellings),
             mode,
+            on_duplicate,
         }
     }
 
@@ -582,6 +680,10 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
         self.view.borrow().get(url).cloned()
     }
 
+    fn is_held_twice(&self, url: &Url) -> bool {
+        self.view.borrow().is_held_twice(url)
+    }
+
     fn spellings(&self, url: &Url) -> Vec<Url> {
         let spellings = self.spellings.borrow();
         let same = spellings.get(&self.inner.url_identity(url));
@@ -589,16 +691,19 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
     }
 
     fn snapshot(&self, keep: impl Fn(&Bookmark) -> bool) -> Vec<Bookmark> {
-        self.view
-            .borrow()
-            .iter()
-            .filter(|bookmark| keep(bookmark))
+        let view = self.view.borrow();
+        view.iter()
+            .filter(|bookmark| !view.is_held_twice(&bookmark.url) && keep(bookmark))
             .cloned()
             .collect()
     }
 
     fn write_mode(&self) -> WriteMode {
         self.mode
+    }
+
+    fn on_duplicate(&self) -> OnDuplicate {
+        self.on_duplicate
     }
 }
 
@@ -631,6 +736,18 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         Ok(update)
     }
 
+    async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome> {
+        let moved = if self.mode.is_dry_run() {
+            MoveOutcome::Written
+        } else {
+            self.inner.move_to(b).await?
+        };
+        if moved == MoveOutcome::Written {
+            self.insert(b);
+        }
+        Ok(moved)
+    }
+
     async fn delete(&self, url: &Url) -> Result<()> {
         if !self.mode.is_dry_run() {
             self.inner.delete(url).await?;
@@ -647,6 +764,16 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
             self.inner.apply_update(update, old_url).await
         };
         self.follow(Some(update), outcome)
+    }
+
+    async fn apply_move(&self, moved: &Bookmark, old_url: &Url) -> WriteOutcome {
+        let outcome = if self.mode.is_dry_run() {
+            self.inner.preview_merge(moved, &[old_url]);
+            WriteOutcome::previewed(&moved.url, &[old_url])
+        } else {
+            self.inner.apply_move(moved, old_url).await
+        };
+        self.follow(Some(moved), outcome)
     }
 
     async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
@@ -675,6 +802,10 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
 
     fn url_identity(&self, url: &Url) -> String {
         self.inner.url_identity(url)
+    }
+
+    fn stored_as(&self, url: &Url) -> Vec<String> {
+        self.inner.stored_as(url)
     }
 
     fn overwrites(&self) -> bool {

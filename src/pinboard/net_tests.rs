@@ -247,8 +247,8 @@ async fn an_add_refused_on_a_retry_may_have_written_its_cut_note() {
         ..post()
     };
 
-    let ((added, logs), _waits) =
-        crate::http::recording_waits(capturing_logs(client.add(&long))).await;
+    let adding = crate::http::recording_waits(capturing_logs(client.add(&long)));
+    let ((added, logs), _waits) = Box::pin(adding).await;
 
     assert_eq!(added.unwrap(), crate::bookmark::AddOutcome::Unconfirmed);
     assert!(
@@ -395,7 +395,7 @@ async fn add_sends_every_tag_and_cuts_the_note_to_make_room() {
 }
 
 #[tokio::test]
-async fn update_refuses_a_414_without_retrying_and_add_still_halves() {
+async fn a_rewrite_refuses_a_414_without_retrying_and_add_still_halves() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/posts/add"))
@@ -415,12 +415,13 @@ async fn update_refuses_a_414_without_retrying_and_add_still_halves() {
     });
 
     assert_eq!(client.update(&long).await.unwrap(), UpdateOutcome::TooLong);
-    assert_eq!(sent_notes(&server).await.len(), 1, "no retry");
+    assert_eq!(client.move_to(&long).await.unwrap(), MoveOutcome::TooLong);
+    assert_eq!(sent_notes(&server).await.len(), 2, "no retry");
 
     client.add(&long).await.unwrap();
     let sent = sent_notes(&server).await;
-    assert_eq!(sent.len(), 3, "a 414, then the halved write");
-    assert!(sent[2].len() < long.note.len());
+    assert_eq!(sent.len(), 4, "a 414, then the halved write");
+    assert!(sent[3].len() < long.note.len());
 }
 
 /// The `extended` value of every request `server` received, in order.
@@ -655,7 +656,7 @@ async fn add_stops_halving_once_the_fields_besides_the_note_are_over_the_next_bu
 /// is refused before anything is sent.
 mod between_the_budget_and_the_limit {
     use super::*;
-    use crate::bookmark::{AccountView, CleanupStore, WriteMode};
+    use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
     use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
     use crate::source::SourceError;
     use crate::test_support::NO_DATING;
@@ -679,7 +680,12 @@ mod between_the_budget_and_the_limit {
         planned: &Bookmark,
         mode: WriteMode,
     ) -> PassOutcome {
-        let store = CleanupStore::new(client, AccountView::new(vec![stored.clone()]), mode);
+        let store = CleanupStore::new(
+            client,
+            AccountView::new(vec![stored.clone()]),
+            mode,
+            OnDuplicate::Merge,
+        );
         let pass = Planned(planned.clone());
         let slice = std::slice::from_ref(stored);
         crate::http::recording_waits(run_pass(&store, slice, "test", NO_DATING, &pass))
@@ -1067,7 +1073,7 @@ async fn successive_adds_wait_out_the_rate_limit_between_them() {
 /// full budget again.
 mod under_a_lower_limit {
     use super::*;
-    use crate::bookmark::{AccountView, CleanupStore, WriteMode};
+    use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
     use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
     use crate::source::SourceError;
     use crate::test_support::NO_DATING;
@@ -1188,7 +1194,12 @@ mod under_a_lower_limit {
         pass: &MapPass,
     ) -> (usize, usize) {
         let client = client(server);
-        let store = CleanupStore::new(&client, AccountView::new(all.to_vec()), WriteMode::Live);
+        let store = CleanupStore::new(
+            &client,
+            AccountView::new(all.to_vec()),
+            WriteMode::Live,
+            OnDuplicate::Merge,
+        );
         let (outcome, _) =
             crate::http::recording_waits(run_pass(&store, slice, "test", NO_DATING, pass)).await;
         (outcome.changed, outcome.refused)
@@ -1363,4 +1374,41 @@ async fn an_add_tells_a_refused_bookmark_from_a_failing_pinboard() {
     };
     let error = client(&MockServer::start().await).add(&unsendable).await;
     assert!(matches!(error, Err(AddError::Refused(_))), "{error:?}");
+}
+
+/// A host can be shorter as parsed than as Pinboard holds and gets it.
+#[tokio::test]
+async fn a_note_is_cut_to_fit_the_url_as_it_is_sent() {
+    let server = MockServer::start().await;
+    let href = format!("https://{}.example/", "\u{fc}".repeat(20));
+    let held = json!([{ "href": href, "description": "t", "extended": "n ".repeat(4500), "time": "2020-01-01T00:00:00Z" }]);
+    for (at, answer) in [
+        ("/posts/all", held),
+        ("/posts/add", json!({ "result_code": "done" })),
+    ] {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&server)
+            .await;
+    }
+    let client = client(&server);
+    let held = client.all().await.unwrap().remove(0);
+
+    assert_eq!(client.update(&held).await.unwrap(), UpdateOutcome::Written);
+
+    let sent = sent_urls(&server).await.pop().unwrap();
+    assert!(sent.query_pairs().any(|(_, value)| value == *href));
+    let length = sent_lengths(&server).await.pop().unwrap();
+    assert!(
+        (MAX_URL_BYTES - 10..=MAX_URL_BYTES).contains(&length),
+        "{length}"
+    );
+
+    let bare = Bookmark {
+        note: String::new(),
+        ..held
+    };
+    assert_eq!(client.update(&bare).await.unwrap(), UpdateOutcome::Written);
+    let length = sent_lengths(&server).await.pop().unwrap();
+    assert_eq!(client.sent_without_note(&bare), length);
 }

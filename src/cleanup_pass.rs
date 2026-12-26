@@ -16,16 +16,21 @@
 //! neither leads that merge nor blocks it. A write the store could never send
 //! ([`BookmarkStore::can_write`]) is refused before any write, its members left in place.
 //!
-//! A rewrite never deletes an old URL that another plan targets, so chained rewrites can't
-//! clobber each other. Every refusal decided before the first write is closed under
+//! All of that is only for a store told to merge ([`OnDuplicate`]). Otherwise the record
+//! stored at the target stays the only one there, or where none is, the plan that would have
+//! led the merge moves alone ([`BookmarkStore::apply_move`]); the others are left as they
+//! are, where they are. Nothing is written over either, so that no bookmark is lost,
+//! whichever writes fail.
+//!
+//! A rewrite never deletes an old URL that another plan will write over, so chained rewrites
+//! can't clobber each other. Every refusal decided before the first write is closed under
 //! [`propagate_refusals`], which makes it order-independent; a write that did not land
 //! re-closes it over the groups not yet written, so that is the one case where order shows.
 //! Groups are written in [`write_order`], each after the group moving its target's occupant
 //! away, so a failed move is protected before anything lands on the record it left behind.
-//! A cycle of moves, such as a swap, has no such order, so it is refused for a store that
-//! doesn't write over what is at a URL ([`BookmarkStore::overwrites`]). The dry-run lines and
-//! tallies go into a [`PassOutcome`], and [`PassOutcome::into_result`] decides whether the
-//! run failed.
+//! A cycle of moves, such as a swap, has no such order, so it is refused where nothing may
+//! be written over ([`may_write_over`]). The dry-run lines and tallies go into a
+//! [`PassOutcome`], and [`PassOutcome::into_result`] decides whether the run failed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,7 +40,7 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    warn_note_cut, AccountState, Bookmark, BookmarkStore, TooLongToSend, WriteMode,
+    warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend, WriteMode,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -117,6 +122,9 @@ pub struct PassOutcome {
     /// unless its group is refused whole. A write refused as too long, up front
     /// ([`BookmarkStore::can_write`]) or when sent, adds one besides its held-back plans.
     pub refused: usize,
+    /// Bookmarks left alone since merging is off and another has, or gets, the URL they would
+    /// move to. Neither a refusal nor a failure: it is what was asked for.
+    pub left_alone: usize,
     /// Bookmarks the source answered for ([`Plan::Bookmark`] or [`Plan::Unchanged`], never
     /// [`Plan::Skipped`]): the evidence that it is reachable.
     pub reached: usize,
@@ -142,10 +150,16 @@ enum Refusal {
     /// The target holds a record the pass couldn't read (a failed lookup, or one a halt
     /// stopped it short of), so what is stored there may be stale.
     Unreadable,
+    /// The target holds several bookmarks ([`AccountState::is_held_twice`]), and a write there
+    /// could reach any of them.
+    HeldTwice,
     /// The target holds a bookmark whose own rewrite was refused, so it never moved. A plan
     /// held back over visibility or a cut note lands here too: its reason is logged where
     /// it was refused, and the next group needs to know only that the URL is still taken.
     OccupiedByRefused,
+    /// The target holds a bookmark left alone as a duplicate, or one that couldn't move
+    /// because of one.
+    LeftAlone,
     /// The target holds a bookmark whose own rewrite *failed*: apart from
     /// [`Refusal::OccupiedByRefused`], since the writes, not the plan, are the problem.
     WriteFailed,
@@ -161,7 +175,9 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let reason = match self {
             Self::Unreadable => "occupied by a bookmark this pass could not read",
+            Self::HeldTwice => "occupied by several bookmarks, spelled differently",
             Self::OccupiedByRefused => "occupied by a rewrite that was itself refused",
+            Self::LeftAlone => "occupied by a bookmark left alone",
             Self::WriteFailed => "occupied by a bookmark whose own rewrite failed",
             Self::TooLong => {
                 return write!(
@@ -305,15 +321,12 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         };
     }
     let mut outcome = PassOutcome::default();
+    let mut plans = plan_all(store, bookmarks, dates, pass, &mut outcome).await;
+    settle_targets(store, &mut plans).await;
     let Planned {
-        mut pairs,
+        pairs,
         mut untouchable,
-    } = plan_all(store, bookmarks, dates, pass, &mut outcome).await;
-    settle_spellings(store, &mut pairs);
-    // By the URL each plan ends up with: a plan only respelling its own is no change.
-    for PlannedPair { stored, planned } in &mut pairs {
-        planned.tags = store.planned_tags(stored, planned).await;
-    }
+    } = plans;
     let (first_appearance, mut groups) = group_by_target(&pairs);
     let group_order = write_order(&first_appearance, &groups);
     let residents = residents_of(store, &pairs, &group_order, &untouchable);
@@ -415,11 +428,28 @@ fn summarize(outcome: &PassOutcome, mode: WriteMode) {
     } else {
         info!("done: updated {} bookmark(s)", outcome.changed);
     }
+    if outcome.left_alone > 0 {
+        info!(
+            "{} bookmark(s) left alone because of duplicates, each logged above; see \
+             `merge_duplicates`",
+            outcome.left_alone
+        );
+    }
     if outcome.refused > 0 {
         warn!(
             "{} rewrite(s) not made, each logged above with why",
             outcome.refused
         );
+    }
+}
+
+/// Tally, log and preview the bookmark at `url`, which merging would have moved or absorbed.
+fn leave_alone(outcome: &mut PassOutcome, mode: WriteMode, url: &Url, why: &str) {
+    outcome.left_alone += 1;
+    info!("leaving {url} alone: {why}");
+    if mode.is_dry_run() {
+        let line = preview::detail(format!("(left alone: {why})"));
+        emit_preview(&mut outcome.preview, url, [line]);
     }
 }
 
@@ -514,6 +544,20 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
     Planned { pairs, untouchable }
 }
 
+/// Settle the URL each plan ends up with, and what depends on it: its tags, and whether
+/// anything may be written there.
+async fn settle_targets<S: BookmarkStore + AccountState>(store: &S, plans: &mut Planned<'_>) {
+    settle_spellings(store, &mut plans.pairs);
+    // By the settled URL: a plan only respelling its own is no change.
+    for PlannedPair { stored, planned } in &mut plans.pairs {
+        planned.tags = store.planned_tags(stored, planned).await;
+        if store.is_held_twice(&planned.url) {
+            let target = planned.url.clone();
+            plans.untouchable.insert(target, Refusal::HeldTwice);
+        }
+    }
+}
+
 /// Give plans whose URLs the store takes for one ([`BookmarkStore::url_identity`]) one
 /// spelling, so the rest of the pass can compare URLs as they are: the plan's own when a
 /// bookmark is stored under it, else a stored one, the planned bookmark's before another's,
@@ -601,9 +645,16 @@ fn write_order<'p>(
     order
 }
 
-/// Why nothing may move to `key`, from [`BookmarkStore::conflict_at`]: `None` for a group
-/// whose record is there already, a resident or its incumbent.
-fn conflict_at<S: BookmarkStore>(
+/// Whether a write may replace a bookmark that hasn't left its URL yet. Not with merging off,
+/// where no bookmark is lost, even in a cycle of moves whose writes fail.
+fn may_write_over<S: BookmarkStore + AccountState>(store: &S) -> bool {
+    store.overwrites() && store.on_duplicate() == OnDuplicate::Merge
+}
+
+/// Why nothing may move to `key`: [`BookmarkStore::conflict_at`], or a bookmark still there
+/// that may not be written over ([`may_write_over`]). `None` for a group whose record is there
+/// already, a resident or its incumbent.
+fn conflict_at<S: BookmarkStore + AccountState>(
     store: &S,
     key: &Url,
     group: &[Member<'_>],
@@ -613,7 +664,10 @@ fn conflict_at<S: BookmarkStore>(
         return None;
     }
     let moving: Vec<&Url> = group.iter().map(|member| &member.stored.url).collect();
-    store.conflict_at(key, &moving)
+    store.conflict_at(key, &moving).or_else(|| {
+        (!may_write_over(store) && store.resident(key).is_some())
+            .then(|| "the bookmark there has not moved away".to_owned())
+    })
 }
 
 /// Every group's resident, before any write: the live view's record at its target that the
@@ -665,13 +719,17 @@ struct HeldBack<'p> {
     staying: Option<bool>,
 }
 
-impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
+impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// After leading each group with no record staying with a sendable mover where it has
-    /// one, runs each hold-back on the groups the last left: visibility, cut notes, writes
-    /// that can't be sent, then bookmarks a merge may not delete.
+    /// one, runs each hold-back on the groups the last left: with merging off, all that a
+    /// merge would delete; then visibility, cut notes, writes that can't be sent, and
+    /// bookmarks a merge may not delete.
     async fn hold_back(mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) -> HeldBackPlans {
         self.lead_with_an_active_mover(groups);
         self.lead_with_a_sendable_mover(groups);
+        if self.store.on_duplicate() == OnDuplicate::LeaveAlone {
+            self.leave_duplicates_alone(groups);
+        }
         self.hold_back_visibility_mismatches(groups);
         self.hold_back_cut_notes(groups);
         self.hold_back_unwritable(groups);
@@ -679,6 +737,33 @@ impl<'p, S: BookmarkStore> HoldBacks<'_, 'p, S> {
         HeldBackPlans {
             from: self.held_from,
             kept,
+        }
+    }
+
+    /// Drop from each group all that a merge would delete, marking each one's URL occupied:
+    /// every mover where a record stays, else all but the one that leads. So no group left
+    /// has anything to merge.
+    fn leave_duplicates_alone(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
+        for key in self.group_order {
+            if self.untouchable.contains_key(*key) {
+                continue;
+            }
+            let resident = self.residents.contains_key(key);
+            let members = members_at(groups, key);
+            let lead = lead_of(members, key, resident).map(|at| members.remove(at));
+            let why = match lead {
+                Some(lead) if lead.stored.url != **key => {
+                    format!("{} would move to {key} too", lead.stored.url)
+                }
+                _ => format!("it is a duplicate of {key}"),
+            };
+            for mover in std::mem::replace(members, lead.into_iter().collect()) {
+                let mover = &mover.stored.url;
+                leave_alone(self.outcome, self.mode, mover, &why);
+                self.untouchable
+                    .entry(mover.clone())
+                    .or_insert(Refusal::LeftAlone);
+            }
         }
     }
 
@@ -1162,7 +1247,7 @@ struct GroupWriter<'s, 'p, S> {
     outcome: PassOutcome,
 }
 
-impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
+impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
     /// Tally a write refused as too long, its members stored at `stored`: a refusal, unless
     /// a cycle of moves already wrote over one of them, whose record is then lost.
     fn tally_too_long<'u>(&mut self, what: &str, stored: impl IntoIterator<Item = &'u Url>) {
@@ -1209,13 +1294,21 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
     /// Whether a write that empties `url` deletes the bookmark there: not when another plan's
     /// write will replace it.
     fn deletes(&self, url: &Url) -> bool {
-        !(self.store.overwrites() && self.targets.contains(url))
+        !(may_write_over(self.store) && self.targets.contains(url))
     }
 
     /// Tally a group whose target must not be written, `held` plans held back from it: one
-    /// refusal covering them, unless a cycle of moves wrote over a member
-    /// ([`Self::written_over`]); then it is a failed write, and each held plan a refusal.
+    /// refusal covering them. If its occupant was left alone, so are its members; if a cycle
+    /// of moves wrote over a member ([`Self::written_over`]), it is a failed write, and each
+    /// held plan a refusal.
     fn skip_group(&mut self, key: &Url, group: &[Member<'_>], reason: Refusal, held: usize) {
+        if reason == Refusal::LeftAlone {
+            let why = format!("it would move to {key}, {reason}");
+            for member in group {
+                leave_alone(&mut self.outcome, self.mode, &member.stored.url, &why);
+            }
+            return;
+        }
         let Some(lost) = self.written_over(group.iter().map(|member| &member.stored.url)) else {
             self.refuse_group(key, reason);
             return;
@@ -1271,16 +1364,22 @@ impl<S: BookmarkStore> GroupWriter<'_, '_, S> {
 
         // Through the store even in a dry run: it withholds the network, and advances the
         // view a later pass previews from.
-        let write = self
-            .store
-            .apply_update(planned, delete_old.then_some(&original.url))
-            .await;
+        let write = if delete_old && !may_write_over(self.store) {
+            self.store.apply_move(planned, &original.url).await
+        } else {
+            let old_url = delete_old.then_some(&original.url);
+            self.store.apply_update(planned, old_url).await
+        };
         if write.wrote {
             self.written.insert(planned.url.clone());
         }
         if let Some(why) = &write.declined {
             let what = format!("not rewriting {}", original.url);
             return self.tally_declined(&what, why, [&original.url]);
+        }
+        if let Some(why) = &write.target_taken {
+            leave_alone(&mut self.outcome, self.mode, &original.url, why);
+            return vec![(original.url.clone(), Refusal::LeftAlone)];
         }
         match write.error {
             None if write.too_long => {
@@ -1903,22 +2002,24 @@ fn propagate_refusals(
     untouchable: &mut HashMap<Url, Refusal>,
 ) {
     loop {
-        let newly_occupied: Vec<Url> = group_order
+        let newly_occupied: Vec<(Url, Refusal)> = group_order
             .iter()
-            .filter(|key| untouchable.contains_key(**key))
-            .filter_map(|key| groups.get(*key))
-            .flatten()
-            .map(|member| member.stored.url.clone())
-            .filter(|url| !untouchable.contains_key(url))
+            .filter_map(|key| Some((untouchable.get(*key)?, groups.get(*key)?)))
+            .flat_map(|(reason, members)| members.iter().map(move |member| (member, *reason)))
+            .filter(|(member, _)| !untouchable.contains_key(&member.stored.url))
+            .map(|(member, reason)| {
+                let reason = if reason == Refusal::LeftAlone {
+                    Refusal::LeftAlone
+                } else {
+                    Refusal::OccupiedByRefused
+                };
+                (member.stored.url.clone(), reason)
+            })
             .collect();
         if newly_occupied.is_empty() {
             break;
         }
-        untouchable.extend(
-            newly_occupied
-                .into_iter()
-                .map(|url| (url, Refusal::OccupiedByRefused)),
-        );
+        untouchable.extend(newly_occupied);
     }
 }
 

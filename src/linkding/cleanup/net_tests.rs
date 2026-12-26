@@ -5,7 +5,7 @@ use serde_json::json;
 use wiremock::{Mock, MockServer};
 
 use super::*;
-use crate::bookmark::{AccountState, AccountView, CleanupStore, WriteMode};
+use crate::bookmark::{AccountState, AccountView, CleanupStore, OnDuplicate, WriteMode};
 use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
 use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
@@ -58,7 +58,12 @@ async fn clean_with(
     mode: WriteMode,
 ) -> PassOutcome {
     let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
-    let store = CleanupStore::new(client, AccountView::new(bookmarks.clone()), mode);
+    let store = CleanupStore::new(
+        client,
+        AccountView::new(bookmarks.clone()),
+        mode,
+        OnDuplicate::Merge,
+    );
     run_named(&store, &bookmarks, pass).await
 }
 
@@ -266,7 +271,7 @@ async fn a_later_pass_goes_on_from_what_an_earlier_one_left() {
         for mode in [WriteMode::DryRun, WriteMode::Live] {
             let client = fake.client();
             let view = AccountView::new(naming_destination(LABEL, client.all()).await.unwrap());
-            let store = CleanupStore::new(&client, view, mode);
+            let store = CleanupStore::new(&client, view, mode, OnDuplicate::Merge);
             for (pass, unarchives) in passes.iter().zip(unarchives) {
                 let bookmarks = store.snapshot(|_| true);
                 let outcome = run_named(&store, &bookmarks, pass).await;
@@ -854,7 +859,12 @@ async fn cleanup_github_leaves_a_markdown_quote_that_is_not_the_description() {
         let fake = Fake::holding(vec![bookmark]).await;
         let store = fake.client();
         let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
-        let store = CleanupStore::new(&store, AccountView::new(bookmarks), WriteMode::Live);
+        let store = CleanupStore::new(
+            &store,
+            AccountView::new(bookmarks),
+            WriteMode::Live,
+            OnDuplicate::Merge,
+        );
 
         let accounts = std::slice::from_ref(&config);
         let run = crate::github::cleanup::run(&store, &client, dates, accounts);
@@ -909,7 +919,12 @@ async fn cleanup_github_adds_no_note_beside_one_in_the_field_no_longer_in_use() 
         let fake = Fake::holding(vec![with(held(1, URL), &texts)]).await;
         let store = fake.client_with(notes_kept(field, QuoteStyle::Markdown));
         let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
-        let store = CleanupStore::new(&store, AccountView::new(bookmarks), WriteMode::Live);
+        let store = CleanupStore::new(
+            &store,
+            AccountView::new(bookmarks),
+            WriteMode::Live,
+            OnDuplicate::Merge,
+        );
         let accounts = std::slice::from_ref(&config);
         let dates = crate::timefmt::DateOpts {
             use_post_date: false,
@@ -1706,7 +1721,7 @@ async fn an_outage_ends_the_run_and_a_few_broken_bookmarks_do_not() {
         let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
         fake.fail(fault);
         let view = AccountView::new(bookmarks.clone());
-        let store = CleanupStore::new(&client, view, WriteMode::Live);
+        let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::Merge);
         let run = run_named(&store, &bookmarks, &retitles);
         let (outcome, waits) = Box::pin(crate::http::recording_waits(run)).await;
         assert_eq!(counts(&outcome), (0, 0, failed), "{fault:?}");
@@ -1768,7 +1783,12 @@ async fn a_run_that_wasted_its_time_ends() {
         let store = DestinationClient::Linkding(client);
         let bookmarks = naming_destination(LABEL, store.all()).await.unwrap();
         fake.fail(fault);
-        let store = CleanupStore::new(&store, AccountView::new(bookmarks.clone()), WriteMode::Live);
+        let store = CleanupStore::new(
+            &store,
+            AccountView::new(bookmarks.clone()),
+            WriteMode::Live,
+            OnDuplicate::Merge,
+        );
         let run = run_named(&store, &bookmarks, &Untags("new"));
         let (outcome, _) = Box::pin(crate::http::recording_waits(run)).await;
         assert_eq!(counts(&outcome), wanted, "{fault:?}");
@@ -1810,4 +1830,181 @@ async fn a_refusal_says_what_linkding_answered() {
         logs.iter().any(|line| line.contains("already exists")),
         "{logs:?}"
     );
+}
+
+/// Several can share a parsed URL here too, and are told apart by how they are stored.
+#[tokio::test]
+async fn bookmarks_only_their_spelling_tells_apart_are_named_as_stored() {
+    let [one, other] = ["https://a.example/x", "https://A.example/x"];
+    let fake = Fake::holding(vec![held(1, one), held(2, other)]).await;
+    let client = fake.client();
+    let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
+    let opening = async {
+        CleanupStore::new(
+            &client,
+            AccountView::new(bookmarks),
+            WriteMode::Live,
+            OnDuplicate::LeaveAlone,
+        )
+    };
+    let (store, logs) = capturing_logs(opening).await;
+
+    assert_eq!(store.snapshot(|_| true), []);
+    let named = format!("as it is: {one} and {other}");
+    assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+}
+
+/// A target held under another spelling is taken too, and is named as it is stored. So is
+/// one of two bookmarks linkding holds under spellings of one URL.
+#[tokio::test]
+async fn with_merging_off_a_taken_target_is_found_by_any_spelling() {
+    const THERE: &str = "https://b.example/x/";
+    const ASKED: &str = "https://b.example/x";
+    const ONE: &str = "https://c.example/x";
+    const OTHER: &str = "https://c.example/x/";
+    let fake = Fake::holding(vec![
+        held(1, A),
+        held(2, THERE),
+        held(3, ONE),
+        held(4, OTHER),
+    ])
+    .await;
+    let client = fake.client();
+    let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
+    let view = AccountView::new(bookmarks.clone());
+    let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+    let pass = Moves(&[(A, ASKED), (ONE, ONE), (OTHER, ONE)]);
+
+    let run = run_named(&store, &bookmarks, &pass);
+    let (outcome, logs) = crate::test_support::capturing_logs(run).await;
+
+    assert_eq!(counts(&outcome), (0, 0, 0));
+    assert_eq!(outcome.left_alone, 2);
+    assert_eq!(fake.changes(), [""; 0]);
+    let line = logs.iter().find(|line| line.contains("leaving")).unwrap();
+    assert!(line.contains(A) && line.contains(THERE), "{line}");
+}
+
+/// Every request of a `pass` with merging off, twice, and what it leaves.
+async fn left_alone_and_settled(fake: &Fake, pass: &Moves) -> PassOutcome {
+    let run = async || {
+        let client = fake.client();
+        let bookmarks = naming_destination(LABEL, client.all()).await.unwrap();
+        let view = AccountView::new(bookmarks);
+        let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+        let bookmarks = store.snapshot(|_| true);
+        run_named(&store, &bookmarks, pass).await
+    };
+    let outcome = run().await;
+    let changes = fake.changes();
+    let second = run().await;
+    assert_eq!(fake.changes(), changes, "a second run");
+    assert_eq!(second.left_alone, outcome.left_alone, "a second run");
+    outcome
+}
+
+/// An archived bookmark at the target keeps it, archived; of two that move, the active one
+/// goes, as it would lead their merge, and neither changes its state.
+#[tokio::test]
+async fn with_merging_off_archived_bookmarks_stay_archived() {
+    let archived = |bookmark| with(bookmark, &json!({ "is_archived": true }));
+    let to_c = Moves(&[(A, C), (B, C)]);
+    for (bookmarks, moved) in [
+        (vec![held(1, A), archived(held(2, C))], None),
+        (vec![archived(held(1, A)), held(2, C)], None),
+        (vec![archived(held(1, A)), held(2, B)], Some(2)),
+        (vec![held(1, A), archived(held(2, B))], Some(1)),
+        (vec![archived(held(1, A)), archived(held(2, B))], Some(1)),
+    ] {
+        let fake = Fake::holding(bookmarks.clone()).await;
+
+        let outcome = left_alone_and_settled(&fake, &to_c).await;
+
+        assert_eq!(outcome.left_alone, 1);
+        let wanted = moved.map(|id: i64| format!("PATCH {id} {{\"url\":\"{C}\"}}"));
+        assert_eq!(fake.changes(), Vec::from_iter(wanted));
+        for (id, before) in (1..).zip(&bookmarks) {
+            assert_eq!(fake.bookmark(id)["is_archived"], before["is_archived"]);
+        }
+    }
+}
+
+/// One that an earlier pass moved comes last in the view, and leads all the same.
+#[tokio::test]
+async fn with_merging_off_the_active_one_moves_after_an_earlier_pass_too() {
+    const D: &str = "https://d.example/";
+    let archived = with(held(2, B), &json!({ "is_archived": true }));
+    let fake = Fake::holding(vec![held(1, A), archived]).await;
+    let client = fake.client();
+    let view = AccountView::new(naming_destination(LABEL, client.all()).await.unwrap());
+    let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+
+    for pass in [Moves(&[(A, C)]), Moves(&[(C, D), (B, D)])] {
+        let bookmarks = store.snapshot(|_| true);
+        assert_eq!(run_named(&store, &bookmarks, &pass).await.changed, 1);
+    }
+
+    let urls = [1, 2].map(|id| fake.bookmark(id)["url"].clone());
+    assert_eq!(urls, [D, B]);
+}
+
+/// Every way three bookmarks can move among their URLs and a free one, with each write made,
+/// failing once, or made with its answer lost: linkding deletes none, and each has all it had
+/// but its URL.
+#[tokio::test]
+async fn with_merging_off_no_bookmark_is_deleted_or_rewritten() {
+    struct Table([&'static str; 3]);
+    impl CleanupPass for Table {
+        async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+            let at = [A, B, C]
+                .iter()
+                .position(|url| *url == bookmark.url.as_str());
+            Ok(at.map_or(Plan::Skipped, |at| {
+                Plan::Bookmark(Bookmark {
+                    url: Url::parse(self.0[at]).unwrap(),
+                    ..bookmark.clone()
+                })
+            }))
+        }
+    }
+    const TARGETS: [&str; 4] = [A, B, C, "https://d.example/"];
+    for index in 0..64 {
+        let table = Table([
+            TARGETS[index % 4],
+            TARGETS[index / 4 % 4],
+            TARGETS[index / 16],
+        ]);
+        for fault in [
+            None,
+            Some(Fault::unmade("PATCH", 1)),
+            Some(Fault::lost("PATCH", 1)),
+        ] {
+            let bookmarks = vec![held(1, A), held(2, B), held(3, C)];
+            let fake = Fake::holding(bookmarks.clone()).await;
+            if let Some(fault) = fault {
+                fake.fail(fault);
+            }
+            let client = fake.client();
+            let read = naming_destination(LABEL, client.all()).await.unwrap();
+            let view = AccountView::new(read.clone());
+            let store = CleanupStore::new(&client, view, WriteMode::Live, OnDuplicate::LeaveAlone);
+
+            let run = run_named(&store, &read, &table);
+            let (_, _) = crate::http::recording_waits(run).await;
+
+            let case = format!("{:?} {fault:?}: {:?}", table.0, fake.changes());
+            let mut urls = HashSet::new();
+            for (id, before) in (1..).zip(&bookmarks) {
+                let mut after = fake.bookmark(id);
+                let url = after["url"].as_str().unwrap().to_owned();
+                let target = table.0[usize::try_from(id).unwrap() - 1];
+                assert!(url == before["url"] || url == target, "{case}");
+                assert!(urls.insert(url), "two at one URL: {case}");
+                for changing in ["url", "date_modified"] {
+                    after[changing] = before[changing].clone();
+                }
+                assert_eq!(after, *before, "{case}");
+            }
+        }
+    }
 }

@@ -29,6 +29,18 @@
           self',
           ...
         }:
+        let
+          # Builds in the temporary copy it makes, since a machine-wide `build.build-dir`
+          # would otherwise keep a new folder from every run.
+          cargo-mutants-wrapped = pkgs.symlinkJoin {
+            inherit (pkgs.cargo-mutants) pname version meta;
+            paths = [ pkgs.cargo-mutants ];
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            postBuild = ''
+              wrapProgram "$out/bin/cargo-mutants" --set CARGO_BUILD_BUILD_DIR target
+            '';
+          };
+        in
         {
           packages.default = pkgs.callPackage ./nix/package.nix { };
 
@@ -43,7 +55,7 @@
               cargo-deny
               cargo-machete
               rust-analyzer
-              cargo-mutants
+              cargo-mutants-wrapped
               typos
               actionlint
               zizmor

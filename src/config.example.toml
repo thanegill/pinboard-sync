@@ -28,6 +28,8 @@ rate_limit_secs = 3                      # seconds between posts/add writes
 use_post_date = false                    # date bookmarks by the source post date
 post_date_max_age_days = 30              # only backdate posts this recent; older use now
 cleanup_stale_to_now = false             # true: cleanup re-dates older posts to now
+merge_duplicates = false                 # true: cleanup merges bookmarks that end up at one
+                                         # URL, which deletes all but one of them
 # What this destination decides whatever a source asks for: public, toread, limit,
 # use_post_date, post_date_max_age_days and cleanup_stale_to_now, for every source or
 # inside `reddit`, `github` or `hackernews` for one, which wins.
@@ -50,8 +52,8 @@ page_copies = false                      # true: let linkding save each page, if
 public = false                           # share bookmarks, once sharing is on in linkding's
                                          # settings; with public sharing on, with anyone
 toread = false                           # mark new bookmarks unread
-# As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, cleanup_stale_to_now
-# and override.
+# As for [[pinboard]]: limit, use_post_date, post_date_max_age_days, cleanup_stale_to_now,
+# merge_duplicates and override.
 # What `import` from Pinboard does with each field; its flags beat each key. Shown is what
 # every key but the last four is when left out. Write the table on one line.
 #   note_field  = "notes"                # or "description" or "both"; default: as above

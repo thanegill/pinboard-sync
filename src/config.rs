@@ -197,6 +197,9 @@ pub struct PinboardAccount {
     /// With `use_post_date`, whether `cleanup` re-dates posts older than the cap to now
     /// (default false, which keeps cleanup idempotent).
     pub cleanup_stale_to_now: Option<bool>,
+    /// Let `cleanup` merge bookmarks that end up at one URL, which deletes all but one
+    /// (default false: it reports them and leaves them alone).
+    pub merge_duplicates: Option<bool>,
     #[serde(default, rename = "override")]
     pub overrides: DestinationOverride,
 }
@@ -229,6 +232,9 @@ pub struct LinkdingAccount {
     /// With `use_post_date`, whether `cleanup` re-dates posts older than the cap to now
     /// (default false, which keeps cleanup idempotent).
     pub cleanup_stale_to_now: Option<bool>,
+    /// Let `cleanup` merge bookmarks that end up at one URL, which deletes all but one
+    /// (default false: it reports them and leaves them alone).
+    pub merge_duplicates: Option<bool>,
     #[serde(default, rename = "override")]
     pub overrides: DestinationOverride,
     /// What `import` does with each field.
@@ -249,6 +255,7 @@ pub struct LinkdingDefaults {
     pub use_post_date: Option<bool>,
     pub post_date_max_age_days: Option<u64>,
     pub cleanup_stale_to_now: Option<bool>,
+    pub merge_duplicates: Option<bool>,
     #[serde(default)]
     pub import: ImportSettings,
 }
@@ -305,6 +312,7 @@ pub struct PinboardDefaults {
     pub use_post_date: Option<bool>,
     pub post_date_max_age_days: Option<u64>,
     pub cleanup_stale_to_now: Option<bool>,
+    pub merge_duplicates: Option<bool>,
 }
 
 /// The `[[pinboard]]` entries, refusing the single `[pinboard]` table they replaced with
@@ -1081,6 +1089,7 @@ impl fmt::Debug for LinkdingAccount {
             use_post_date,
             post_date_max_age_days,
             cleanup_stale_to_now,
+            merge_duplicates,
             overrides,
             import,
         } = self;
@@ -1099,6 +1108,7 @@ impl fmt::Debug for LinkdingAccount {
             .field("use_post_date", use_post_date)
             .field("post_date_max_age_days", post_date_max_age_days)
             .field("cleanup_stale_to_now", cleanup_stale_to_now)
+            .field("merge_duplicates", merge_duplicates)
             .field("overrides", overrides)
             .field("import", import)
             .finish()
@@ -1119,6 +1129,7 @@ impl fmt::Debug for PinboardAccount {
             use_post_date,
             post_date_max_age_days,
             cleanup_stale_to_now,
+            merge_duplicates,
             overrides,
         } = self;
         f.debug_struct("PinboardAccount")
@@ -1133,6 +1144,7 @@ impl fmt::Debug for PinboardAccount {
             .field("use_post_date", use_post_date)
             .field("post_date_max_age_days", post_date_max_age_days)
             .field("cleanup_stale_to_now", cleanup_stale_to_now)
+            .field("merge_duplicates", merge_duplicates)
             .field("overrides", overrides)
             .finish()
     }

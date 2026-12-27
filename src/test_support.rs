@@ -14,8 +14,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    AccountView, AddError, AddOutcome, Bookmark, BookmarkStore, CleanupStore, TooLongToSend,
-    UpdateOutcome, WriteMode,
+    AccountView, AddError, AddOutcome, Bookmark, BookmarkStore, CleanupStore, MoveOutcome,
+    OnDuplicate, TooLongToSend, UpdateOutcome, WriteMode,
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
@@ -437,6 +437,15 @@ pub struct FakePinboard {
     /// URLs whose `delete` should fail: the only way to a half-applied merge, written but
     /// with an absorbed URL left.
     pub fail_delete_urls: HashSet<String>,
+    /// URLs whose write is made, though no try gets an answer.
+    pub lose_update_answers: HashSet<String>,
+    /// URLs a move writes on a first try that gets no answer, so that the next finds a
+    /// bookmark there.
+    pub retry_move_urls: HashSet<String>,
+    /// URLs whose `delete` is made, though no try gets an answer.
+    pub lose_delete_answers: HashSet<String>,
+    /// Bookmarks someone saves once the run has read the account.
+    pub saved_meanwhile: Vec<Bookmark>,
     /// URLs whose `update` the store refuses as too long, as Pinboard answers a 414:
     /// nothing is written.
     pub too_long_urls: HashSet<String>,
@@ -482,7 +491,12 @@ impl FakePinboard {
 
     /// The production cleanup store over this fake, its view seeded with `all`.
     pub fn cleanup_store(&self) -> CleanupStore<'_, Self> {
-        CleanupStore::new(self, AccountView::new(self.all.clone()), WriteMode::Live)
+        CleanupStore::new(
+            self,
+            AccountView::new(self.all.clone()),
+            WriteMode::Live,
+            OnDuplicate::Merge,
+        )
     }
 
     /// `b` as the Pinboard client sends it: fitted, and each tag once.
@@ -496,7 +510,12 @@ impl FakePinboard {
 
     /// [`Self::cleanup_store`] for a dry run.
     pub fn dry_cleanup_store(&self) -> CleanupStore<'_, Self> {
-        CleanupStore::new(self, AccountView::new(self.all.clone()), WriteMode::DryRun)
+        CleanupStore::new(
+            self,
+            AccountView::new(self.all.clone()),
+            WriteMode::DryRun,
+            OnDuplicate::Merge,
+        )
     }
 
     fn trimming_client(&self) -> &PinboardClient {
@@ -572,7 +591,23 @@ impl BookmarkStore for FakePinboard {
             dt: bookmark_dt(b),
         });
         self.ops.borrow_mut().push(Op::Write(b.clone()));
+        if self.lose_update_answers.contains(b.url.as_str()) {
+            return Err(anyhow!("simulated lost answer for {}", b.url));
+        }
         Ok(UpdateOutcome::Written)
+    }
+    async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome> {
+        let known = replay(&self.saved_meanwhile, &self.ops.borrow());
+        if known.iter().any(|held| held.url == b.url) {
+            return Ok(MoveOutcome::AlreadyExists);
+        }
+        Ok(match self.update(b).await? {
+            UpdateOutcome::TooLong => MoveOutcome::TooLong,
+            UpdateOutcome::Written if self.retry_move_urls.contains(b.url.as_str()) => {
+                MoveOutcome::Unconfirmed
+            }
+            UpdateOutcome::Written => MoveOutcome::Written,
+        })
     }
     async fn delete(&self, url: &Url) -> Result<()> {
         self.deleted.borrow_mut().push(url.to_string());
@@ -580,6 +615,9 @@ impl BookmarkStore for FakePinboard {
             anyhow::bail!("fake delete failure for {url}");
         }
         self.ops.borrow_mut().push(Op::Delete(url.clone()));
+        if self.lose_delete_answers.contains(url.as_str()) {
+            anyhow::bail!("simulated lost answer for {url}");
+        }
         Ok(())
     }
 }

@@ -130,10 +130,11 @@ The per-run settings (`--limit`, `--toread`, `--public`, `--use-post-date`,
 environment variables, and resolve in [this order](#config-file). A boolean flag alone
 means `true`, and `--toread=false` turns off a config-set `true`.
 
-A flag a command shares with its subcommand, such as `--dry-run`, `--out` or a `cleanup`
-date flag, can go on either side: `cleanup --dry-run reddit` equals
-`cleanup reddit --dry-run`. Giving it on both sides is an error, as is giving `--config`
-twice at any level. `-v` adds up wherever it appears: `-v sync reddit -v` logs at trace.
+A flag a command shares with its subcommand, such as `--dry-run`, `--out`,
+`--merge-duplicates` or a `cleanup` date flag, can go on either side:
+`cleanup --dry-run reddit` equals `cleanup reddit --dry-run`. Giving it on both sides is an
+error, as is giving `--config` twice at any level. `-v` adds up wherever it appears:
+`-v sync reddit -v` logs at trace.
 
 **Exit status** is 0 on success and non-zero on failure. `sync` fails when a write or an
 account fails, `import` when a bookmark couldn't be imported, `doctor` when any check
@@ -142,8 +143,8 @@ fails, and `backup` when any target fails.
 the pass (a dead credential, a rate limit, a block), when a destination is given up on, or
 when most of its lookups fail. A blocked Reddit `/api/info` falls back to the saved listing
 instead (see [Troubleshooting](#troubleshooting)). A few failed lookups only log a warning,
-so one dead URL can't fail a scheduled run for good, and a refused rewrite doesn't fail the
-run.
+so one dead URL can't fail a scheduled run for good, and neither a refused rewrite nor a
+duplicate left alone fails the run.
 
 ### Logging
 
@@ -264,7 +265,22 @@ do. One started too soon can fail before it writes anything; wait and run it aga
    a bookmark that something else saves at the same moment, as [above](#syncing-to-linkding).
 3. Check two settings in linkding. With its Internet Archive setting on, it asks for a
    snapshot of every imported page. With sharing on, public bookmarks are visible at once.
-4. Run `pinboard-sync cleanup --all`, so that both spell URLs alike.
+4. Clean up both, so that they spell URLs alike. A bookmark that can't get its new URL
+   because another has it stays under the old one, and the import copies both. To import
+   fewer of these, [merge them](#duplicates) first, which deletes all but one of each it can
+   merge. See which would go:
+
+   ```sh
+   pinboard-sync cleanup --all --merge-duplicates --dry-run
+   ```
+
+   Read the `absorb` lines, then:
+
+   ```sh
+   pinboard-sync cleanup --all --merge-duplicates
+   ```
+
+   To keep them all, run `pinboard-sync cleanup --all` instead.
 5. See what the import would do, and change [the mapping](#choosing-what-goes-where) until
    it is right, as a later import doesn't change what an earlier one wrote:
 
@@ -323,6 +339,9 @@ same computer; over a network, add the time of a new connection for each.
   linkding, such as with and without a trailing slash, become one bookmark: the older is
   imported and the other named. An entry whose URL can't be read is named too, and counts as
   failed. A dry run finds all of these but an address linkding itself thinks invalid.
+- **Duplicates** that `cleanup` left alone on Pinboard are imported each under its own URL,
+  and `cleanup` leaves them alone on linkding too, until you let it
+  [merge them](#duplicates).
 - **Private tags.** Pinboard shows a tag starting with `.` only to you, and linkding can't
   hide one. A public bookmark with such a tag keeps it and is imported as not shared, and
   the log names it.
@@ -380,8 +399,9 @@ pinboard-sync import --from pinboard --to linkding --dry-run \
   added that a source's `cleanup` writes, removes or goes by, `date = "now"` with
   `use_post_date` on, or kept dates where `cleanup` dates differently than on Pinboard.
   `cleanup reddit` also removes a tag named like the subreddit, such as `rust` on a post in
-  r/rust, for its own `subreddit:rust`. `cleanup` doesn't merge two bookmarks that disagree
-  about being public, which a different `public` for `sync` can lead to.
+  r/rust, for its own `subreddit:rust`. Even when told to merge duplicates, `cleanup` doesn't
+  merge two that disagree about being public, which a different `public` for `sync` can lead
+  to.
 - linkding isn't asked to fetch titles. It takes whatever the page now says, such as `404 Not
   Found`, as the title, and fills in the description as well. To refresh some bookmarks
   afterwards, select them in linkding and use "Refresh from website", which has the same
@@ -394,19 +414,20 @@ It touches only bookmarks it recognizes as that source's, rewrites one only when
 changes, and takes `--dry-run` to preview. `cleanup --all` runs github, reddit and
 hackernews in turn over each destination's bookmarks.
 
-**It can merge two of your bookmarks into one.** Each service keeps one record per URL, so
-when cleanup moves a bookmark onto a URL you saved separately (an HN story whose article
-you also bookmarked, a repo starred under its old and new names), the two are merged:
-tags are unioned, notes concatenated, and the bookmark already there keeps its title,
-date and to-read state. **The absorbed bookmark is then deleted**, and when the merge
-adds nothing, that delete is all it does. Before your first real run, read the
-`absorb <url>` lines `--dry-run` prints, one per bookmark a merge would delete.
+**It leaves duplicates alone unless told to [merge them](#duplicates)**, so by default it
+deletes nothing but the old copy of a bookmark it moved. Don't edit or save bookmarks on
+Pinboard while it runs: it writes what it read at the start, so an edit to one it is changing
+is lost, and one saved at the old URL of a bookmark it is moving can be deleted.
 
 **Some rewrites are refused** and reported, leaving the bookmark and any duplicate
-untouched. Cleanup won't write over a bookmark it couldn't read this run, merge
-bookmarks that disagree about being public, or merge one whose notes the merged record
+untouched. Cleanup won't write over a bookmark it couldn't read this run. When it merges, it
+won't merge bookmarks that disagree about being public, or one whose notes the merged record
 has no room for, or whose tags would crowd out the note already there. A bookmark it
 couldn't read is tried again next run; resolve the others by hand.
+
+**Two bookmarks whose URLs differ only in spelling are left alone**, as with `/é/` and
+`/%C3%A9/`, or a host in capitals. Where Pinboard lists both, a change to one could reach
+the other. `cleanup` names both on every run; delete one by hand.
 
 **Long notes are cut.** Pinboard's API carries the note in the request URL, so a note
 too long for it is cut, with a marker, when written (and logged). Tags and other fields
@@ -421,10 +442,10 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
 
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
   `old.reddit.com`), unwrapping `over18` redirects. A bookmark already on some
-  `[[reddit]]` account's domain stays there, with that account's tag settings, and a
-  post stored on several collapses onto the first listed. It normalizes tags (every
-  `tags` entry and a correctly-cased `subreddit:<sub>`, dropping legacy duplicates) and
-  tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the cookie,
+  `[[reddit]]` account's domain stays there, with that account's tag settings, and with
+  merging on, a post stored on several collapses onto the first listed. It normalizes tags
+  (every `tags` entry and a correctly-cased `subreddit:<sub>`, dropping legacy duplicates)
+  and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the cookie,
   it tags `over_18` posts `nsfw`, replaces placeholder titles, and adds the author,
   flair and media tags `sync` writes, each only when no tag with that prefix exists yet.
   A comment is tagged from its own entry, never its post's. With `--no-nsfw --no-titles`
@@ -432,7 +453,8 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
 - **GitHub** (needs the GitHub token): canonicalizes repo URLs to
   `https://github.com/<owner>/<repo>` (https, lowercase host, no `.git`, trailing slash,
   query or fragment), leaving deeper links like `/issues` alone, and follows renames and
-  transfers through the API. It refreshes only what `sync github` wrote: notes when
+  transfers through the API. A bookmark on Pinboard whose URL differs only in the host's
+  capitals stays as it is spelled. It refreshes only what `sync github` wrote: notes when
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
   the title while it is still `owner/repo`; and, under `use_post_date`, the running
@@ -461,7 +483,55 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
 that links a Reddit post, and `cleanup github` canonicalizes and follows renames for one
 linking a repo. `sync hackernews` still recognizes those, except a renamed repo's: a
 sync reading that far back re-adds the story at the old URL, and the next
-`cleanup github` merges it back.
+`cleanup github` merges it back, or with merging off leaves it there.
+
+### Duplicates
+
+Each service keeps one bookmark per URL, so when `cleanup` would move one to a URL another
+has (an HN story whose article you also bookmarked, a repo starred under its old and new
+names), one of them has to go. By default none does:
+
+- The bookmark at the new URL is still cleaned up. The other is left exactly as it is, under
+  its old URL.
+- When several would move to a URL nothing has, one moves and the others are left. The next
+  `sync` finds the one that moved, so it doesn't add another.
+- One that would move to the URL of a bookmark left alone stays too.
+- Two that would swap URLs, or more in a ring, are refused and stay, unless one of them is
+  left alone for another reason.
+
+Each run logs them, `--dry-run` lists them too, and the run doesn't fail:
+
+```text
+INFO  pinboard: hackernews: leaving https://news.ycombinator.com/item?id=42 alone: it is a duplicate of https://example.com/x
+INFO  pinboard: hackernews: 1 bookmark(s) left alone because of duplicates, each logged above; see `merge_duplicates`
+```
+
+`merge_duplicates = true` in a `[[pinboard]]` or `[[linkding]]` entry, or in
+`[defaults.pinboard]` or `[defaults.linkding]`, has `cleanup` merge them there, on scheduled
+runs too. `--merge-duplicates` does it for one run on every destination it covers, and
+`--merge-duplicates=false` turns it off for one. Tags are unioned, notes concatenated, and
+the bookmark already there keeps its title, date and to-read state. **The absorbed bookmark
+is then deleted**, and when the merge adds nothing, that delete is all it does. So read the
+`absorb <url>` lines first, one per bookmark a merge would delete:
+
+```sh
+pinboard-sync cleanup --all --merge-duplicates --dry-run
+```
+
+With merging off:
+
+- The log lines come back on every run, as the tool keeps no record of what it told you.
+- Moving a bookmark on Pinboard takes a write and then a delete. If the delete fails, so does
+  the run, and the copy at the old URL stays until you delete it or merge.
+- A bookmark you save on Pinboard during the run, where another is to move, is kept, and so is
+  the other. With merging on, it is written over.
+- If Pinboard doesn't answer a move at first, the next try can't tell its own first write from
+  such a bookmark, so the old copy stays. The log says so.
+- A note too long for Pinboard's API, as its website can save, is [cut](#what-cleanup-does) by
+  a move, and the whole one goes with the old copy.
+- Of several on linkding, the one left behind may have saved page copies or uploaded files.
+  It can't be merged later, as that would lose them. With merging on from the start, `cleanup`
+  picks the one to keep by that.
 
 ### On linkding
 
@@ -470,6 +540,8 @@ sync reading that far back re-adds the story at the old URL, and the next
   `note_field` doesn't name is never written, except to clear it when the note moves out.
 - **Archived bookmarks** are cleaned up like any other. When an archived and an active one
   merge, the active one's title, note, date and unread state lead, and the result is active.
+  With merging off, an archived one at the new URL keeps it, and of several moving to a free
+  one, an active one moves.
 - **A merge is refused** when the bookmark it would delete has saved page copies or uploaded
   files, or text in the field `cleanup` doesn't write, such as a description linkding
   fetched. The tool's own note there is merged like any other. When several move to a new URL
@@ -650,6 +722,8 @@ So a source's own settings beat a destination's plain ones, and `override` is ho
 destination insists. It takes `public`, `toread`, `limit`, `use_post_date`,
 `post_date_max_age_days` and `cleanup_stale_to_now`. The auth-failure hook is a source's
 alone: flag → account → `[defaults.<source>]` → `[hooks]`.
+[`merge_duplicates`](#duplicates) is a destination's alone, since the bookmarks merged can be
+from several sources: flag → entry → `[defaults.<destination>]`.
 
 **Several destinations.** `sync`, `cleanup`, `backup --all` and `doctor` cover every
 `[[pinboard]]` and `[[linkding]]` entry. `--destination NAME` narrows `sync` or `cleanup`
@@ -790,6 +864,8 @@ needs a package providing `bin/sh` on each unit's `path`.
 - **A refused cleanup rewrite** leaves the bookmark and its duplicate as they are, for
   you to resolve by hand. A bookmark refused because its source couldn't be read is
   retried on the next run.
+- **"leaving … alone" on every `cleanup`**: two bookmarks belong at one URL. Delete one, or
+  [let `cleanup` merge them](#duplicates).
 
 ## Roadmap
 

@@ -105,13 +105,14 @@ impl Mapping {
             (NoteTarget::Description, NoteField::Notes) => {
                 "the entry's own `note_field` is `notes`: `cleanup` will move there from \
                  `description` the notes that say what `sync` would write today. The others stay, \
-                 and `cleanup` may write the tool's own beside one, or refuse to merge its \
-                 bookmark into another"
+                 and `cleanup` may write the tool's own beside one, or, with `merge_duplicates` \
+                 on, refuse to merge its bookmark into another"
             }
             (NoteTarget::Notes, NoteField::Description) => {
                 "the entry's own `note_field` is `description`: `cleanup` will move there from \
                  `notes` the notes that say what `sync` would write today. The others stay, and \
-                 `cleanup` may refuse to merge the bookmark of one into another"
+                 with `merge_duplicates` on, `cleanup` may refuse to merge the bookmark of one \
+                 into another"
             }
             (NoteTarget::Notes, NoteField::Notes)
             | (NoteTarget::Description, NoteField::Description) => return None,

@@ -40,6 +40,11 @@ let
       spelled = "spelled";
       pair-a = "pair";
       pair-b = "pair";
+      left-old = "left";
+      left = "left";
+      twin-a = "twin";
+      twin-b = "twin";
+      twin = "twin";
       held = "held";
       archived = "archived";
     }
@@ -364,11 +369,11 @@ in
           before, page_copies = by_ids(), copies(renamed)
           same(len(page_copies), 1)
 
-          preview = machine.succeed(f"{TOOL} cleanup github --dry-run 2>&1")
+          preview = machine.succeed(f"{TOOL} cleanup github --merge-duplicates --dry-run 2>&1")
           assert "saved page copies on linkding would be lost" in preview, preview
           same(by_ids(), before)
 
-          machine.succeed(f"{TOOL} cleanup github")
+          machine.succeed(f"{TOOL} cleanup github --merge-duplicates")
           after = by_ids()
           same(before.keys() - after.keys(), {active, merged, first})
           same(after.keys() - before.keys(), set())
@@ -395,8 +400,34 @@ in
           tags = after[ruled]["tag_names"]
           assert {"lang:perl", "lang:rust"} <= set(tags), tags
 
-          machine.succeed(f"{TOOL} cleanup github")
+          machine.succeed(f"{TOOL} cleanup github --merge-duplicates")
           same(by_ids(), after)
+
+      with subtest("cleanup leaves duplicates as they are until told to merge them"):
+          taken, there = star("left-old", unread=True), star("left")
+          shelved, moving = star("twin-a", is_archived=True), star("twin-b")
+          before = by_ids()
+
+          preview = machine.succeed(f"{TOOL} cleanup --all --dry-run 2>&1")
+          assert "left alone: it is a duplicate of https://github.com/o/left)" in preview, preview
+          assert "absorb" not in preview, preview
+          same(by_ids(), before)
+
+          machine.succeed(f"{TOOL} cleanup --all")
+          after = by_ids()
+          same(after.keys(), before.keys())
+          same([id for id in before if after[id] != before[id]], [moving])
+          same(after[moving]["url"], "https://github.com/o/twin")
+          same(after[moving]["notes"], "twin-b note")
+          same((after[shelved]["is_archived"], after[taken]["unread"]), (True, True))
+
+          machine.succeed(f"{TOOL} cleanup --all")
+          same(by_ids(), after)
+
+          machine.succeed(f"{TOOL} cleanup --all --merge-duplicates")
+          same(after.keys() - by_ids().keys(), {taken, shelved})
+          for id in (there, moving):
+              expect(204, "DELETE", f"{id}/")
 
       with subtest("cleanup converts its own notes when a setting changes, and no others"):
           fields = {

@@ -69,6 +69,15 @@ decided; its doc gives the majority rule and why.
 re-closing that fixpoint.** Each has its own test; drop one and the others no longer protect
 the record left behind. A cycle of moves has no safe order (`write_order`).
 
+**With merging off, the default, `cleanup` deletes only the old copy of a bookmark it moved,
+and writes over none but the one it is changing.** So whatever a merge would absorb is left
+alone before the fixpoint (`HoldBacks::leave_duplicates_alone`), no write goes to a URL whose
+bookmark is still there (`may_write_over`), which refuses a cycle, and a move is sent so that
+one saved at its target meanwhile stays (`BookmarkStore::apply_move`). A new way to delete or
+overwrite must ask `AccountState::on_duplicate`; the property test
+`no_bookmark_is_lost_or_written_over` holds the driver to it. What a move may still lose is
+the end of a note Pinboard can't take whole.
+
 **`Plan::Skipped` means no lookup was made.** A new pass returns it only for a bookmark it
 never asked the source about, never for one the source answered; otherwise an unreachable
 source looks healthy (`Plan`'s doc).

@@ -365,8 +365,10 @@ mod tests {
 
     #[test]
     fn backup_all_takes_the_hook_from_on_auth_failure_env() {
-        let _env =
-            crate::secrets::FakeSecretEnv::set(&[("PINBOARD_SYNC_ON_AUTH_FAILURE", "env-hook")]);
+        let _env = crate::secrets::FakeSecretEnv::set(&[(
+            "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE",
+            "env-hook",
+        )]);
         let config = Config {
             reddit: vec![reddit_account()],
             ..Default::default()

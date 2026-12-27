@@ -4,7 +4,7 @@ use crate::timefmt::from_unix;
 
 /// The settings `flags` give on the command line.
 fn flags(flags: &[&str]) -> Result<ImportSettings> {
-    let command = ["pinboard-sync", "import", "--from", "a", "--to", "b"];
+    let command = ["saved-bookmark-sync", "import", "--from", "a", "--to", "b"];
     let cli = parse_cli(command.iter().chain(flags).copied())?;
     let crate::cli::Command::Import(cmd) = cli.command else {
         panic!("not an import");

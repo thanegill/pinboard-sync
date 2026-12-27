@@ -20,9 +20,14 @@ use crate::jobs::SyncOverrides;
 use crate::reddit::cleanup::RedditCleanupOverrides;
 
 #[derive(Parser)]
-#[command(name = "pinboard-sync", version, about, arg_required_else_help = true)]
+#[command(
+    name = "saved-bookmark-sync",
+    version,
+    about,
+    arg_required_else_help = true
+)]
 pub struct Cli {
-    /// Path to the TOML config file (env `PINBOARD_SYNC_CONFIG`).
+    /// Path to the TOML config file (env `SAVED_BOOKMARK_SYNC_CONFIG`).
     #[arg(long, global = true)]
     pub config: Option<String>,
     /// Increase log verbosity: `-v` for debug, `-vv` for trace, `-vvv` to also include
@@ -114,9 +119,9 @@ fn refuse_flags_given_twice(
 }
 
 /// The error for the first long flag given at two levels along `names`, or `None`. An env
-/// value or default is not a placement, so `PINBOARD_SYNC_ON_AUTH_FAILURE`, behind the
-/// per-source flag, beside the top-level one is fine. `-v` adds up, and `--all` is two
-/// flags (every source, or one source's accounts), a pair the run refuses itself.
+/// value or default is not a placement, so `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, behind
+/// the per-source flag, beside the top-level one is fine. `-v` adds up, and `--all` is
+/// two flags (every source, or one source's accounts), a pair the run refuses itself.
 fn flag_given_twice(
     command: &clap::Command,
     matches: &ArgMatches,
@@ -366,7 +371,7 @@ pub struct RedditBackupArgs {
     pub reddit_cookie: Option<String>,
     /// Shell command run when the Reddit cookie needs refreshing (a 401/403, or a
     /// redirect to the login page).
-    #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
+    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
     #[command(flatten)]
     pub out: OutFlag,
@@ -386,7 +391,7 @@ pub struct GitHubBackupArgs {
     #[arg(long)]
     pub github_token: Option<String>,
     /// Shell command run when the GitHub token needs refreshing (a 401).
-    #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
+    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
     #[command(flatten)]
     pub out: OutFlag,
@@ -446,7 +451,7 @@ pub struct SyncCmd {
     #[arg(long)]
     pub dry_run: bool,
     /// Shell command run when a source's credential needs refreshing (a 401/403; env
-    /// `PINBOARD_SYNC_ON_AUTH_FAILURE`).
+    /// `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`).
     #[arg(long)]
     pub on_auth_failure: Option<String>,
     #[command(flatten)]
@@ -482,7 +487,7 @@ pub struct RedditSyncArgs {
     pub flags: SyncFlags,
     /// Shell command run when the Reddit cookie needs refreshing (a 401/403, or a
     /// redirect to the login page).
-    #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
+    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
     /// Fetch and print what would be written, without writing it.
     #[arg(long)]
@@ -502,7 +507,7 @@ pub struct GitHubSyncArgs {
     #[command(flatten)]
     pub flags: SyncFlags,
     /// Shell command run when the GitHub token needs refreshing (a 401).
-    #[arg(long, env = "PINBOARD_SYNC_ON_AUTH_FAILURE")]
+    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
     pub on_auth_failure: Option<String>,
     /// Fetch and print what would be written, without writing it.
     #[arg(long)]
@@ -868,7 +873,7 @@ mod tests {
     #[test]
     fn a_flag_given_both_before_and_after_its_subcommand_is_refused() {
         for (before, subcommand, after) in ON_BOTH_SIDES {
-            let argv: Vec<&str> = ["pinboard-sync"]
+            let argv: Vec<&str> = ["saved-bookmark-sync"]
                 .iter()
                 .chain(*before)
                 .chain([subcommand])
@@ -897,13 +902,13 @@ mod tests {
     #[test]
     fn a_flag_given_on_one_side_of_its_subcommand_parses() {
         for (before, subcommand, after) in ON_BOTH_SIDES {
-            let top: Vec<&str> = ["pinboard-sync"]
+            let top: Vec<&str> = ["saved-bookmark-sync"]
                 .iter()
                 .chain(*before)
                 .chain([subcommand])
                 .copied()
                 .collect();
-            let nested: Vec<&str> = ["pinboard-sync", before[0], subcommand]
+            let nested: Vec<&str> = ["saved-bookmark-sync", before[0], subcommand]
                 .iter()
                 .chain(*after)
                 .copied()
@@ -932,7 +937,7 @@ mod tests {
                 "file.toml",
             ],
         ] {
-            let argv: Vec<&str> = std::iter::once("pinboard-sync")
+            let argv: Vec<&str> = std::iter::once("saved-bookmark-sync")
                 .chain(argv.iter().copied())
                 .collect();
             let Err(error) = crate::test_support::parse_cli(&argv) else {
@@ -976,7 +981,7 @@ mod tests {
                 Some("a"),
             ),
         ] {
-            let argv: Vec<&str> = std::iter::once("pinboard-sync")
+            let argv: Vec<&str> = std::iter::once("saved-bookmark-sync")
                 .chain(argv.iter().copied())
                 .collect();
             let cli =
@@ -996,7 +1001,7 @@ mod tests {
             (&["--verbose", "cleanup", "-v", "github", "--verbose"], 3),
             (&["sync", "reddit"], 0),
         ] {
-            let argv: Vec<&str> = std::iter::once("pinboard-sync")
+            let argv: Vec<&str> = std::iter::once("saved-bookmark-sync")
                 .chain(argv.iter().copied())
                 .collect();
             let cli =
@@ -1010,7 +1015,7 @@ mod tests {
     #[test]
     fn a_refusal_names_where_the_flag_was_first_given() {
         let argv = [
-            "pinboard-sync",
+            "saved-bookmark-sync",
             "--config",
             "a",
             "sync",
@@ -1027,7 +1032,7 @@ mod tests {
             "{error}"
         );
         assert!(
-            error.contains("Usage: pinboard-sync sync reddit [OPTIONS] [ACCOUNT]"),
+            error.contains("Usage: saved-bookmark-sync sync reddit [OPTIONS] [ACCOUNT]"),
             "{error}"
         );
     }
@@ -1037,8 +1042,8 @@ mod tests {
     #[test]
     fn all_on_both_sides_is_left_to_the_run() {
         for argv in [
-            ["pinboard-sync", "sync", "--all", "reddit", "--all"],
-            ["pinboard-sync", "backup", "--all", "github", "--all"],
+            ["saved-bookmark-sync", "sync", "--all", "reddit", "--all"],
+            ["saved-bookmark-sync", "backup", "--all", "github", "--all"],
         ] {
             assert!(crate::test_support::parse_cli(argv).is_ok(), "{argv:?}");
         }
@@ -1057,7 +1062,7 @@ mod tests {
         let parsed = parse_with(
             command,
             [
-                "pinboard-sync",
+                "saved-bookmark-sync",
                 "sync",
                 "--on-auth-failure",
                 "top",
@@ -1082,7 +1087,13 @@ mod tests {
     #[test]
     fn limit_flag_takes_auto_all_or_a_count() {
         let limit = |value: &str| {
-            let argv = ["pinboard-sync", "sync", "hackernews", "--limit", value];
+            let argv = [
+                "saved-bookmark-sync",
+                "sync",
+                "hackernews",
+                "--limit",
+                value,
+            ];
             match crate::test_support::parse_cli(argv).map(|cli| cli.command) {
                 Ok(Command::Sync(SyncCmd {
                     source: Some(SyncSource::Hackernews(args)),
@@ -1105,7 +1116,7 @@ mod tests {
 
     /// Parse `sync reddit <extra>` and return the parsed source args.
     fn parse_reddit_sync(extra: &[&str]) -> RedditSyncArgs {
-        let mut argv = vec!["pinboard-sync", "sync", "reddit"];
+        let mut argv = vec!["saved-bookmark-sync", "sync", "reddit"];
         argv.extend_from_slice(extra);
         let Command::Sync(SyncCmd {
             source: Some(SyncSource::Reddit(args)),
@@ -1155,7 +1166,7 @@ mod tests {
     #[test]
     fn each_renamed_flag_takes_its_new_name() {
         let command = |argv: &[&str]| {
-            crate::test_support::parse_cli([&["pinboard-sync"][..], argv].concat())
+            crate::test_support::parse_cli([&["saved-bookmark-sync"][..], argv].concat())
                 .expect("parses")
                 .command
         };
@@ -1227,7 +1238,7 @@ mod tests {
                     .find(|arg| arg.starts_with("--"))
                     .expect("a flag"),
             );
-            let argv = [&["pinboard-sync"][..], argv].concat();
+            let argv = [&["saved-bookmark-sync"][..], argv].concat();
             let Err(error) = crate::test_support::parse_cli(&argv) else {
                 panic!("{argv:?} parsed");
             };
@@ -1249,8 +1260,8 @@ mod tests {
         for command in ["sync", "backup"] {
             for source in ["reddit", "github", "hackernews"] {
                 for argv in [
-                    ["pinboard-sync", command, source, "main", "--all"],
-                    ["pinboard-sync", command, source, "--all", "main"],
+                    ["saved-bookmark-sync", command, source, "main", "--all"],
+                    ["saved-bookmark-sync", command, source, "--all", "main"],
                 ] {
                     let Err(error) = crate::test_support::parse_cli(argv) else {
                         panic!("{argv:?} must be refused");
@@ -1262,17 +1273,22 @@ mod tests {
                     );
                 }
                 assert!(
-                    crate::test_support::parse_cli(["pinboard-sync", command, source, "--all"])
-                        .is_ok(),
+                    crate::test_support::parse_cli([
+                        "saved-bookmark-sync",
+                        command,
+                        source,
+                        "--all"
+                    ])
+                    .is_ok(),
                     "{command} {source} --all"
                 );
             }
         }
     }
 
-    /// `PINBOARD_SYNC_ON_AUTH_FAILURE` backs each per-source `--on-auth-failure`, so an
-    /// explicit flag outranks it, but not `sync`'s top-level one: the `--all` path reads
-    /// the variable itself (`hook::on_auth_failure_from_env`).
+    /// `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE` backs each per-source `--on-auth-failure`,
+    /// so an explicit flag outranks it, but not `sync`'s top-level one: the `--all` path
+    /// reads the variable itself (`hook::on_auth_failure_from_env`).
     #[test]
     fn on_auth_failure_env_backs_only_the_per_source_flags() {
         use clap::CommandFactory;
@@ -1287,7 +1303,7 @@ mod tests {
                 .expect("takes --on-auth-failure");
             flag.get_env().map(|var| var.to_string_lossy().into_owned())
         };
-        let env = Some("PINBOARD_SYNC_ON_AUTH_FAILURE".to_owned());
+        let env = Some("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE".to_owned());
 
         for path in [
             ["sync", "reddit"],
@@ -1315,7 +1331,7 @@ mod tests {
         }
         assert_eq!(
             env_vars(&with_globals_at_every_level(Cli::command())),
-            BTreeSet::from(["PINBOARD_SYNC_ON_AUTH_FAILURE".to_owned()])
+            BTreeSet::from(["SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE".to_owned()])
         );
     }
 
@@ -1329,7 +1345,10 @@ mod tests {
             .expect("sync")
             .render_long_help()
             .to_string();
-        assert!(help.contains("PINBOARD_SYNC_ON_AUTH_FAILURE"), "{help}");
+        assert!(
+            help.contains("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE"),
+            "{help}"
+        );
         for internal in [
             "with_top_level_hook",
             "on_auth_failure_from_env",
@@ -1380,7 +1399,7 @@ mod tests {
             (&["config", "example"], false),
             (&["config", "check", "a.toml"], false),
         ] {
-            let cli = crate::test_support::parse_cli(["pinboard-sync"].iter().chain(argv))
+            let cli = crate::test_support::parse_cli(["saved-bookmark-sync"].iter().chain(argv))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
             assert_eq!(cli.command.reads_environment(), reads, "{argv:?}");
         }
@@ -1391,7 +1410,7 @@ mod tests {
         const ON: &str = "--merge-duplicates";
         const OFF: &str = "--merge-duplicates=false";
         let merges = |argv: &[&str]| {
-            let argv = ["pinboard-sync", "cleanup"].iter().chain(argv);
+            let argv = ["saved-bookmark-sync", "cleanup"].iter().chain(argv);
             let cli = crate::test_support::parse_cli(argv.copied()).unwrap();
             let Command::Cleanup(cmd) = cli.command else {
                 panic!("not a cleanup");

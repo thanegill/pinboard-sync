@@ -45,9 +45,9 @@ fn link_tag_override_accepts_a_bare_tag() {
     assert_eq!(hn_config.link_tag, "find-hn");
 }
 
-/// Parse `pinboard-sync <subcommand> <extra>` and return the command.
+/// Parse `saved-bookmark-sync <subcommand> <extra>` and return the command.
 fn parse(subcommand: &str, extra: &[&str]) -> Command {
-    let argv = ["pinboard-sync", subcommand]
+    let argv = ["saved-bookmark-sync", subcommand]
         .into_iter()
         .chain(extra.iter().copied());
     crate::test_support::parse_cli(argv)
@@ -159,9 +159,11 @@ fn top_level_all_threads_on_auth_failure_into_the_hook() {
 
 #[test]
 fn sync_all_falls_back_to_on_auth_failure_env_when_flag_absent() {
-    // The NixOS service supplies the hook only through `PINBOARD_SYNC_ON_AUTH_FAILURE`,
-    // which the top-level flag doesn't bind, so the `--all` arm must read it.
-    let _env = crate::secrets::FakeSecretEnv::set(&[("PINBOARD_SYNC_ON_AUTH_FAILURE", "env-hook")]);
+    // The NixOS service supplies the hook only through
+    // `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, which the top-level flag doesn't bind, so
+    // the `--all` arm must read it.
+    let _env =
+        crate::secrets::FakeSecretEnv::set(&[("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE", "env-hook")]);
     let plan = build_sync_plan(parse_sync(&["--all"]), &one_reddit_account()).expect("plans");
     assert_eq!(plan.jobs[0].hook.as_deref(), Some("env-hook"));
 }
@@ -362,7 +364,7 @@ fn backup_accepts_out_before_or_after_the_target() {
 
     // Backing up a source never contacts Pinboard, so it takes no token.
     assert!(crate::test_support::parse_cli([
-        "pinboard-sync",
+        "saved-bookmark-sync",
         "backup",
         "reddit",
         "--pinboard-token",

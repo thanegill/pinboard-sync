@@ -10,12 +10,12 @@ use crate::config::Config;
 use crate::jobs::SourceAccount;
 use crate::source::{Halt, SourceError};
 
-/// `PINBOARD_SYNC_ON_AUTH_FAILURE`, for the runs with no per-source `--on-auth-failure` to
-/// carry it: `sync --all`, `backup --all` and `cleanup`. clap binds it to the per-source
-/// flags only. The NixOS module sets the hook only through it, so without this the
-/// service's runs would never fire it.
+/// `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, for the runs with no per-source
+/// `--on-auth-failure` to carry it: `sync --all`, `backup --all` and `cleanup`. clap binds
+/// it to the per-source flags only. The NixOS module sets the hook only through it, so
+/// without this the service's runs would never fire it.
 pub fn on_auth_failure_from_env() -> Option<String> {
-    crate::secrets::env_var("PINBOARD_SYNC_ON_AUTH_FAILURE").filter(|v| !v.is_empty())
+    crate::secrets::env_var("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE").filter(|v| !v.is_empty())
 }
 
 /// `e` as an `anyhow::Error`, firing the hook for [`Halt::Reauth`] only: no credential
@@ -73,8 +73,8 @@ fn auth_failure_hook_command(cmd: &str, err: &str) -> std::process::Command {
     command
         .arg("-c")
         .arg(cmd)
-        .env("PINBOARD_SYNC_AUTH_ERROR", err)
-        .env("PINBOARD_SYNC_EVENT", "reauth_required");
+        .env("SAVED_BOOKMARK_SYNC_AUTH_ERROR", err)
+        .env("SAVED_BOOKMARK_SYNC_EVENT", "reauth_required");
     command
 }
 
@@ -88,10 +88,10 @@ fn hook_shell(system_shell: &Path) -> &Path {
     }
 }
 
-/// The hook for a `cleanup` run: `PINBOARD_SYNC_ON_AUTH_FAILURE`, else the account's, the
-/// source default's or `[hooks]`. `cleanup` takes no `--on-auth-failure`, and the NixOS
-/// module exports the hook only into the unit environment, never the TOML, so from config
-/// alone the `cleanup --all` timer's hook would be dead.
+/// The hook for a `cleanup` run: `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, else the
+/// account's, the source default's or `[hooks]`. `cleanup` takes no `--on-auth-failure`,
+/// and the NixOS module exports the hook only into the unit environment, never the TOML,
+/// so from config alone the `cleanup --all` timer's hook would be dead.
 pub fn cleanup_hook<A: SourceAccount>(account: Option<&A>, config: &Config) -> Option<String> {
     A::hook(account, on_auth_failure_from_env(), config)
 }
@@ -105,7 +105,7 @@ mod tests {
     use crate::test_support::scratch_dir;
     use anyhow::anyhow;
 
-    const ENV_HOOK: &[(&str, &str)] = &[("PINBOARD_SYNC_ON_AUTH_FAILURE", "env-hook")];
+    const ENV_HOOK: &[(&str, &str)] = &[("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE", "env-hook")];
 
     /// A reddit account with its own hook, in a config whose `[defaults.reddit]` has
     /// another: the two config tiers `cleanup_hook` reads below the env var.
@@ -124,7 +124,7 @@ mod tests {
         let scratch = scratch_dir("hook-once");
         let log = scratch.path().join("fired");
         let hook = HookOnce::new(Some(format!(
-            "echo \"$PINBOARD_SYNC_AUTH_ERROR\" >> {}",
+            "echo \"$SAVED_BOOKMARK_SYNC_AUTH_ERROR\" >> {}",
             log.display()
         )));
         let _ = hook.handle_source_err(SourceError::Halted(Halt::RateLimited("slow".into())));
@@ -242,9 +242,10 @@ mod tests {
         );
     }
 
-    /// The NixOS module's units carry no shell on `PATH` (thanegill/pinboard-sync#77), so
-    /// the hook must not depend on finding one there. The command uses only shell
-    /// builtins, since nothing else is reachable through an empty `PATH` either.
+    /// The NixOS module's units carry no shell on `PATH`
+    /// (thanegill/saved-bookmark-sync#77), so the hook must not depend on finding one
+    /// there. The command uses only shell builtins, since nothing else is reachable
+    /// through an empty `PATH` either.
     #[test]
     fn the_auth_failure_hook_runs_without_a_shell_on_path() {
         let scratch = scratch_dir("auth-hook-no-path");
@@ -253,7 +254,7 @@ mod tests {
         std::fs::create_dir(&empty_path).unwrap();
         let marker = dir.join("fired");
         let hook = format!(
-            "echo \"$PINBOARD_SYNC_EVENT: $PINBOARD_SYNC_AUTH_ERROR\" > '{}'",
+            "echo \"$SAVED_BOOKMARK_SYNC_EVENT: $SAVED_BOOKMARK_SYNC_AUTH_ERROR\" > '{}'",
             marker.display()
         );
 

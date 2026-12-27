@@ -79,7 +79,7 @@ awk -v version="$version" '
 ' Cargo.toml | write_back Cargo.toml
 awk -v version="$version" '
   after_name && /^version = "/ { $0 = "version = \"" version "\"" }
-  { after_name = ($0 == "name = \"pinboard-sync\""); print }
+  { after_name = ($0 == "name = \"saved-bookmark-sync\""); print }
 ' Cargo.lock | write_back Cargo.lock
 awk -v version="$version" -v date="$(date -u +%Y-%m-%d)" '
   $0 == "## [Unreleased]" { print; print ""; print "## [" version "] - " date; next }
@@ -93,7 +93,7 @@ awk -v version="$version" -v date="$(date -u +%Y-%m-%d)" '
   { print }
 ' CHANGELOG.md | write_back CHANGELOG.md
 
-git diff --quiet Cargo.lock && fail "found no pinboard-sync entry to update in Cargo.lock"
+git diff --quiet Cargo.lock && fail "found no saved-bookmark-sync entry to update in Cargo.lock"
 git diff --stat
 
 git add Cargo.toml Cargo.lock CHANGELOG.md

@@ -4,9 +4,9 @@ self:
 { pkgs, lib, ... }:
 let
   units = [
-    "pinboard-sync"
-    "pinboard-sync-cleanup"
-    "pinboard-sync-backup"
+    "saved-bookmark-sync"
+    "saved-bookmark-sync-cleanup"
+    "saved-bookmark-sync-backup"
   ];
   secrets = {
     pinboard-token = "u:t";
@@ -20,12 +20,12 @@ let
   };
 in
 {
-  name = "pinboard-sync-module-secrets";
+  name = "saved-bookmark-sync-module-secrets";
 
   nodes.machine = {
     imports = [ self.nixosModules.default ];
 
-    services.pinboard-sync = {
+    services.saved-bookmark-sync = {
       enable = true;
       sync.schedule = "yearly";
       cleanup.enable = true;
@@ -65,7 +65,7 @@ in
           test "$(id -u)" != 0
           if cat /etc/secret-pinboard-token; then exit 1; fi
           echo "variable: $UNIT_VARIABLE"
-          sed -n 's/^\([a-z]*_file\) = "\(.*\)"$/\1 \2/p' "$PINBOARD_SYNC_CONFIG" |
+          sed -n 's/^\([a-z]*_file\) = "\(.*\)"$/\1 \2/p' "$SAVED_BOOKMARK_SYNC_CONFIG" |
             while read -r key path; do echo "$key: $(cat "$path")"; done
         ''
       );

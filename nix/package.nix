@@ -7,7 +7,7 @@
   versionCheckHook,
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
-  pname = "pinboard-sync";
+  pname = "saved-bookmark-sync";
   version = (lib.importTOML ../Cargo.toml).package.version;
   src = lib.fileset.toSource {
     root = ../.;
@@ -34,21 +34,21 @@ rustPlatform.buildRustPackage (finalAttrs: {
     export PROPTEST_RNG_SEED=1
   '';
   postInstall = ''
-    installShellCompletion --cmd pinboard-sync \
-      --bash <($out/bin/pinboard-sync completions bash) \
-      --zsh <($out/bin/pinboard-sync completions zsh) \
-      --fish <($out/bin/pinboard-sync completions fish)
+    installShellCompletion --cmd saved-bookmark-sync \
+      --bash <($out/bin/saved-bookmark-sync completions bash) \
+      --zsh <($out/bin/saved-bookmark-sync completions zsh) \
+      --fish <($out/bin/saved-bookmark-sync completions fish)
     # installManPage reads the section from the file name, so no process substitution.
-    $out/bin/pinboard-sync man > pinboard-sync.1
-    installManPage pinboard-sync.1
-    mkdir -p $out/share/pinboard-sync
-    $out/bin/pinboard-sync config example > $out/share/pinboard-sync/config.example.toml
+    $out/bin/saved-bookmark-sync man > saved-bookmark-sync.1
+    installManPage saved-bookmark-sync.1
+    mkdir -p $out/share/saved-bookmark-sync
+    $out/bin/saved-bookmark-sync config example > $out/share/saved-bookmark-sync/config.example.toml
   '';
   nativeInstallCheckInputs = [ versionCheckHook ];
   doInstallCheck = true;
   meta = {
-    description = "Sync saved/favorited items from multiple services to a Pinboard account";
-    homepage = "https://github.com/thanegill/pinboard-sync";
+    description = "Sync saved/favorited items from multiple services to Pinboard and linkding";
+    homepage = "https://github.com/thanegill/saved-bookmark-sync";
     license = lib.licenses.mit;
     mainProgram = finalAttrs.pname;
   };

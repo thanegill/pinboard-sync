@@ -1,5 +1,5 @@
 [package]
-name = "pinboard-sync"
+name = "saved-bookmark-sync"
 version = "0.7.0"
 edition = "2021"
 # str::floor_char_boundary
@@ -87,7 +87,7 @@ panic = "warn"
 string_slice = "warn"
 
 [[bin]]
-name = "pinboard-sync"
+name = "saved-bookmark-sync"
 path = "src/main.rs"
 
 [dependencies]

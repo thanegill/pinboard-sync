@@ -249,7 +249,10 @@ async fn maps_a_403_block_page_to_blocked_not_reauth() {
     let SourceError::Halted(Halt::Blocked(message)) = err else {
         panic!("a block page must not ask for a new cookie: {err:?}");
     };
-    assert!(message.contains("pinboard-sync/issues/1234."), "{message}");
+    assert!(
+        message.contains("saved-bookmark-sync/issues/1234."),
+        "{message}"
+    );
     assert!(!message.contains("likely expired"), "{message}");
 }
 

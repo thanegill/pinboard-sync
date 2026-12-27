@@ -107,7 +107,7 @@ jobs:
             in_package && /^version = "/ { print $2; exit }
           ' Cargo.toml)
           lock_version=$(awk -F'"' '
-            $0 == "name = \"pinboard-sync\"" { getline; if (/^version = "/) print $2; exit }
+            $0 == "name = \"saved-bookmark-sync\"" { getline; if (/^version = "/) print $2; exit }
           ' Cargo.lock)
           if [[ $REHEARSE == true ]]; then
             version=$manifest_version
@@ -123,7 +123,7 @@ jobs:
           [[ $manifest_version == "$version" ]] ||
             fail "Cargo.toml at $TAG has version '$manifest_version', not $version: merge the bump PR (scripts/prepare-release.sh $version) and tag its commit"
           [[ $lock_version == "$version" ]] ||
-            fail "Cargo.lock at $TAG has pinboard-sync '$lock_version', not $version"
+            fail "Cargo.lock at $TAG has saved-bookmark-sync '$lock_version', not $version"
 
           echo "Verified $TAG: $commit on master, version $version"
           {
@@ -162,7 +162,7 @@ jobs:
           VERSION: ${{ steps.verify.outputs.version }}
         run: |
           mkdir -p dist
-          cp result/bin/pinboard-sync "dist/pinboard-sync-v$VERSION-x86_64-linux"
+          cp result/bin/saved-bookmark-sync "dist/saved-bookmark-sync-v$VERSION-x86_64-linux"
 
       - name: Upload the binary and notes for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

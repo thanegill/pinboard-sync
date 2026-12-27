@@ -47,7 +47,7 @@ const REQUEST_PAUSE: Duration = Duration::from_millis(1000);
 struct RedditRequest {
     /// What messages call the request.
     what: &'static str,
-    /// The pinboard-sync issue tracking Reddit's edge blocking it.
+    /// The saved-bookmark-sync issue tracking Reddit's edge blocking it.
     block_issue: u32,
 }
 
@@ -492,7 +492,7 @@ async fn reddit_body(
             Some(EdgePage::NetworkSecurity) => SourceError::Halted(Halt::Blocked(format!(
                 "{what} returned {status} — Reddit's edge blocked the request with its \
                  network-security page. Re-copying the cookie will not lift the \
-                 block; tracked in https://github.com/thanegill/pinboard-sync/issues/{block_issue}."
+                 block; tracked in https://github.com/thanegill/saved-bookmark-sync/issues/{block_issue}."
             ))),
             Some(EdgePage::NetworkPolicy) => SourceError::Halted(Halt::Reauth(format!(
                 "{reauth} (Reddit answered with its \"network policy\" page, which it \

@@ -1,4 +1,4 @@
-# Checks what linkding's API does, then runs pinboard-sync against it.
+# Checks what linkding's API does, then runs saved-bookmark-sync against it.
 self:
 { pkgs, lib, ... }:
 let
@@ -294,7 +294,7 @@ in
               seen += [b["id"] for b in page]
           same(len(set(seen)), count)
 
-      with subtest("pinboard-sync adds what linkding lacks and changes nothing it holds"):
+      with subtest("saved-bookmark-sync adds what linkding lacks and changes nothing it holds"):
           mine = {"notes": "mine", "tag_names": ["mine"], "unread": True}
           create("https://GitHub.com/o/held/", **mine)
           create("https://github.com/o/archived", is_archived=True, **mine)
@@ -477,7 +477,7 @@ in
               machine.succeed(f"{TOOL} cleanup github")
               same(by_ids(), after)
 
-      with subtest("pinboard-sync backs up every bookmark, archived ones too"):
+      with subtest("saved-bookmark-sync backs up every bookmark, archived ones too"):
           # One date for all, so linkding's sort by date leaves the order across pages open.
           same_date = (
               "from bookmarks.models import Bookmark, User; "

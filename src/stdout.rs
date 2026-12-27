@@ -1,8 +1,8 @@
 //! Command output on stdout, where a reader that has gone away is not an error.
 //!
-//! `println!` panics when stdout is a closed pipe (`pinboard-sync config example | head`),
-//! exiting 101. Every command writes its output through here instead, which drops what
-//! the reader no longer wants and carries on.
+//! `println!` panics when stdout is a closed pipe
+//! (`saved-bookmark-sync config example | head`), exiting 101. Every command writes its
+//! output through here instead, which drops what the reader no longer wants and carries on.
 
 use std::fmt;
 use std::io::{self, Write};

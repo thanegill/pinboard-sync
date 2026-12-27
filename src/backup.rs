@@ -262,7 +262,7 @@ pub fn merge_html_pages(bodies: &[&str]) -> String {
             clippy::let_underscore_must_use,
             reason = "writing to a `String` cannot fail"
         )]
-        let _ = writeln!(out, "<!-- pinboard-sync page {} -->", i + 1);
+        let _ = writeln!(out, "<!-- saved-bookmark-sync page {} -->", i + 1);
         out.push_str(body);
         if !body.ends_with('\n') {
             out.push('\n');
@@ -422,7 +422,8 @@ pub fn check_backup_dir(dir: &Path) -> Result<()> {
 /// removed, since permission bits get `DynamicUser`, ACLs and read-only mounts wrong.
 ///
 /// It creates no directory: `mkdir -p` would pass a typo'd path, and as root would leave a
-/// real `/var/lib/pinboard-sync` where systemd manages a symlink into `/var/lib/private`.
+/// real `/var/lib/saved-bookmark-sync` where systemd manages a symlink into
+/// `/var/lib/private`.
 pub fn probe_writable(dir: &Path) -> Result<DirProbe> {
     if !dir.is_dir() {
         // `backup` creates it; only the parent must exist, which catches a typo'd path.

@@ -1,9 +1,9 @@
 # CLAUDE.md
 
-`pinboard-sync` is a Rust CLI that syncs saved and favorited items from Reddit, GitHub and
-HackerNews to Pinboard and linkding; its `cleanup` subcommand normalizes the bookmarks
-there. Don't duplicate [README.md](README.md), which covers what it does, authentication
-and usage.
+`saved-bookmark-sync` is a Rust CLI that syncs saved and favorited items from Reddit,
+GitHub and HackerNews to Pinboard and linkding; its `cleanup` subcommand normalizes the
+bookmarks there. Don't duplicate [README.md](README.md), which covers what it does,
+authentication and usage.
 
 The rules below are the ones no test or lint catches for a new change. Each names the hazard
 and where the full reason lives; the module docs (`//!`) describe everything else.
@@ -52,7 +52,7 @@ CLAUDE.md keeps only what none of those can catch; these house rules are checked
 - An environment variable is read through `secrets::env_var`, which a test fakes with
   `FakeSecretEnv`: `disallowed-methods`, which can't see clap's own `env` reads, so a test
   parses with `test_support::parse_cli`, which drops them.
-- Clap binds no `env` but `PINBOARD_SYNC_ON_AUTH_FAILURE`, so no secret skips its
+- Clap binds no `env` but `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, so no secret skips its
   `SecretSpec`: `cli::tests::clap_reads_only_the_hook_variable`.
 - reqwest uses native-tls with ALPN, since Reddit's edge 403s rustls's TLS fingerprint and
   a ClientHello with no ALPN (#78): `deny.toml` bans the `rustls` crate, and
@@ -165,7 +165,7 @@ strips it; a new error path must too.
 **`cleanup` entry points return `Result<(), SourceError>`, not `anyhow::Result`**:
 flattening loses `Halt::Reauth`, so `hook::handle_source_err` never fires the hook.
 
-**`cleanup`, `sync --all` and `backup --all` read `PINBOARD_SYNC_ON_AUTH_FAILURE`
+**`cleanup`, `sync --all` and `backup --all` read `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`
 themselves** (`hook::on_auth_failure_from_env`): [`nix/module.nix`](nix/module.nix) sets
 `onAuthFailure` only in the unit environment, never the generated TOML, so dropping one of
 those lookups leaves that timer's hook dead.

@@ -297,7 +297,10 @@ async fn fetch_saved_maps_a_block_page_to_blocked() {
     let SourceError::Halted(Halt::Blocked(message)) = err else {
         panic!("got {err:?}");
     };
-    assert!(message.contains("pinboard-sync/issues/78."), "{message}");
+    assert!(
+        message.contains("saved-bookmark-sync/issues/78."),
+        "{message}"
+    );
 }
 
 #[tokio::test]
@@ -317,7 +320,10 @@ async fn info_answers_a_block_page_as_the_block() {
         message.starts_with("api/info returned 403 Forbidden"),
         "{message}"
     );
-    assert!(message.contains("pinboard-sync/issues/89."), "{message}");
+    assert!(
+        message.contains("saved-bookmark-sync/issues/89."),
+        "{message}"
+    );
 }
 
 #[tokio::test]
@@ -984,7 +990,7 @@ async fn a_blocked_api_info_falls_back_to_the_saved_listing() {
         "{fallback}"
     );
     assert!(
-        fallback.contains("https://github.com/thanegill/pinboard-sync/issues/89"),
+        fallback.contains("https://github.com/thanegill/saved-bookmark-sync/issues/89"),
         "{fallback}"
     );
     assert!(

@@ -160,7 +160,7 @@ pub fn assert_quotes_capped_excerpt(message: &str, what: &str) {
 /// dropped: keep it bound for as long as the test uses the path.
 pub fn scratch_dir(label: &str) -> TempDir {
     tempfile::Builder::new()
-        .prefix(&format!("pinboard-sync-test-{label}-"))
+        .prefix(&format!("saved-bookmark-sync-test-{label}-"))
         .tempdir()
         .unwrap()
 }

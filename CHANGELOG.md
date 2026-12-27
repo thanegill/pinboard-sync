@@ -26,6 +26,21 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Breaking:** the tool is renamed from `pinboard-sync` to `saved-bookmark-sync`. Change:
+  - the command, the release file, and the flake input's URL.
+  - `PINBOARD_SYNC_*` variables to `SAVED_BOOKMARK_SYNC_*`, in a hook's command too. The
+    old ones are ignored without a warning.
+  - `pinboard_sync` in `RUST_LOG` to `saved_bookmark_sync`.
+  - on NixOS, `pinboard-sync` in `services`, in `nixosModules` and in the names of the
+    units, also those ending in `-cleanup` and `-backup`.
+  - what reads `/var/lib/pinboard-sync`: the state directory is
+    `/var/lib/saved-bookmark-sync`. The next backup writes a whole new snapshot there. To
+    keep the old folder's files, run this as root after deploying and before that backup:
+
+    ```sh
+    mv -T /var/lib/private/pinboard-sync /var/lib/private/saved-bookmark-sync &&
+      rm /var/lib/pinboard-sync
+    ```
 - **Breaking:** the config's `[pinboard]` table is a list: write `[[pinboard]]`, or
   `settings.pinboard = [ { ... } ]` in the NixOS module. The old form is an error.
 - **Breaking:** no secret is read from the environment unless the config names the
@@ -674,17 +689,17 @@ generalized the tool to multiple sources.
 - **NixOS module** with an `environmentFile` for secrets, and a secret-resolution
   ladder (CLI flag → `$VAR` → `$VAR_FILE` → `~/.pinboardrc`).
 
-[Unreleased]: https://github.com/thanegill/pinboard-sync/compare/v0.7.0...HEAD
-[0.7.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.7.0
-[0.6.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.6.0
-[0.5.2]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.5.2
-[0.5.1]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.5.1
-[0.5.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.5.0
-[0.4.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.4.0
-[0.3.3]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.3.3
-[0.3.2]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.3.2
-[0.3.1]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.3.1
-[0.3.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.3.0
-[0.2.1]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.2.1
-[0.2.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.2.0
-[0.1.0]: https://github.com/thanegill/pinboard-sync/releases/tag/v0.1.0
+[Unreleased]: https://github.com/thanegill/saved-bookmark-sync/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.7.0
+[0.6.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.6.0
+[0.5.2]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.5.2
+[0.5.1]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.5.1
+[0.5.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.5.0
+[0.4.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.4.0
+[0.3.3]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.3.3
+[0.3.2]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.3.2
+[0.3.1]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.3.1
+[0.3.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.3.0
+[0.2.1]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.2.1
+[0.2.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.2.0
+[0.1.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.1.0

@@ -1,4 +1,4 @@
-# pinboard-sync
+# saved-bookmark-sync
 
 > **AI Disclosure:** This project falls under [Level 5: Bots coded, human understands
 > completely](https://www.visidata.org/blog/2026/ai/). Exact model used varies by commit
@@ -21,10 +21,10 @@ safe to schedule.
 ## Install
 
 With Nix, which also installs bash/zsh/fish completions, the man page and the example
-config (`share/pinboard-sync/config.example.toml`):
+config (`share/saved-bookmark-sync/config.example.toml`):
 
 ```sh
-nix build            # ./result/bin/pinboard-sync
+nix build            # ./result/bin/saved-bookmark-sync
 nix run . -- --help
 ```
 
@@ -85,44 +85,44 @@ loaded first, for the variables the environment doesn't set. Values are trimmed.
 (`--pinboard-token`, `--github-token`, …) beats the config, but other users of the machine
 can see it in the process list.
 
-Two variables are always read: `PINBOARD_SYNC_CONFIG`, the path to the config file (same
-as `--config`), and `PINBOARD_SYNC_ON_AUTH_FAILURE`.
+Two variables are always read: `SAVED_BOOKMARK_SYNC_CONFIG`, the path to the config file
+(same as `--config`), and `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`.
 
 ### Auth-failure hook
 
 A shell command run when a source needs re-authentication (an expired Reddit cookie, a
 GitHub 401), on `sync`, `cleanup` and `backup`. It runs via `/bin/sh -c` (or `sh` from
-`PATH` when there is no `/bin/sh`) with `PINBOARD_SYNC_AUTH_ERROR` and
-`PINBOARD_SYNC_EVENT` set. It resolves `--on-auth-failure` (on `sync` and `backup`;
-`cleanup` has none) or `$PINBOARD_SYNC_ON_AUTH_FAILURE`, then the account's
-`on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. It does not run for a
-rate limit, which only waiting clears, nor for Reddit's "blocked by network security"
-page, which refuses the request whatever cookie it carries.
+`PATH` when there is no `/bin/sh`) with `SAVED_BOOKMARK_SYNC_AUTH_ERROR` and
+`SAVED_BOOKMARK_SYNC_EVENT` set. It resolves `--on-auth-failure` (on `sync` and
+`backup`; `cleanup` has none) or `$SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, then the
+account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. It does not run
+for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
+security" page, which refuses the request whatever cookie it carries.
 
 ## Usage
 
-The examples assume `PINBOARD_SYNC_CONFIG` names a config with your accounts.
-`pinboard-sync <command> <source> --help` lists every flag, and `pinboard-sync man` prints
-the man page.
+The examples assume `SAVED_BOOKMARK_SYNC_CONFIG` names a config with your accounts.
+`saved-bookmark-sync <command> <source> --help` lists every flag, and
+`saved-bookmark-sync man` prints the man page.
 
 ```sh
-pinboard-sync sync reddit
-pinboard-sync sync github work                # one named account
-pinboard-sync sync hackernews --hn-username you   # an account not in the config
-pinboard-sync sync reddit --dry-run           # preview without writing
+saved-bookmark-sync sync reddit
+saved-bookmark-sync sync github work                # one named account
+saved-bookmark-sync sync hackernews --hn-username you   # an account not in the config
+saved-bookmark-sync sync reddit --dry-run           # preview without writing
 
-pinboard-sync cleanup reddit                  # URLs → configured domain, tags, NSFW, titles
-pinboard-sync cleanup github                  # canonicalize repo + gist URLs, follow renames
-pinboard-sync cleanup hackernews              # rewrite HN item URLs to the linked article
+saved-bookmark-sync cleanup reddit                  # URLs → configured domain, tags, NSFW, titles
+saved-bookmark-sync cleanup github                  # canonicalize repo + gist URLs, follow renames
+saved-bookmark-sync cleanup hackernews              # rewrite HN item URLs to the linked article
 
-pinboard-sync import --from pinboard --to linkding   # copy Pinboard into linkding, once
+saved-bookmark-sync import --from pinboard --to linkding   # copy Pinboard into linkding, once
 
-pinboard-sync doctor                          # check every account in the config
+saved-bookmark-sync doctor                          # check every account in the config
 
-pinboard-sync backup --all --out ~/snapshots/pinboard-sync
-pinboard-sync backup pinboard --out DIR       # just the Pinboard accounts
-pinboard-sync backup linkding --out DIR       # just the linkding accounts
-pinboard-sync backup reddit main --out DIR    # just one source account
+saved-bookmark-sync backup --all --out ~/snapshots/saved-bookmark-sync
+saved-bookmark-sync backup pinboard --out DIR       # just the Pinboard accounts
+saved-bookmark-sync backup linkding --out DIR       # just the linkding accounts
+saved-bookmark-sync backup reddit main --out DIR    # just one source account
 ```
 
 The per-run settings (`--limit`, `--toread`, `--public`, `--use-post-date`,
@@ -163,15 +163,15 @@ The listing a dry run prints on stdout has a heading per destination instead, su
 `linkding[home]:`, also when there is only one.
 
 `-v` is debug, `-vv` trace and `-vvv` adds dependency logs; `RUST_LOG` (for example
-`RUST_LOG=pinboard_sync=debug`) overrides `-v`. An error quotes at most 300 bytes of a
-server's response, on one line. Debug level logs the whole body, with the Pinboard token,
-GitHub token and Reddit cookie redacted.
-Under the NixOS service the log is in the journal (`journalctl -u pinboard-sync`). To
-debug a unit (`pinboard-sync`, `pinboard-sync-cleanup` or `pinboard-sync-backup`), set
-`RUST_LOG` in its environment, for example:
+`RUST_LOG=saved_bookmark_sync=debug`) overrides `-v`. An error quotes at most 300 bytes
+of a server's response, on one line. Debug level logs the whole body, with the Pinboard
+token, GitHub token and Reddit cookie redacted. Under the NixOS service the log is in the
+journal (`journalctl -u saved-bookmark-sync`). To debug a unit (`saved-bookmark-sync`,
+`saved-bookmark-sync-cleanup` or `saved-bookmark-sync-backup`), set `RUST_LOG` in its
+environment, for example:
 
 ```nix
-systemd.services.pinboard-sync-cleanup.environment.RUST_LOG = "pinboard_sync=debug";
+systemd.services.saved-bookmark-sync-cleanup.environment.RUST_LOG = "saved_bookmark_sync=debug";
 ```
 
 ## What `sync` does
@@ -260,7 +260,7 @@ stay in use until you have checked the result. It goes in this direction only.
 Pinboard asks to be read in full at most once every five minutes, and most of these steps
 do. One started too soon can fail before it writes anything; wait and run it again.
 
-1. Back up both: `pinboard-sync backup --all`.
+1. Back up both: `saved-bookmark-sync backup --all`.
 2. Stop scheduled runs, and don't save anything in linkding until step 7. linkding replaces
    a bookmark that something else saves at the same moment, as [above](#syncing-to-linkding).
 3. Check two settings in linkding. With its Internet Archive setting on, it asks for a
@@ -271,29 +271,29 @@ do. One started too soon can fail before it writes anything; wait and run it aga
    merge. See which would go:
 
    ```sh
-   pinboard-sync cleanup --all --merge-duplicates --dry-run
+   saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
    ```
 
    Read the `absorb` lines, then:
 
    ```sh
-   pinboard-sync cleanup --all --merge-duplicates
+   saved-bookmark-sync cleanup --all --merge-duplicates
    ```
 
-   To keep them all, run `pinboard-sync cleanup --all` instead.
+   To keep them all, run `saved-bookmark-sync cleanup --all` instead.
 5. See what the import would do, and change [the mapping](#choosing-what-goes-where) until
    it is right, as a later import doesn't change what an earlier one wrote:
 
    ```sh
-   pinboard-sync import --from pinboard --to linkding --dry-run
+   saved-bookmark-sync import --from pinboard --to linkding --dry-run
    ```
 
    A dry run exits 0 once it has read both sides, whatever it lists, so go by its log.
 6. Import, and check. The second command should have nothing left to write.
 
    ```sh
-   pinboard-sync import --from pinboard --to linkding
-   pinboard-sync import --from pinboard --to linkding --dry-run
+   saved-bookmark-sync import --from pinboard --to linkding
+   saved-bookmark-sync import --from pinboard --to linkding --dry-run
    ```
 
    Compare the number read with the number of bookmarks Pinboard's site shows. An answer
@@ -380,7 +380,7 @@ import = { public = "never", toread = "never", toread_tag = "toread", drop_tags 
 ```
 
 ```sh
-pinboard-sync import --from pinboard --to linkding --dry-run \
+saved-bookmark-sync import --from pinboard --to linkding --dry-run \
   --public never --toread never --toread-tag toread \
   --drop-tag old --rename-tag js=javascript --add-tag imported
 ```
@@ -515,7 +515,7 @@ is then deleted**, and when the merge adds nothing, that delete is all it does. 
 `absorb <url>` lines first, one per bookmark a merge would delete:
 
 ```sh
-pinboard-sync cleanup --all --merge-duplicates --dry-run
+saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
 ```
 
 With merging off:
@@ -573,7 +573,7 @@ With merging off:
   A dry run shows each conversion:
 
   ```console
-  $ pinboard-sync cleanup --all --destination linkding --dry-run
+  $ saved-bookmark-sync cleanup --all --destination linkding --dry-run
   [dry-run] https://github.com/o/repo
             notes -> > A fast tool
             move the note from notes to description
@@ -669,18 +669,18 @@ accounts in the config, so an account given only by flags isn't checked. With
 
 ## Config file
 
-A TOML file passed with `--config` (or `$PINBOARD_SYNC_CONFIG`) holds an array of
+A TOML file passed with `--config` (or `$SAVED_BOOKMARK_SYNC_CONFIG`) holds an array of
 accounts per source, a `[[pinboard]]` entry per Pinboard account and a `[[linkding]]` entry
 per linkding user to write to, and optional `[hooks]`, `[backup]` and
-`[defaults.<source or destination>]` tables. `pinboard-sync config example` prints every
-key with its default and a note on it, so start from it. Its source is
+`[defaults.<source or destination>]` tables. `saved-bookmark-sync config example` prints
+every key with its default and a note on it, so start from it. Its source is
 [`src/config.example.toml`](src/config.example.toml).
 
 ```sh
-pinboard-sync config example > pinboard-sync.toml
-$EDITOR pinboard-sync.toml
-pinboard-sync config check pinboard-sync.toml
-pinboard-sync --config pinboard-sync.toml sync --all --dry-run
+saved-bookmark-sync config example > saved-bookmark-sync.toml
+$EDITOR saved-bookmark-sync.toml
+saved-bookmark-sync config check saved-bookmark-sync.toml
+saved-bookmark-sync --config saved-bookmark-sync.toml sync --all --dry-run
 ```
 
 ```toml
@@ -736,10 +736,10 @@ destination's name. With only `[[linkding]]` entries, every command leaves Pinbo
 **Selecting accounts.** A command uses the account named, else the first of that source:
 
 ```sh
-pinboard-sync --config ./config.toml sync github personal   # one named account
-pinboard-sync --config ./config.toml sync github --all      # every github account
-pinboard-sync --config ./config.toml sync --all             # every account, every source
-pinboard-sync --config ./config.toml cleanup --all          # github, reddit, then hackernews
+saved-bookmark-sync --config ./config.toml sync github personal   # one named account
+saved-bookmark-sync --config ./config.toml sync github --all      # every github account
+saved-bookmark-sync --config ./config.toml sync --all             # every account, every source
+saved-bookmark-sync --config ./config.toml cleanup --all          # github, reddit, then hackernews
 ```
 
 An account's selector is its `name`, else its `username` (Reddit and HackerNews), so
@@ -775,9 +775,9 @@ bookmark's date is left alone.
   key, plus the line for a syntax or type error, never the value:
 
   ```console
-  $ pinboard-sync config check pinboard-sync.toml
-  pinboard-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s))
-  $ pinboard-sync config check typo.toml
+  $ saved-bookmark-sync config check saved-bookmark-sync.toml
+  saved-bookmark-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s))
+  $ saved-bookmark-sync config check typo.toml
   ERROR parsing config: line 3, column 1: unknown field `tokn`, expected one of `token`, …
   ```
 
@@ -785,24 +785,24 @@ bookmark's date is left alone.
   `powershell`. Re-run it after upgrading, and reload the shell (`compinit` for zsh):
 
   ```sh
-  pinboard-sync completions bash > ~/.local/share/bash-completion/completions/pinboard-sync
-  pinboard-sync completions zsh > ~/.zfunc/_pinboard-sync     # any dir on $fpath
-  pinboard-sync completions fish > ~/.config/fish/completions/pinboard-sync.fish
+  saved-bookmark-sync completions bash > ~/.local/share/bash-completion/completions/saved-bookmark-sync
+  saved-bookmark-sync completions zsh > ~/.zfunc/_saved-bookmark-sync     # any dir on $fpath
+  saved-bookmark-sync completions fish > ~/.config/fish/completions/saved-bookmark-sync.fish
   ```
 
-- `man` prints a roff man page: `pinboard-sync man | man -l -`.
+- `man` prints a roff man page: `saved-bookmark-sync man | man -l -`.
 
 ## Running as a NixOS service
 
-The flake exports `nixosModules.pinboard-sync` (alias `nixosModules.default`). It
+The flake exports `nixosModules.saved-bookmark-sync` (alias `nixosModules.default`). It
 renders `settings` to a TOML file in the Nix store, so keep secrets out of it, and runs
 each timer as a hardened `DynamicUser`:
 
 ```nix
 {
-  imports = [ inputs.pinboard-sync.nixosModules.default ];
+  imports = [ inputs.saved-bookmark-sync.nixosModules.default ];
 
-  services.pinboard-sync = {
+  services.saved-bookmark-sync = {
     enable = true;
     settings = {
       pinboard = [ { token_file = config.sops.secrets.pinboard-token.path; } ];
@@ -819,15 +819,15 @@ each timer as a hardened `DynamicUser`:
     # cleanup.schedule = "weekly";           # …default weekly
     backup.enable = true;                    # backup --all on its own timer…
     # backup.schedule = "daily";             # …default daily
-    # backup.directory = "/var/lib/pinboard-sync/backup";  # default location
+    # backup.directory = "/var/lib/saved-bookmark-sync/backup";  # default location
   };
 }
 ```
 
 An account with `enable = false` stays configured but is left out of the runs.
-`backup.directory` must stay under the `StateDirectory` (`/var/lib/pinboard-sync`), the
-only place the `DynamicUser` can write. The snapshot is readable by root only, since the
-state directory is under the 0700 `/var/lib/private`, so fetch it with a root job.
+`backup.directory` must stay under the `StateDirectory` (`/var/lib/saved-bookmark-sync`),
+the only place the `DynamicUser` can write. The snapshot is readable by root only, since
+the state directory is under the 0700 `/var/lib/private`, so fetch it with a root job.
 
 systemd reads each account's `*_file` as root and hands the unit a private copy
 (`LoadCredential`), so a root-only secret works, and its value stays out of the store and
@@ -850,14 +850,14 @@ needs a package providing `bin/sh` on each unit's `path`.
 - **Reddit cookie expired**: the run exits non-zero and the hook fires. Copy a fresh
   `reddit_session` (see [Authentication](#authentication)).
 - **"blocked by network security"**: Reddit's edge refuses some requests even with a
-  valid cookie ([#78](https://github.com/thanegill/pinboard-sync/issues/78)). No hook
-  fires, since a new cookie won't help. When it blocks `/api/info`
-  ([#89](https://github.com/thanegill/pinboard-sync/issues/89)), `cleanup reddit` reads
-  the account's saved listing instead, which needs its `username`. A post in the listing
-  gets every fix; a comment gets its tags when it is listed, and its NSFW and title
-  fixes when its thread is. Other bookmarks get only URL and tag normalization. The run
-  exits 0 with one warning saying how many bookmarks took each path. It fails if the
-  listing can't be read or no username is set, and a refused cookie still fires the
+  valid cookie ([#78](https://github.com/thanegill/saved-bookmark-sync/issues/78)). No
+  hook fires, since a new cookie won't help. When it blocks `/api/info`
+  ([#89](https://github.com/thanegill/saved-bookmark-sync/issues/89)), `cleanup reddit`
+  reads the account's saved listing instead, which needs its `username`. A post in the
+  listing gets every fix; a comment gets its tags when it is listed, and its NSFW and
+  title fixes when its thread is. Other bookmarks get only URL and tag normalization.
+  The run exits 0 with one warning saying how many bookmarks took each path. It fails if
+  the listing can't be read or no username is set, and a refused cookie still fires the
   hook.
 - **GitHub SSO or blocked-repo warnings**: the repo gets only its URL fix. For SSO,
   authorize the token for that organization.

@@ -134,7 +134,7 @@ async fn the_command_takes_the_flag_over_the_entry_over_the_defaults() {
             fake.server.uri()
         ))
         .unwrap();
-        let argv = ["pinboard-sync", "cleanup", before, "reddit", after];
+        let argv = ["saved-bookmark-sync", "cleanup", before, "reddit", after];
         let argv = argv.into_iter().chain(["--no-nsfw", "--no-titles"]);
         let cli = crate::test_support::parse_cli(argv.filter(|arg| !arg.is_empty())).unwrap();
         let crate::cli::Command::Cleanup(cmd) = cli.command else {

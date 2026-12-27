@@ -70,7 +70,7 @@
             package = self'.packages.default;
 
             nix-lint =
-              pkgs.runCommand "pinboard-sync-nix-lint"
+              pkgs.runCommand "saved-bookmark-sync-nix-lint"
                 {
                   nativeBuildInputs = [
                     pkgs.nixfmt
@@ -99,11 +99,11 @@
                       nixpkgs.hostPlatform = "x86_64-linux";
                       boot.isContainer = true;
                       system.stateVersion = nixpkgs.lib.trivial.release;
-                      services.pinboard-sync = {
+                      services.saved-bookmark-sync = {
                         enable = true;
                         cleanup.enable = true;
                         backup.enable = true;
-                        backup.directory = "/var/lib/pinboard-sync/100%";
+                        backup.directory = "/var/lib/saved-bookmark-sync/100%";
                         onAuthFailure = "printf %s-alert";
                         environmentFile = "/run/secrets/pinboard%-env";
                         settings = {
@@ -151,8 +151,8 @@
                 # Keep the settings above literal for the same reason: a store-path string
                 # would carry its x86_64-linux context into this file.
                 renderedConfig =
-                  (pkgs.formats.toml { }).generate "pinboard-sync.toml"
-                    nixos.config.services.pinboard-sync.renderedSettings;
+                  (pkgs.formats.toml { }).generate "saved-bookmark-sync.toml"
+                    nixos.config.services.saved-bookmark-sync.renderedSettings;
                 # How many of the module's own assertions refuse these options.
                 refusals =
                   options:
@@ -162,13 +162,13 @@
                         self.nixosModules.default
                         {
                           nixpkgs.hostPlatform = "x86_64-linux";
-                          services.pinboard-sync = options // {
+                          services.saved-bookmark-sync = options // {
                             enable = true;
                           };
                         }
                       ];
                     };
-                    isOurs = { assertion, message }: !assertion && lib.hasPrefix "services.pinboard-sync" message;
+                    isOurs = { assertion, message }: !assertion && lib.hasPrefix "services.saved-bookmark-sync" message;
                   in
                   toString (lib.count isOurs system.config.assertions);
                 linkdingWithoutToken.linkding = [ { url = "https://links.example.com"; } ];
@@ -184,52 +184,55 @@
               in
               # Discarding the context keeps the x86_64-linux system out of this check's
               # inputs, which would otherwise have to be built here.
-              pkgs.runCommand "pinboard-sync-nixos-module" { nativeBuildInputs = [ self'.packages.default ]; } ''
-                summary=$(pinboard-sync config check ${renderedConfig})
-                echo "$summary"
-                [[ $summary == *" 1 hackernews account(s)"* ]]
-                if grep -F on_auth_failure ${renderedConfig}; then
-                  echo "onAuthFailure leaked into the rendered config" >&2
-                  exit 1
-                fi
-                grep -Fx 'Environment="PINBOARD_SYNC_ON_AUTH_FAILURE=printf %%s-alert"' \
-                  ${unitFile "pinboard-sync.service"}
-                grep -Fx 'Environment="PINBOARD_SYNC_ON_AUTH_FAILURE=printf %%s-alert"' \
-                  ${unitFile "pinboard-sync-cleanup.service"}
-                grep -E '^ExecStart=".*/bin/pinboard-sync" "cleanup" "--all"$' \
-                  ${unitFile "pinboard-sync-cleanup.service"}
-                grep -F '"--out" "/var/lib/pinboard-sync/100%%"' \
-                  ${unitFile "pinboard-sync-backup.service"}
-                grep -Fx 'EnvironmentFile=/run/secrets/pinboard%%-env' ${unitFile "pinboard-sync.service"}
-                grep -Fx 'LoadCredential=pinboard-0-token_file:/run/secrets/pinboard%%-token' \
-                  ${unitFile "pinboard-sync.service"}
-                grep -Fx 'LoadCredential=reddit-0-cookie_file:/run/secrets/cookie' \
-                  ${unitFile "pinboard-sync-backup.service"}
-                grep -Fx 'token_file = "/run/credentials/pinboard-sync.service/pinboard-0-token_file"' \
-                  ${renderedConfig}
-                grep -Fx 'cookie_file = "/run/credentials/pinboard-sync.service/reddit-0-cookie_file"' \
-                  ${renderedConfig}
-                [[ ${
-                  refusals {
-                    cleanup.enable = true;
-                    settings = linkdingAlone;
-                  }
-                } == 0 ]]
-                [[ ${
-                  refusals {
-                    sync.enable = false;
-                    cleanup.enable = true;
-                    settings = linkdingWithoutToken;
-                  }
-                } == 1 ]]
-                [[ ${
-                  refusals {
-                    sync.enable = false;
-                    settings = linkdingWithoutToken;
-                  }
-                } == 0 ]]
-                echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
-              '';
+              pkgs.runCommand "saved-bookmark-sync-nixos-module"
+                { nativeBuildInputs = [ self'.packages.default ]; }
+                ''
+                  summary=$(saved-bookmark-sync config check ${renderedConfig})
+                  echo "$summary"
+                  [[ $summary == *" 1 hackernews account(s)"* ]]
+                  if grep -F on_auth_failure ${renderedConfig}; then
+                    echo "onAuthFailure leaked into the rendered config" >&2
+                    exit 1
+                  fi
+                  grep -Fx 'Environment="SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE=printf %%s-alert"' \
+                    ${unitFile "saved-bookmark-sync.service"}
+                  grep -Fx 'Environment="SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE=printf %%s-alert"' \
+                    ${unitFile "saved-bookmark-sync-cleanup.service"}
+                  grep -E '^ExecStart=".*/bin/saved-bookmark-sync" "cleanup" "--all"$' \
+                    ${unitFile "saved-bookmark-sync-cleanup.service"}
+                  grep -F '"--out" "/var/lib/saved-bookmark-sync/100%%"' \
+                    ${unitFile "saved-bookmark-sync-backup.service"}
+                  grep -Fx 'StateDirectory=saved-bookmark-sync' ${unitFile "saved-bookmark-sync-backup.service"}
+                  grep -Fx 'EnvironmentFile=/run/secrets/pinboard%%-env' ${unitFile "saved-bookmark-sync.service"}
+                  grep -Fx 'LoadCredential=pinboard-0-token_file:/run/secrets/pinboard%%-token' \
+                    ${unitFile "saved-bookmark-sync.service"}
+                  grep -Fx 'LoadCredential=reddit-0-cookie_file:/run/secrets/cookie' \
+                    ${unitFile "saved-bookmark-sync-backup.service"}
+                  grep -Fx 'token_file = "/run/credentials/saved-bookmark-sync.service/pinboard-0-token_file"' \
+                    ${renderedConfig}
+                  grep -Fx 'cookie_file = "/run/credentials/saved-bookmark-sync.service/reddit-0-cookie_file"' \
+                    ${renderedConfig}
+                  [[ ${
+                    refusals {
+                      cleanup.enable = true;
+                      settings = linkdingAlone;
+                    }
+                  } == 0 ]]
+                  [[ ${
+                    refusals {
+                      sync.enable = false;
+                      cleanup.enable = true;
+                      settings = linkdingWithoutToken;
+                    }
+                  } == 1 ]]
+                  [[ ${
+                    refusals {
+                      sync.enable = false;
+                      settings = linkdingWithoutToken;
+                    }
+                  } == 0 ]]
+                  echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
+                '';
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             linkding = pkgs.testers.runNixOSTest (import ./nix/tests/linkding.nix self);
@@ -238,8 +241,8 @@
         };
 
       flake = {
-        nixosModules.pinboard-sync = import ./nix/module.nix self;
-        nixosModules.default = self.nixosModules.pinboard-sync;
+        nixosModules.saved-bookmark-sync = import ./nix/module.nix self;
+        nixosModules.default = self.nixosModules.saved-bookmark-sync;
       };
     };
 }

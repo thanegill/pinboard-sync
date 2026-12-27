@@ -162,8 +162,8 @@ pub struct SyncOverrides {
 
 impl SyncOverrides {
     /// `--on-auth-failure` from before the source subcommand, else the per-source value:
-    /// one given after it, or `PINBOARD_SYNC_ON_AUTH_FAILURE`, which the flag outranks. The
-    /// command line refuses both.
+    /// one given after it, or `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, which the flag
+    /// outranks. The command line refuses both.
     #[must_use]
     pub fn with_top_level_hook(mut self, on_auth_failure: Option<String>) -> Self {
         self.on_auth_failure = on_auth_failure.or(self.on_auth_failure);

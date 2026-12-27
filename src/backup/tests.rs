@@ -84,11 +84,11 @@ fn merge_reports_which_page_failed_to_parse() {
 fn merged_html_keeps_every_page_verbatim_behind_a_marker() {
     let merged = merge_html_pages(&["<a>one</a>", "<a>two</a>"]);
     assert!(
-        merged.contains("<!-- pinboard-sync page 1 -->"),
+        merged.contains("<!-- saved-bookmark-sync page 1 -->"),
         "{merged:?}"
     );
     assert!(
-        merged.contains("<!-- pinboard-sync page 2 -->"),
+        merged.contains("<!-- saved-bookmark-sync page 2 -->"),
         "{merged:?}"
     );
     assert!(merged.contains("<a>one</a>"), "{merged:?}");
@@ -835,8 +835,8 @@ fn probe_creates_nothing_and_reports_a_missing_directory() {
     );
 
     // A missing directory is healthy, as `backup` creates it, but the probe must not: run
-    // as root against the NixOS default, it would leave a root-owned /var/lib/pinboard-sync
-    // where systemd manages a symlink into /var/lib/private.
+    // as root against the NixOS default, it would leave a root-owned
+    // /var/lib/saved-bookmark-sync where systemd manages a symlink into /var/lib/private.
     let missing = dir.join("nested");
     assert_eq!(probe_writable(&missing).unwrap(), DirProbe::WillBeCreated);
     assert!(!missing.exists(), "the probe must not create it");

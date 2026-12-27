@@ -224,7 +224,7 @@ async fn only_pinboard_into_linkding_is_taken() {
         ("pinboard", "pinboard", "Pinboard into linkding only"),
         ("pinboard", "nowhere", "no destination named 'nowhere'"),
     ] {
-        let cli = parse_cli(["pinboard-sync", "import", "--from", from, "--to", to]).unwrap();
+        let cli = parse_cli(["saved-bookmark-sync", "import", "--from", from, "--to", to]).unwrap();
         let crate::cli::Command::Import(cmd) = cli.command else {
             panic!("not an import");
         };
@@ -236,7 +236,7 @@ async fn only_pinboard_into_linkding_is_taken() {
 /// The log of `run_import` with `options`. With no tokens there is nothing it could have read
 /// before the error.
 async fn log_of_run(config: &str, options: &[&str]) -> Vec<String> {
-    let command = ["pinboard-sync", "import"];
+    let command = ["saved-bookmark-sync", "import"];
     let ends = ["--from", "pinboard", "--to", "linkding"];
     let cli = parse_cli(command.iter().chain(&ends).chain(options).copied()).unwrap();
     let crate::cli::Command::Import(cmd) = cli.command else {

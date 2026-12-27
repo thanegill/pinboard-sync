@@ -1,5 +1,5 @@
-//! pinboard-sync: sync saved/favorited items from multiple services to Pinboard and
-//! linkding.
+//! saved-bookmark-sync: sync saved/favorited items from multiple services to Pinboard
+//! and linkding.
 
 mod backup;
 mod bookmark;
@@ -133,7 +133,7 @@ const fn default_filter(verbose: u8) -> &'static str {
 /// Log the startup banner (version + subcommand) for an operational run.
 fn log_start(command: &str) {
     info!(
-        "pinboard-sync {} starting ({command})",
+        "saved-bookmark-sync {} starting ({command})",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -156,12 +156,12 @@ fn print_man() -> Result<()> {
     stdout::write(buf).context("writing the man page")
 }
 
-/// Load the config from `--config` / `$PINBOARD_SYNC_CONFIG` (a direct path to the
-/// TOML file); absent = defaults. Unlike secrets, the config takes no `_FILE` form --
-/// it is already a file path.
+/// Load the config from `--config` / `$SAVED_BOOKMARK_SYNC_CONFIG` (a direct path to
+/// the TOML file); absent = defaults. Unlike secrets, the config takes no `_FILE` form
+/// -- it is already a file path.
 fn load_config(flag: Option<String>) -> Result<Config> {
-    let Some(path) = config_path(flag, secrets::env_var("PINBOARD_SYNC_CONFIG")) else {
-        debug!("no --config / PINBOARD_SYNC_CONFIG; using built-in defaults");
+    let Some(path) = config_path(flag, secrets::env_var("SAVED_BOOKMARK_SYNC_CONFIG")) else {
+        debug!("no --config / SAVED_BOOKMARK_SYNC_CONFIG; using built-in defaults");
         return Ok(Config::default());
     };
     let config = read_config(Path::new(&path))?;
@@ -169,8 +169,8 @@ fn load_config(flag: Option<String>) -> Result<Config> {
     Ok(config)
 }
 
-/// The config file to load: the `--config` flag, else `$PINBOARD_SYNC_CONFIG`, else none.
-/// An empty value counts as none, and an empty flag still outranks the env var, so
+/// The config file to load: the `--config` flag, else `$SAVED_BOOKMARK_SYNC_CONFIG`, else
+/// none. An empty value counts as none, and an empty flag still outranks the env var, so
 /// `--config ''` runs on the built-in defaults whatever the environment sets.
 fn config_path(flag: Option<String>, env: Option<String>) -> Option<String> {
     flag.or(env).filter(|path| !path.is_empty())
@@ -213,9 +213,9 @@ mod tests {
         assert_eq!(
             filters,
             [
-                "pinboard_sync=info",
-                "pinboard_sync=debug",
-                "pinboard_sync=trace",
+                "saved_bookmark_sync=info",
+                "saved_bookmark_sync=debug",
+                "saved_bookmark_sync=trace",
                 "trace",
                 "trace"
             ]
@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(
             logs,
             [format!(
-                "INFO pinboard-sync {} starting (sync)",
+                "INFO saved-bookmark-sync {} starting (sync)",
                 env!("CARGO_PKG_VERSION")
             )]
         );
@@ -253,11 +253,11 @@ mod tests {
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
             let (result, out) = capturing_stdout(async { print_completions(shell) }).await;
             result.expect("writes");
-            assert!(out.contains("pinboard-sync"), "{shell}: {out}");
+            assert!(out.contains("saved-bookmark-sync"), "{shell}: {out}");
         }
         let (result, out) = capturing_stdout(async { print_man() }).await;
         result.expect("writes");
-        assert!(out.contains(".TH pinboard-sync"), "{out}");
+        assert!(out.contains(".TH saved-bookmark-sync"), "{out}");
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn load_config_reads_the_flagged_file() {
         let dir = crate::test_support::scratch_dir("load-config");
-        let path = dir.path().join("pinboard-sync.toml");
+        let path = dir.path().join("saved-bookmark-sync.toml");
         std::fs::write(&path, "[[github]]\nname = \"main\"\n").unwrap();
 
         let config = load_config(Some(path.display().to_string())).expect("loads");
@@ -292,8 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn load_config_reads_the_file_the_environment_names() {
+        let dir = crate::test_support::scratch_dir("load-config-env");
+        let path = dir.path().join("saved-bookmark-sync.toml");
+        std::fs::write(&path, "[[github]]\nname = \"main\"\n").unwrap();
+        let path = path.display().to_string();
+        let _env = secrets::FakeSecretEnv::set(&[("SAVED_BOOKMARK_SYNC_CONFIG", &path)]);
+
+        let config = load_config(None).expect("loads");
+        assert_eq!(config.github.len(), 1, "{config:?}");
+    }
+
+    #[test]
     fn config_check_takes_the_file_as_a_positional() {
-        let argv = ["pinboard-sync", "config", "check", "pinboard-sync.toml"];
+        let argv = [
+            "saved-bookmark-sync",
+            "config",
+            "check",
+            "saved-bookmark-sync.toml",
+        ];
         let Command::Config {
             action: ConfigAction::Check { file },
         } = crate::test_support::parse_cli(argv)
@@ -302,12 +319,12 @@ mod tests {
         else {
             panic!("expected `config check`");
         };
-        assert_eq!(file, Path::new("pinboard-sync.toml"));
+        assert_eq!(file, Path::new("saved-bookmark-sync.toml"));
     }
 
     fn check_config_text(text: &str) -> Result<String> {
         let dir = crate::test_support::scratch_dir("config-check");
-        let path = dir.path().join("pinboard-sync.toml");
+        let path = dir.path().join("saved-bookmark-sync.toml");
         #[expect(
             clippy::unwrap_in_result,
             reason = "a failed scratch write must not pass for a config error"
@@ -320,8 +337,9 @@ mod tests {
     fn config_check_reports_ok_with_the_account_counts() {
         let summary = check_config_text("[[hackernews]]\nusername = \"example\"\n").unwrap();
         assert!(
-            summary
-                .ends_with("pinboard-sync.toml: OK (0 reddit, 0 github, 1 hackernews account(s))"),
+            summary.ends_with(
+                "saved-bookmark-sync.toml: OK (0 reddit, 0 github, 1 hackernews account(s))"
+            ),
             "{summary}"
         );
     }

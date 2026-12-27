@@ -7,7 +7,7 @@ self:
   ...
 }:
 let
-  cfg = config.services.pinboard-sync;
+  cfg = config.services.saved-bookmark-sync;
 
   accountLists = [
     "reddit"
@@ -122,12 +122,12 @@ let
   );
 
   # Must match the backup unit's `StateDirectory`, its only persistent writable path.
-  stateDir = "/var/lib/pinboard-sync";
+  stateDir = "/var/lib/saved-bookmark-sync";
 
-  # A hardened oneshot service `name` and its timer, running `pinboard-sync <args>`. The
-  # unit environment holds the config path and the hook, never a credential value. systemd
-  # also expands specifiers in `EnvironmentFile=` and `LoadCredential=`, so every user value
-  # doubles its `%`. `extraServiceConfig` is merged last, over the hardening.
+  # A hardened oneshot service `name` and its timer, running `saved-bookmark-sync <args>`.
+  # The unit environment holds the config path and the hook, never a credential value.
+  # systemd also expands specifiers in `EnvironmentFile=` and `LoadCredential=`, so every
+  # user value doubles its `%`. `extraServiceConfig` is merged last, over the hardening.
   mkService =
     name:
     {
@@ -142,10 +142,10 @@ let
       wants = [ "network-online.target" ];
       startAt = schedule;
       environment = {
-        PINBOARD_SYNC_CONFIG = toString (tomlFormat.generate "${name}.toml" (settingsFor name));
+        SAVED_BOOKMARK_SYNC_CONFIG = toString (tomlFormat.generate "${name}.toml" (settingsFor name));
       }
       // lib.optionalAttrs (cfg.onAuthFailure != null) {
-        PINBOARD_SYNC_ON_AUTH_FAILURE = escapeSpecifiers cfg.onAuthFailure;
+        SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE = escapeSpecifiers cfg.onAuthFailure;
       };
       serviceConfig = {
         Type = "oneshot";
@@ -176,8 +176,8 @@ let
     };
   removedFileOption =
     option: setting:
-    lib.mkRemovedOptionModule [ "services" "pinboard-sync" option ]
-      "Set ${setting} in `services.pinboard-sync.settings` to the same path instead: systemd reads it as root.";
+    lib.mkRemovedOptionModule [ "services" "saved-bookmark-sync" option ]
+      "Set ${setting} in `services.saved-bookmark-sync.settings` to the same path instead: systemd reads it as root.";
 in
 {
   imports = [
@@ -188,14 +188,14 @@ in
     (removedFileOption "hnUsernameFile" "`username_file` of a `hackernews` account")
   ];
 
-  options.services.pinboard-sync = {
-    enable = lib.mkEnableOption "pinboard-sync: sync saved/favorited items to Pinboard and linkding";
+  options.services.saved-bookmark-sync = {
+    enable = lib.mkEnableOption "saved-bookmark-sync: sync saved/favorited items to Pinboard and linkding";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      defaultText = lib.literalMD "the `pinboard-sync` package from this flake";
-      description = "The pinboard-sync package to run.";
+      defaultText = lib.literalMD "the `saved-bookmark-sync` package from this flake";
+      description = "The saved-bookmark-sync package to run.";
     };
 
     settings = lib.mkOption {
@@ -229,7 +229,7 @@ in
 
     renderedSettings = lib.mkOption {
       inherit (tomlFormat) type;
-      default = settingsFor "pinboard-sync";
+      default = settingsFor "saved-bookmark-sync";
       defaultText = lib.literalMD "`settings` with disabled accounts dropped, `enable` stripped and each secret file's path replaced by its credential's";
       internal = true;
       readOnly = true;
@@ -285,14 +285,14 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = lib.literalExpression ''
-        "''${lib.getExe pkgs.curl} -fsS -d \"pinboard-sync needs re-authentication: $PINBOARD_SYNC_AUTH_ERROR\" https://ntfy.sh/YOUR-LONG-RANDOM-TOPIC"
+        "''${lib.getExe pkgs.curl} -fsS -d \"saved-bookmark-sync needs re-authentication: $SAVED_BOOKMARK_SYNC_AUTH_ERROR\" https://ntfy.sh/YOUR-LONG-RANDOM-TOPIC"
       '';
       description = ''
         Shell command run when a source needs re-authentication (e.g. an expired Reddit
-        cookie), via `/bin/sh -c` with `PINBOARD_SYNC_AUTH_ERROR` and
-        `PINBOARD_SYNC_EVENT` set. Exported as `PINBOARD_SYNC_ON_AUTH_FAILURE`, which
-        overrides any `on_auth_failure` in `settings`. ntfy.sh topics are public: pick a
-        long random one.
+        cookie), via `/bin/sh -c` with `SAVED_BOOKMARK_SYNC_AUTH_ERROR` and
+        `SAVED_BOOKMARK_SYNC_EVENT` set. Exported as
+        `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, which overrides any `on_auth_failure` in
+        `settings`. ntfy.sh topics are public: pick a long random one.
 
         Any hook, here or in `settings`, runs in the unit's sandbox. `PATH` holds only
         the NixOS service defaults (coreutils, findutils, grep, sed, systemd), so call
@@ -302,15 +302,15 @@ in
         On a host without `/bin/sh` (the bashless profile), the hook runs `sh` from
         `PATH`, which has none by default. Add a package providing `bin/sh` (e.g.
         `pkgs.busybox`; `pkgs.dash` has only `bin/dash`) to the `path` of each enabled
-        unit: `systemd.services.pinboard-sync`, `pinboard-sync-cleanup` and
-        `pinboard-sync-backup`.
+        unit: `systemd.services.saved-bookmark-sync`, `saved-bookmark-sync-cleanup` and
+        `saved-bookmark-sync-backup`.
       '';
     };
 
     environmentFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
-      example = "/run/secrets/rendered/pinboard-sync-env";
+      example = "/run/secrets/rendered/saved-bookmark-sync-env";
       description = ''
         systemd `EnvironmentFile` with the variables that the `*_env` keys in `settings`
         name, such as `PINBOARD_TOKEN` for `token_env = "PINBOARD_TOKEN"`. No
@@ -324,38 +324,38 @@ in
     assertions = [
       {
         assertion = lib.isList (cfg.settings.pinboard or [ ]);
-        message = "services.pinboard-sync: `settings.pinboard` is now a list, one entry per Pinboard account: write `settings.pinboard = [ { ... } ];`.";
+        message = "services.saved-bookmark-sync: `settings.pinboard` is now a list, one entry per Pinboard account: write `settings.pinboard = [ { ... } ];`.";
       }
       {
         assertion = lib.isList (cfg.settings.linkding or [ ]);
-        message = "services.pinboard-sync: `settings.linkding` is a list, one entry per linkding user: write `settings.linkding = [ { ... } ];`.";
+        message = "services.saved-bookmark-sync: `settings.linkding` is a list, one entry per linkding user: write `settings.linkding = [ { ... } ];`.";
       }
       {
         # Every command covers every entry, so one without a token fails every run.
         assertion = pinboardTokensConfigured || linkdingAlone;
-        message = "services.pinboard-sync: a Pinboard token is required, unless only `settings.linkding` has an entry: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
+        message = "services.saved-bookmark-sync: a Pinboard token is required, unless only `settings.linkding` has an entry: enable at least one `settings.pinboard` entry, and give each `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
         # With no timer, nothing runs that would need one.
         assertion =
           linkdingTokensConfigured || !(cfg.sync.enable || cfg.cleanup.enable || cfg.backup.enable);
-        message = "services.pinboard-sync: give each `settings.linkding` entry `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
+        message = "services.saved-bookmark-sync: give each `settings.linkding` entry `token_file`, the path of a file holding its token, or `token_env`, its variable in `environmentFile`.";
       }
       {
         assertion = secretsSetTwice == [ ];
-        message = "services.pinboard-sync: set each secret in `settings` one way, inline, by `_env` or by `_file`: ${lib.concatStringsSep ", " secretsSetTwice}.";
+        message = "services.saved-bookmark-sync: set each secret in `settings` one way, inline, by `_env` or by `_file`: ${lib.concatStringsSep ", " secretsSetTwice}.";
       }
       {
         assertion = !cfg.backup.enable || lib.hasPrefix "${stateDir}/" cfg.backup.directory;
-        message = "services.pinboard-sync: backup.directory must be under ${stateDir}, the only path the service's DynamicUser can write.";
+        message = "services.saved-bookmark-sync: backup.directory must be under ${stateDir}, the only path the service's DynamicUser can write.";
       }
     ];
 
     systemd = {
       services = {
-        # PINBOARD_SYNC_CONFIG supplies `--config`; `--all` runs every enabled account.
-        pinboard-sync = lib.mkIf cfg.sync.enable (
-          mkService "pinboard-sync" {
+        # SAVED_BOOKMARK_SYNC_CONFIG supplies `--config`; `--all` covers enabled accounts.
+        saved-bookmark-sync = lib.mkIf cfg.sync.enable (
+          mkService "saved-bookmark-sync" {
             description = "Sync saved/favorited items to every destination";
             schedule = cfg.sync.schedule;
             args = [
@@ -365,8 +365,8 @@ in
           }
         );
 
-        pinboard-sync-cleanup = lib.mkIf cfg.cleanup.enable (
-          mkService "pinboard-sync-cleanup" {
+        saved-bookmark-sync-cleanup = lib.mkIf cfg.cleanup.enable (
+          mkService "saved-bookmark-sync-cleanup" {
             description = "Clean up the bookmarks on every destination";
             schedule = cfg.cleanup.schedule;
             args = [
@@ -376,8 +376,8 @@ in
           }
         );
 
-        pinboard-sync-backup = lib.mkIf cfg.backup.enable (
-          mkService "pinboard-sync-backup" {
+        saved-bookmark-sync-backup = lib.mkIf cfg.backup.enable (
+          mkService "saved-bookmark-sync-backup" {
             description = "Back up every account to disk";
             schedule = cfg.backup.schedule;
             # `--out` wins over any `settings.backup.directory`.
@@ -387,20 +387,20 @@ in
               "--out"
               cfg.backup.directory
             ];
-            extraServiceConfig.StateDirectory = "pinboard-sync";
+            extraServiceConfig.StateDirectory = "saved-bookmark-sync";
           }
         );
       };
 
       # Catch up at boot on a run missed while the host was off.
       timers = {
-        pinboard-sync = lib.mkIf cfg.sync.enable {
+        saved-bookmark-sync = lib.mkIf cfg.sync.enable {
           timerConfig.Persistent = true;
         };
-        pinboard-sync-cleanup = lib.mkIf cfg.cleanup.enable {
+        saved-bookmark-sync-cleanup = lib.mkIf cfg.cleanup.enable {
           timerConfig.Persistent = true;
         };
-        pinboard-sync-backup = lib.mkIf cfg.backup.enable {
+        saved-bookmark-sync-backup = lib.mkIf cfg.backup.enable {
           timerConfig.Persistent = true;
         };
       };

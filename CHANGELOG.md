@@ -137,7 +137,7 @@ All notable changes to this project are documented here. The format is based on
 ### Fixed
 
 - `cleanup reddit` reads the account's saved listing when Reddit blocks `/api/info`
-  ([#89](https://github.com/thanegill/pinboard-sync/issues/89)), and warns how many
+  ([#89](https://github.com/thanegill/saved-bookmark-sync/issues/89)), and warns how many
   bookmarks the listing covered. The account needs its `username`.
 - `cleanup github` rewrites only what `sync github` wrote, keeping hand-written notes and
   the title, tags and date of other repo bookmarks, and refreshes every `[[github]]`
@@ -227,7 +227,7 @@ All notable changes to this project are documented here. The format is based on
   gap.
 - GitHub stars are fetched 100 per page instead of 30.
 - Every HTTP client now offers HTTP/2 and uses it where the server supports it.
-  ([#91](https://github.com/thanegill/pinboard-sync/issues/91))
+  ([#91](https://github.com/thanegill/saved-bookmark-sync/issues/91))
 
 ### Fixed
 
@@ -263,7 +263,7 @@ All notable changes to this project are documented here. The format is based on
   string`) without quoting the line, and a value of the wrong type is named by its type,
   not quoted back. If a failed run was logged before this fix, rotate any credential on
   the line that logged error quoted.
-  ([#84](https://github.com/thanegill/pinboard-sync/issues/84))
+  ([#84](https://github.com/thanegill/saved-bookmark-sync/issues/84))
 - A config value that fails validation is no longer printed either, so a credential
   pasted into a tag, `reddit_domain`, or an account `name` or `username` stays out of the
   error. The error names the field by its position instead, such as
@@ -271,13 +271,14 @@ All notable changes to this project are documented here. The format is based on
   `` `reddit[0].reddit_domain` contains a `/` `` or
   `github[2] has the same account name as github[0]`. The inline `token` and `cookie`
   values also show as `<redacted>` in any debug print of the config.
-  ([#84](https://github.com/thanegill/pinboard-sync/issues/84))
+  ([#84](https://github.com/thanegill/saved-bookmark-sync/issues/84))
 - The sample `on_auth_failure` hook in `config example` no longer suggests
   `systemctl --user`, which can't work under the NixOS module: the unit runs as a
   `DynamicUser` with no user session and allows no Unix sockets. The sample now POSTs the
   error to an ntfy.sh topic with `curl`, and a note explains the module's limits, points
   at its `onAuthFailure` option for calling curl by its store path, and warns that ntfy.sh
-  topics are public, so the topic name should be long and random. ([#88](https://github.com/thanegill/pinboard-sync/issues/88))
+  topics are public, so the topic name should be long and random.
+  ([#88](https://github.com/thanegill/saved-bookmark-sync/issues/88))
 
 ## [0.5.1] - 2026-10-24
 
@@ -286,7 +287,8 @@ All notable changes to this project are documented here. The format is based on
 - Reddit sync, backup and cleanup work again. Since 2026-10-21 Reddit's edge has refused
   (403, "blocked by network security") a TLS 1.3 connection that does not offer ALPN,
   which this client never did. Every HTTP client now offers ALPN `http/1.1`. Nothing changes in
-  the config or the cookie. ([#78](https://github.com/thanegill/pinboard-sync/issues/78))
+  the config or the cookie.
+  ([#78](https://github.com/thanegill/saved-bookmark-sync/issues/78))
 - A failed Pinboard request (DNS failure, refused connection, timeout) no longer logs the
   Pinboard API token. The error used to include the full request URL, whose `auth_token`
   query parameter is the token; it now names only the endpoint. If a failed run was
@@ -311,7 +313,7 @@ All notable changes to this project are documented here. The format is based on
   block, not an expired cookie,** and no longer runs the `--on-auth-failure` hook: the
   page arrives with a valid `reddit_session`, so the hook was asking for a credential that
   isn't the problem. The error now says Reddit's edge blocked the request and points at
-  [#78](https://github.com/thanegill/pinboard-sync/issues/78). A block on `cleanup
+  [#78](https://github.com/thanegill/saved-bookmark-sync/issues/78). A block on `cleanup
   reddit`'s `/api/info` lookup stops it before anything is written, as an expired cookie
   does, but without the hook. Any other 401/403 is still treated as an expired cookie,
   including Reddit's "whoa there, pardner" network-policy page, which it serves for a junk

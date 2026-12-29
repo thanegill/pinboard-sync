@@ -491,11 +491,12 @@ impl Config {
         Ok(config)
     }
 
-    /// Reject what parses but can't be used: a blank `backup.directory`, two accounts of a
-    /// source, or two destinations, sharing a name or backup file, a blank destination name,
-    /// dating settings that re-date on every cleanup (for the implicit account too), a secret
-    /// set more than one way, a malformed `reddit_domain`, and a tag with whitespace or a
-    /// comma, which would silently corrupt every bookmark it tags, or over linkding's limit.
+    /// Reject what parses but can't be used: a blank `backup.directory`, a hook for
+    /// HackerNews, two accounts of a source, or two destinations, sharing a name or backup
+    /// file, a blank destination name, dating settings that re-date on every cleanup (for the
+    /// implicit account too), a secret set more than one way, a malformed `reddit_domain`,
+    /// and a tag with whitespace or a comma, which would silently corrupt every bookmark it
+    /// tags, or over linkding's limit.
     fn validate(&self) -> Result<()> {
         const NAME_OR_USERNAME: &str = "`name` (or, with no `name`, `username`)";
         if self
@@ -505,6 +506,12 @@ impl Config {
             .is_some_and(|dir| dir.trim().is_empty())
         {
             bail!("backup.directory must not be empty");
+        }
+        if self.defaults.hackernews.on_auth_failure.is_some() {
+            bail!(
+                "config: `defaults.hackernews.on_auth_failure` would never run, since HackerNews \
+                 needs no login; remove it"
+            );
         }
         check_unique_names(&self.reddit)?;
         check_distinct_slugs(&self.reddit, NAME_OR_USERNAME)?;

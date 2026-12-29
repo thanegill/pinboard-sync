@@ -95,8 +95,9 @@ GitHub 401), on `sync`, `cleanup` and `backup`. It runs via `/bin/sh -c` (or `sh
 `PATH` when there is no `/bin/sh`) with `SAVED_BOOKMARK_SYNC_AUTH_ERROR` and
 `SAVED_BOOKMARK_SYNC_EVENT` set. It resolves `--on-auth-failure` (on `sync` and
 `backup`; `cleanup` has none) or `$SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, then the
-account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. It does not run
-for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
+account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. HackerNews needs
+no login, so neither its accounts nor `[defaults.hackernews]` take the key. The hook does
+not run for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
 security" page, which refuses the request whatever cookie it carries.
 
 ## Usage

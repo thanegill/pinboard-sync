@@ -53,6 +53,8 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** two GitHub accounts named like `personal` and `personal-gists` are a config
   error: rename one. Both backed up to `raw/github-personal-gists.json`, so one of the two
   snapshots was lost.
+- **Breaking:** `on_auth_failure` in `[defaults.hackernews]` is a config error: remove it.
+  It never ran, as nothing HackerNews is asked for needs a login.
 - **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
   them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
   the destination or pass `--merge-duplicates`.

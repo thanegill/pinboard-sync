@@ -74,9 +74,9 @@ toread = false                           # mark new bookmarks unread
 # Defaults for every account of a source, and for every entry of a destination. The first
 # of these that sets a value wins: CLI > the destination's override for the source > its
 # override > account > [defaults.<source>] > the destination's entry >
-# [defaults.<destination>] > built-in. A source takes toread, public, limit,
-# on_auth_failure, use_post_date, post_date_max_age_days and cleanup_stale_to_now. A
-# github post date is the star date.
+# [defaults.<destination>] > built-in. A source takes toread, public, limit, use_post_date,
+# post_date_max_age_days and cleanup_stale_to_now, and reddit and github on_auth_failure
+# too. A github post date is the star date.
 [defaults.reddit]
 # use_post_date = true
 [defaults.github]

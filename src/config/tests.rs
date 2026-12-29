@@ -234,6 +234,20 @@ fn a_blank_backup_directory_is_rejected() {
     }
 }
 
+/// HackerNews favorites are public, so no hook could ever run for them.
+#[test]
+fn an_auth_failure_hook_is_refused_for_hackernews_alone() {
+    let hook = "on_auth_failure = \"notify SECRET\"\n";
+    assert_error_hides(
+        &format!("[defaults.hackernews]\n{hook}"),
+        "SECRET",
+        "`defaults.hackernews.on_auth_failure` would never run",
+    );
+    for source in ["reddit", "github"] {
+        Config::parse(&format!("[defaults.{source}]\n{hook}")).unwrap();
+    }
+}
+
 #[test]
 fn a_github_name_that_slugs_to_default_counts_as_unnamed() {
     for second_name in ["default", "Default", "!!", " "] {

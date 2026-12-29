@@ -66,6 +66,7 @@ All notable changes to this project are documented here. The format is based on
   `failed` list of a backup's manifest.
 - `config check`, and the log line for a loaded config, also count the `[[pinboard]]` and
   `[[linkding]]` entries.
+- A config error about a value names its key as well as its line.
 - `doctor` prints `github[work]`, no longer `github [work]`.
 
 ### Removed

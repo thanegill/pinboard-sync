@@ -881,7 +881,7 @@ bookmark's date is left alone.
   same or make the same backup file, a secret set two ways and a `*_env` that isn't a
   variable's name. It opens no `*_file` path and contacts no service; `doctor` does that.
   An error exits non-zero and names the key, plus the line for a syntax or type error,
-  never the value:
+  never the value, except a tag that two keys of `import` contradict each other over:
 
   ```console
   $ saved-bookmark-sync config check saved-bookmark-sync.toml

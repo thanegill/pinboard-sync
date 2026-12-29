@@ -486,7 +486,7 @@ impl Config {
     /// Parse and [validate](Self::validate) a config.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)
-            .map_err(|e| anyhow!("parsing config: {}", describe_toml_error(&e, text)))?;
+            .map_err(|e| anyhow!("parsing config: {}", describe_toml_error(e, text)))?;
         config.validate()?;
         Ok(config)
     }
@@ -715,24 +715,38 @@ impl Config {
 
 /// Where and what a TOML error is, never the source text around it. toml's own
 /// `Display` quotes the offending line, which may hold an inline `token` or `cookie`.
-/// Without a span it prints only the message and key path, so that form is safe.
-fn describe_toml_error(error: &toml::de::Error, text: &str) -> String {
+/// Without its input it prints only the message and key path, whose one part that isn't a
+/// setting's is a tag `rename_tags` renames.
+fn describe_toml_error(mut error: toml::de::Error, text: &str) -> String {
+    const TAGS_BY_NAME: &str = ".rename_tags.";
+    error.set_input(None);
     let message = error.message();
+    let shown = error.to_string();
+    let key = shown.strip_prefix(message).unwrap_or_default();
+    let key = key.split_once(TAGS_BY_NAME).map_or_else(
+        || key.to_owned(),
+        |(table, _)| format!("{table}{}`", TAGS_BY_NAME.trim_end_matches('.')),
+    );
+    let described = format!("{}{key}", without_unexpected_value(message));
+    let described = described.trim_end().replace('\n', "; ");
     let Some(span) = error.span() else {
-        return error
-            .to_string()
-            .replacen(message, &without_unexpected_value(message), 1)
-            .trim_end()
-            .replace('\n', "; ");
+        return described;
     };
     let (line, column) = line_and_column(text, span.start);
-    let message = without_unexpected_value(message.trim_end()).replace('\n', "; ");
-    format!("line {line}, column {column}: {message}")
+    format!("line {line}, column {column}: {described}")
 }
 
 /// Drop the value serde quotes in a type mismatch (`invalid type: string "...",
-/// expected usize`): a secret pasted under a non-string key would land there.
+/// expected usize`) or for a word that isn't one of a setting's (`unknown variant ...`): a
+/// secret pasted under the wrong key would land there.
 fn without_unexpected_value(message: &str) -> String {
+    const UNKNOWN_VARIANT: &str = "unknown variant";
+    if message.starts_with(UNKNOWN_VARIANT) {
+        let accepted = message
+            .rfind(", expected ")
+            .map_or("", |at| message.split_at(at).1);
+        return format!("{UNKNOWN_VARIANT}{accepted}");
+    }
     for prefix in ["invalid type: ", "invalid value: "] {
         let Some(rest) = message.strip_prefix(prefix) else {
             continue;

@@ -301,8 +301,8 @@ fn renames(given: Vec<(String, String)>) -> anyhow::Result<BTreeMap<String, Stri
         if old.is_empty() && new.is_empty() {
             continue;
         }
-        if renames.insert(old.clone(), new).is_some() {
-            anyhow::bail!("`--rename-tag` is given twice for `{old}`");
+        if renames.insert(old, new).is_some() {
+            anyhow::bail!("`--rename-tag` is given twice for one tag");
         }
     }
     Ok(renames)

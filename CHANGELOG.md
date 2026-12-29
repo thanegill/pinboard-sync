@@ -74,6 +74,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A redirect from Pinboard's API is an error. It was followed, which told the server it led
+  to the token, and that server's answer to a write passed for Pinboard's.
 - `sync` no longer overwrites a bookmark saved by hand while it was running.
 - `sync` no longer loses the bookmarks a failing Pinboard didn't take: it retries a
   failure right after the next success, and after three in a row goes on only if Pinboard

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+To upgrade from 0.7.0, go through the **Breaking** entries below, run `config check` on the
+new config, and then `doctor`, which reads every account: `config check` doesn't notice one
+with no credential.
+
 ### Added
 
 - Several Pinboard accounts, one `[[pinboard]]` entry each. `sync`, `cleanup`, `backup`

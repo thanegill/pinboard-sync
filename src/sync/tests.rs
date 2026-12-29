@@ -708,7 +708,7 @@ proptest::proptest! {
     #![proptest_config(crate::test_support::proptest_config())]
 
     /// Runs through any outages, with new items arriving and up to six that always fail,
-    /// lose nothing they don't name.
+    /// lose nothing they don't name once the store is well again.
     #[test]
     fn whatever_is_still_missing_after_several_runs_was_named(
         runs in proptest::collection::vec(
@@ -717,40 +717,73 @@ proptest::proptest! {
         ),
         always_failing in proptest::collection::hash_set(0..45_usize, 0..=6),
     ) {
-        const PAGE: usize = 20;
-        let url = |number: usize| format!("https://{number}.test/");
-        let healthy = [(1, Vec::new()), (1, Vec::new())];
-        let (mut count, mut account, mut named) = (40, Vec::new(), String::new());
-        for (arrivals, downs) in runs.into_iter().chain(healthy) {
-            count += arrivals;
-            let newest_first: Vec<_> = (0..count).rev().map(|n| draft(&url(n))).collect();
-            let source = PagedSource::single(newest_first.chunks(PAGE).map(<[_]>::to_vec).collect());
-            let answers = downs.into_iter().map(|is_down| {
-                if is_down {
-                    Err(AddError::Service(anyhow::anyhow!("down")))
-                } else {
-                    Ok(AddOutcome::Written)
-                }
-            });
-            let pinboard = FakePinboard {
-                add_answers: RefCell::new(answers.collect()),
-                fail_add_urls: always_failing.iter().map(|&number| url(number)).collect(),
-                ..Default::default()
-            };
-            let logs = futures::executor::block_on(async {
-                let keys = source.synced_keys(&account);
-                let read = source.fetch_incremental(&keys).await.unwrap();
-                let new =
-                    prepare_new_drafts(&source, read, &account, &settings(false, 30, None), EPOCH);
-                let writing = write_drafts(&pinboard, &new, WriteMode::Live);
-                crate::test_support::capturing_logs(writing).await.1
-            });
-            named.extend(logs.into_iter().filter(|line| line.starts_with("ERROR")));
-            account = replay(&account, &pinboard.ops.borrow());
-        }
-        for missing in (0..count).map(url) {
-            let is_held = account.iter().any(|held| held.url.as_str() == missing);
-            proptest::prop_assert!(is_held || named.contains(&missing), "{missing}");
+        let missing = futures::executor::block_on(
+            missing_and_unnamed(runs, HEALTHY_RUNS, &always_failing),
+        );
+        proptest::prop_assert_eq!(missing, Vec::<String>::new());
+    }
+}
+
+/// How many runs with the store well name or write everything. A run stops once three
+/// bookmarks fail in a row and then the newest does too: it names those four and only counts
+/// the rest. With three of six that always fail the oldest, the others can be the newest in
+/// three runs, and the fourth writes the rest.
+const HEALTHY_RUNS: usize = 4;
+
+/// The bookmarks neither held nor named by an error after `runs`, each its new items and
+/// which writes meet an outage, and `healthy` more with one new item each.
+async fn missing_and_unnamed(
+    runs: Vec<(usize, Vec<bool>)>,
+    healthy: usize,
+    always_failing: &HashSet<usize>,
+) -> Vec<String> {
+    const PAGE: usize = 20;
+    let url = |number: usize| format!("https://{number}.test/");
+    let healthy = std::iter::repeat_n((1, Vec::new()), healthy);
+    let (mut count, mut account, mut named) = (40, Vec::new(), String::new());
+    for (arrivals, downs) in runs.into_iter().chain(healthy) {
+        count += arrivals;
+        let newest_first: Vec<_> = (0..count).rev().map(|n| draft(&url(n))).collect();
+        let source = PagedSource::single(newest_first.chunks(PAGE).map(<[_]>::to_vec).collect());
+        let answers = downs.into_iter().map(|is_down| {
+            if is_down {
+                Err(AddError::Service(anyhow::anyhow!("down")))
+            } else {
+                Ok(AddOutcome::Written)
+            }
+        });
+        let pinboard = FakePinboard {
+            add_answers: RefCell::new(answers.collect()),
+            fail_add_urls: always_failing.iter().map(|&number| url(number)).collect(),
+            ..Default::default()
+        };
+        let keys = source.synced_keys(&account);
+        let read = source.fetch_incremental(&keys).await.unwrap();
+        let new = prepare_new_drafts(&source, read, &account, &settings(false, 30, None), EPOCH);
+        let writing = write_drafts(&pinboard, &new, WriteMode::Live);
+        let (_, logs) = crate::test_support::capturing_logs(writing).await;
+        named.extend(logs.into_iter().filter(|line| line.starts_with("ERROR")));
+        account = replay(&account, &pinboard.ops.borrow());
+    }
+    let is_held = |url: &String| account.iter().any(|held| held.url.as_str() == url);
+    (0..count)
+        .map(url)
+        .filter(|url| !is_held(url) && !named.contains(url))
+        .collect()
+}
+
+#[tokio::test]
+async fn bookmarks_that_always_fail_at_both_ends_hold_up_the_rest_until_the_newest_is_written() {
+    for (newest_failing, needed) in [(&[40, 41][..], 3), (&[40, 41, 42], HEALTHY_RUNS)] {
+        let always_failing = [0, 1, 2].iter().chain(newest_failing).copied().collect();
+        for healthy in 2..=HEALTHY_RUNS {
+            let outage = vec![(0, vec![false, false, true, true])];
+            let missing = missing_and_unnamed(outage, healthy, &always_failing).await;
+            assert_eq!(
+                missing.is_empty(),
+                healthy >= needed,
+                "{healthy}: {missing:?}"
+            );
         }
     }
 }

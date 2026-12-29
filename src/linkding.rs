@@ -314,17 +314,11 @@ fn fitted_title(title: String) -> String {
     kept.chain(ELLIPSIS.chars()).collect()
 }
 
-/// Which of linkding's limits `b` is over, for a write of it.
+/// Which of linkding's limits `b` is over, for a write of it. A title and tags are cut to
+/// theirs instead.
 pub fn over_limit(b: &Bookmark) -> Option<String> {
-    if b.url.as_str().chars().count() > MAX_URL_CHARS {
-        return Some(format!(
-            "its URL is over linkding's {MAX_URL_CHARS} characters"
-        ));
-    }
-    let tag = b.tags.iter().find(|t| t.chars().count() > MAX_TAG_CHARS)?;
-    Some(format!(
-        "its tag `{tag}` is over linkding's {MAX_TAG_CHARS} characters"
-    ))
+    (b.url.as_str().chars().count() > MAX_URL_CHARS)
+        .then(|| format!("its URL is over linkding's {MAX_URL_CHARS} characters"))
 }
 
 #[derive(Clone, Copy)]
@@ -498,9 +492,11 @@ impl LinkdingClient {
             .collect()
     }
 
-    /// `b` as [`Self::add`] writes it: its title cut to fit, its quotes in the entry's style.
+    /// `b` as [`Self::add`] writes it: its title and tags cut to fit, its quotes in the
+    /// entry's style.
     pub fn fit_new(&self, mut b: Bookmark) -> Bookmark {
         b.title = fitted_title(b.title);
+        b.tags = self.records.borrow().as_stored(&b.tags);
         b.note = self.styled(&b.note);
         b
     }
@@ -522,20 +518,23 @@ impl LinkdingClient {
         let added = utc_whole_seconds(b.timestamp.unwrap_or_else(OffsetDateTime::now_utc))
             .context("its date can't be written")
             .map_err(AddError::Refused)?;
-        let Bookmark { title, note, .. } = self.fit_new(b.clone());
+        let Bookmark {
+            title, note, tags, ..
+        } = self.fit_new(b.clone());
         if title != b.title {
             warn!(
                 "title of {} cut to linkding's {MAX_TITLE_CHARS} characters",
                 b.url
             );
         }
+        self.warn_cut_tags(b);
         let (notes, description) = self.note_fields(&note);
         let body = json!({
             "url": b.url.as_str(),
             "title": title,
             "notes": notes.unwrap_or_default(),
             "description": description.unwrap_or_default(),
-            "tag_names": b.tags.to_vec(),
+            "tag_names": tags.to_vec(),
             "unread": b.read_later,
             "shared": b.public,
             "date_added": to_rfc3339(added),
@@ -751,7 +750,10 @@ impl BackupSource for LinkdingClient {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+    use crate::test_support::stored_at;
 
     #[test]
     fn a_server_url_takes_a_path_and_ends_in_a_slash() {
@@ -872,6 +874,89 @@ mod tests {
         }
         for urls in apart {
             assert_eq!(identities(&urls).len(), urls.len(), "{urls:?}");
+        }
+    }
+
+    /// A client of a linkding that holds a bookmark with `tags`.
+    fn holding_tags(tags: &[String]) -> LinkdingClient {
+        let client = LinkdingClient::reusing_connections(&LinkdingAccount {
+            url: "http://127.0.0.1:9".into(),
+            token: Some("SECRET".into()),
+            ..LinkdingAccount::default()
+        });
+        let held = LinkdingBookmark {
+            url: "https://example.com".into(),
+            title: String::new(),
+            description: String::new(),
+            notes: String::new(),
+            is_archived: false,
+            unread: false,
+            shared: false,
+            tag_names: tags.to_vec(),
+            date_added: "2020-01-02T03:04:05Z".into(),
+        };
+        client
+            .records
+            .borrow_mut()
+            .read(1, None, &Value::Null, held);
+        client
+    }
+
+    fn tagged(tags: Tags) -> Bookmark {
+        Bookmark {
+            tags,
+            ..stored_at("https://example.com/new")
+        }
+    }
+
+    #[test]
+    fn a_long_tag_is_cut_to_64_characters_and_kept_once_whatever_its_case() {
+        let e = |length: usize| "é".repeat(length);
+        let upper = "É".repeat(64);
+        let users = format!("{}-of-mine", "u".repeat(64));
+        for (held, tags, wanted) in [
+            (vec![], vec![e(64)], vec![e(64)]),
+            (vec![], vec![e(65)], vec![e(64)]),
+            // linkding trims a tag, so a space the cut leaves at its end would be gone.
+            (vec![], vec![format!("{}\tmore", e(63))], vec![e(63)]),
+            (
+                vec![],
+                vec![format!("{}a", e(64)), "x".into(), format!("{}b", e(64))],
+                vec![e(64), "x".into()],
+            ),
+            (vec![], vec![upper.clone(), e(65)], vec![upper.clone()]),
+            (vec![upper.clone()], vec![e(65)], vec![upper]),
+            // A user can have one over the limit on a bookmark, as linkding on SQLite takes it.
+            (vec![users.clone()], vec![users.clone()], vec![users]),
+        ] {
+            let client = holding_tags(&held);
+            let bookmark = tagged(tags.into());
+            assert_eq!(client.fit(bookmark.clone()).tags, wanted);
+            assert_eq!(client.fit_new(bookmark).tags, wanted);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(crate::test_support::proptest_config())]
+
+        #[test]
+        fn fitted_tags_are_within_the_limit_or_the_users_and_fitting_again_changes_none(
+            held in prop::collection::vec("[aAé]{62,67}", 0..3),
+            tags in prop::collection::vec(
+                prop_oneof![any::<String>(), "[aAéÉ]{62,67}", "[aA ,\t]{60,70}"],
+                0..8,
+            ),
+        ) {
+            let client = holding_tags(&held);
+            let fitted = client.fit(tagged(tags.into()));
+            for tag in &fitted.tags {
+                prop_assert!(tag.chars().count() <= 64 || held.contains(tag), "{tag:?}");
+            }
+            let distinct: HashSet<String> =
+                fitted.tags.iter().map(|tag| tag.to_lowercase()).collect();
+            prop_assert_eq!(distinct.len(), fitted.tags.iter().count());
+            prop_assert_eq!(&client.fit(fitted.clone()), &fitted);
+            prop_assert_eq!(client.fit_new(fitted.clone()).tags, fitted.tags);
         }
     }
 

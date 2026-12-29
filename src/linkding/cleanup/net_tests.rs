@@ -1067,14 +1067,10 @@ async fn a_dry_run_shows_what_linkding_has_no_room_for() {
         let url = format!("{B}{}", "x".repeat(length - B.len()));
         Url::parse(&url).unwrap()
     };
-    for (tag, url, refused) in [
-        ("t".repeat(64), at_length(2048), false),
-        ("t".repeat(65), at_length(2048), true),
-        ("t".repeat(64), at_length(2049), true),
-    ] {
+    for (url, refused) in [(at_length(2048), false), (at_length(2049), true)] {
         for bookmarks in [vec![held(1, A)], vec![held(1, A), held(2, C)]] {
             let fake = Fake::holding(bookmarks).await;
-            let pass = TagsAndMoves(tag.clone(), url.clone());
+            let pass = TagsAndMoves("tag".into(), url.clone());
             let dry = fake.clean(&pass, WriteMode::DryRun).await;
             let live = fake.clean(&pass, WriteMode::Live).await;
             assert_eq!(counts(&dry), counts(&live));
@@ -1085,6 +1081,33 @@ async fn a_dry_run_shows_what_linkding_has_no_room_for() {
             assert_eq!(fake.changes().is_empty(), refused);
         }
     }
+}
+
+/// linkding on `SQLite` lets a user have a tag over its limit.
+#[tokio::test]
+async fn a_merge_cuts_the_tag_it_adds_and_no_tag_linkding_has() {
+    let users = "u".repeat(70);
+    let tagged = json!({ "tag_names": [users] });
+    let fake = Fake::holding(vec![with(held(1, A), &tagged), held(2, C)]).await;
+    let pass = TagsAndMoves("t".repeat(65), Url::parse(C).unwrap());
+    let cut = "t".repeat(64);
+
+    let (dry, logs) = capturing_logs(fake.clean(&pass, WriteMode::DryRun)).await;
+    assert_eq!(counts(&dry), (1, 0, 0));
+    let preview = dry.preview.join("\n");
+    assert!(preview.contains(&cut), "{preview}");
+    assert!(!preview.contains(&pass.0), "{preview}");
+    let warning = format!(
+        "WARN linkding: tag `{}` of {C} cut to linkding's 64 characters: `{cut}`",
+        pass.0
+    );
+    assert_eq!(crate::test_support::warnings(&logs), [warning]);
+
+    for changed in [1, 0] {
+        let outcome = fake.clean(&pass, WriteMode::Live).await;
+        assert_eq!(counts(&outcome), (changed, 0, 0));
+    }
+    assert_eq!(fake.bookmark(2)["tag_names"], json!(["tag2", cut, users]));
 }
 
 /// Removes the tag `auto`, and gives the bookmark the title `0`.

@@ -622,26 +622,36 @@ async fn an_add_tells_a_refused_bookmark_from_a_failing_linkding() {
 }
 
 #[tokio::test]
-async fn only_a_cut_title_is_warned_about() {
+async fn only_a_cut_title_or_tag_is_warned_about() {
     let server = MockServer::start().await;
     serve(&server, |_, _| [vec![], vec![]]).await;
     accept_writes(&server).await;
     let client = client(&server);
-    for (url, length, warned) in [
-        ("https://example.com/fits", 512, vec![]),
+    let tag = "é".repeat(64);
+    let tag_warning = format!(
+        "WARN tag `{tag}é` of https://example.com/cut cut to linkding's 64 characters: `{tag}`"
+    );
+    for (url, over, warned) in [
+        ("https://example.com/fits", 0, vec![]),
         (
             "https://example.com/cut",
-            513,
-            vec!["WARN title of https://example.com/cut cut to linkding's 512 characters"],
+            1,
+            vec![
+                "WARN title of https://example.com/cut cut to linkding's 512 characters",
+                &tag_warning,
+            ],
         ),
     ] {
         let new = Bookmark {
-            title: "t".repeat(length),
+            title: "t".repeat(512 + over),
+            tags: ["é".repeat(64 + over)].into_iter().collect(),
             ..stored_at(url)
         };
         let (added, logs) = crate::test_support::capturing_logs(client.add(&new)).await;
         added.unwrap();
         assert_eq!(crate::test_support::warnings(&logs), warned);
+        let (_, sent) = writes(&server).await.pop().unwrap();
+        assert_eq!(sent["tag_names"], json!([tag]));
     }
 }
 
@@ -706,34 +716,24 @@ async fn a_bookmark_replaced_since_the_check_is_reported() {
 }
 
 #[tokio::test]
-async fn a_bookmark_over_linkdings_limits_is_not_sent() {
+async fn a_bookmark_whose_url_is_over_linkdings_limit_is_not_sent() {
     let at_length = |length: usize| {
         let start = "https://example.com/";
         stored_at(&format!("{start}{}", "u".repeat(length - start.len())))
-    };
-    let tagged = |length: usize| Bookmark {
-        tags: ["é".repeat(length)].into_iter().collect(),
-        ..stored_at("https://example.com/tagged")
     };
     let server = MockServer::start().await;
     serve(&server, |_, _| [vec![], vec![]]).await;
     accept_writes(&server).await;
     let client = client(&server);
 
-    for (over, wanted) in [
-        (at_length(2049), "its URL is over linkding's 2048"),
-        (tagged(65), "is over linkding's 64 characters"),
-    ] {
-        let error = client.add(&over).await.unwrap_err();
-        assert!(matches!(error, AddError::Refused(_)), "{error:?}");
-        assert!(error.to_string().contains(wanted), "{error}");
-    }
+    let error = client.add(&at_length(2049)).await.unwrap_err();
+    assert!(matches!(error, AddError::Refused(_)), "{error:?}");
+    let wanted = "its URL is over linkding's 2048 characters";
+    assert_eq!(error.to_string(), wanted);
     assert_eq!(writes(&server).await, []);
 
-    for longest in [at_length(2048), tagged(64)] {
-        let outcome = client.add(&longest).await.unwrap();
-        assert_eq!(outcome, AddOutcome::Written);
-    }
+    let outcome = client.add(&at_length(2048)).await.unwrap();
+    assert_eq!(outcome, AddOutcome::Written);
 }
 
 #[tokio::test]

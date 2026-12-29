@@ -274,9 +274,11 @@ impl Plan {
         );
     }
 
-    /// Print each new bookmark, with what a sync, which writes them all alike, leaves out.
+    /// Print each new bookmark, with what a sync, which writes them all alike, leaves out, and
+    /// warn of its cut tags, which can be renamed only before the import.
     fn preview(&self, to: &LinkdingClient) {
         for BookmarkDraft { bookmark, .. } in &self.new {
+            to.warn_cut_tags(bookmark);
             sync::preview_draft(&to.fit_new(bookmark.clone()));
             let shared = if self.exposed.contains(&bookmark.url) {
                 "yes, though private on Pinboard"

@@ -186,6 +186,9 @@ pub trait BookmarkStore {
     /// and carries none.
     fn kept_of_cut<'n>(&self, note: &'n str) -> Option<&'n str>;
 
+    /// Warn of each tag of `b` that [`Self::fit`] and [`Self::fit_new`] cut, for a write of it.
+    fn warn_cut_tags(&self, _b: &Bookmark) {}
+
     /// Whether a write of `b` can be sent: [`TooLongToSend`] when too long even with no
     /// note, which [`Self::update`] refuses as [`UpdateOutcome::TooLong`] and [`Self::add`]
     /// fails. The driver asks before any write, to refuse such a plan up front.
@@ -876,6 +879,10 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
 
     fn kept_of_cut<'n>(&self, note: &'n str) -> Option<&'n str> {
         self.inner.kept_of_cut(note)
+    }
+
+    fn warn_cut_tags(&self, b: &Bookmark) {
+        self.inner.warn_cut_tags(b);
     }
 
     fn can_write(&self, b: &Bookmark) -> Result<(), TooLongToSend> {

@@ -18,13 +18,15 @@ let
     }
     // fields;
   };
+  # Its tag is over linkding's 64 characters.
+  longLanguage = lib.strings.replicate 70 "x";
   stars = [
     (star "new" {
       description = "A thing";
       homepage = "https://example.com/home";
       language = "Rust";
     })
-    (star "plain" { })
+    (star "plain" { language = longLanguage; })
     (star "held" { description = "not this"; })
     (star "archived" { description = "not this"; })
   ];
@@ -50,7 +52,7 @@ let
     }
     // {
       "repos/o/new" = (lib.head stars).repo;
-      "repos/o/plain" = (star "plain" { }).repo;
+      "repos/o/plain" = (star "plain" { language = longLanguage; }).repo;
       "repos/o/ruled" = (star "ruled" { language = "Rust"; }).repo;
       "repos/o/annotated" = (star "annotated" { description = "A thing"; }).repo;
     };
@@ -268,6 +270,10 @@ in
           recased = create("https://example.com/tag2", tag_names=["subreddit:rust"])
           same(recased["tag_names"], ["subreddit:Rust"])
 
+      with subtest("on SQLite, a tag may have more than 64 characters"):
+          long = create("https://example.com/long-tag", tag_names=["t" * 70])
+          same(long["tag_names"], ["t" * 70])
+
       with subtest("a title may have 512 characters and no more"):
           same(len(create("https://example.com/longest", title="t" * 512)["title"]), 512)
           long = {"url": "https://example.com/long", "title": "t" * 513}
@@ -311,7 +317,9 @@ in
           assert "notes: > A thing" in preview, preview
           same(held(), before)
 
-          machine.succeed(f"{TOOL} sync --all")
+          report = machine.succeed(f"{TOOL} sync --all 2>&1")
+          cut = "lang:" + "x" * 59
+          assert f"of https://github.com/o/plain cut to linkding's 64 characters: `{cut}`" in report, report
           after = held()
           same({url: after[url] for url in before}, before)
           new, plain = "https://github.com/o/new", "https://github.com/o/plain"
@@ -323,9 +331,12 @@ in
           same(stored["tag_names"], ["author:github:o", "github-star", "lang:rust"])
           same(stored["date_added"], "2015-06-07T08:09:10Z")
           same((stored["unread"], stored["shared"], stored["is_archived"]), (False, True, False))
+          same(after[plain]["tag_names"], ["author:github:o", "github-star", cut])
 
-          machine.succeed(f"{TOOL} sync --all")
-          same(held(), after)
+          for command in ["sync --all", "cleanup github"]:
+              report = machine.succeed(f"{TOOL} {command} 2>&1")
+              assert "characters" not in report, report
+              same(held(), after)
 
       with subtest("cleanup moves and merges by id, loses nothing and settles"):
           rule = (
@@ -365,7 +376,8 @@ in
           active = star("archived-old", title="active title")
           spelled, merged = star("https://GitHub.com/o/spelled/"), star("merged-old")
           first, second = star("pair-a"), star("pair-b", page_copy=True)
-          ruled = star("ruled", tag_names=["github-star"])
+          users_tag = "u" * 70
+          ruled = star("ruled", tag_names=["github-star", users_tag])
           before, page_copies = by_ids(), copies(renamed)
           same(len(page_copies), 1)
 
@@ -398,7 +410,7 @@ in
           same(len(copies(second)), 1)
 
           tags = after[ruled]["tag_names"]
-          assert {"lang:perl", "lang:rust"} <= set(tags), tags
+          assert {"lang:perl", "lang:rust", users_tag} <= set(tags), tags
 
           machine.succeed(f"{TOOL} cleanup github --merge-duplicates")
           same(by_ids(), after)
@@ -543,7 +555,11 @@ in
               },
               {"href": "https://example.com/import/untitled", "extended": "long " * 20000},
               {"href": "https://example.com/import/undated", "time": "", "description": "x"},
-              {"href": "https://example.com/import/future", "time": "2096-10-02T07:06:40Z"},
+              {
+                  "href": "https://example.com/import/future",
+                  "time": "2096-10-02T07:06:40Z",
+                  "tags": " ".join("\u00e9" * 64 + end for end in ["a", "b"]),
+              },
               {"href": "https://example.com/import/private", "tags": ".mine", "shared": "yes"},
               {"href": "https://EXAMPLE.com/import/held/?b=2&a=1", "description": "other"},
               {"href": "https://example.com/import/archived", "description": "other"},
@@ -593,7 +609,8 @@ in
               same(held(), before)
 
           answer_from_pinboard(json.dumps(exported))
-          machine.succeed(f"{IMPORT} --dry-run")
+          report = machine.succeed(f"{IMPORT} --dry-run 2>&1")
+          assert "import/future cut to linkding's 64 characters" in report, report
           same(held(), before)
           report = machine.fail(f"{IMPORT} 2>&1")
           expected = (
@@ -603,7 +620,7 @@ in
           )
           assert expected in summary(report), report
           assert TOKEN not in report and "synthetic:token" not in report, report
-          for named in ["http://intranet/x", "no url", "import/twice/ is left out", "/undated has no"]:
+          for named in ["http://intranet/x", "no url", "import/twice/ is left out", "/undated has no", "/future cut to"]:
               assert named in report, f"{named} in {report}"
 
           after = held()
@@ -624,7 +641,9 @@ in
           same((private["tag_names"], private["shared"]), ([".mine"], False))
           untitled = after["https://example.com/import/untitled"]
           same((untitled["title"], untitled["notes"]), ("", ("long " * 20000).strip()))
-          same(after["https://example.com/import/future"]["date_added"], "2096-10-02T07:06:40Z")
+          future = after["https://example.com/import/future"]
+          same(future["date_added"], "2096-10-02T07:06:40Z")
+          same(future["tag_names"], ["\u00e9" * 64])
           same(after["https://example.com/import/twice"]["title"], "first")
 
           report = machine.fail(f"{IMPORT} 2>&1")

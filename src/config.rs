@@ -16,7 +16,7 @@ use crate::destination::Destination;
 use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
 use crate::hackernews::HackerNewsConfig;
-use crate::import::mapping::{ImportSettings, Mapping};
+use crate::import::mapping::{check_new_tag, ImportSettings, Mapping};
 use crate::reddit::model::RedditConfig;
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::SourceTiers;
@@ -495,7 +495,7 @@ impl Config {
     /// source, or two destinations, sharing a name or backup slug, a blank destination name,
     /// dating settings that re-date on every cleanup (for the implicit account too), a secret
     /// set more than one way, a malformed `reddit_domain`, and a tag with whitespace or a
-    /// comma, which would silently corrupt every bookmark it tags.
+    /// comma, which would silently corrupt every bookmark it tags, or over linkding's limit.
     fn validate(&self) -> Result<()> {
         const NAME_OR_USERNAME: &str = "`name` (or, with no `name`, `username`)";
         if self
@@ -532,51 +532,70 @@ impl Config {
         for (index, account) in self.reddit.iter().enumerate() {
             let at = |field: &str| format!("{}[{index}].{field}", RedditAccount::SOURCE);
             check_domain(&at("reddit_domain"), account.reddit_domain.as_deref())?;
-            check_tags(&at("tags"), account.tags.as_deref())?;
-            check_tag(
+            self.check_tags(&at("tags"), account.tags.as_deref())?;
+            self.check_tag(
                 &at("tag_subreddit_prefix"),
                 account.tag_subreddit_prefix.as_deref(),
             )?;
-            check_tag(&at("tag_comment"), account.tag_comment.as_deref())?;
-            check_tag(&at("tag_nsfw"), account.tag_nsfw.as_deref())?;
-            check_tag(
+            self.check_tag(&at("tag_comment"), account.tag_comment.as_deref())?;
+            self.check_tag(&at("tag_nsfw"), account.tag_nsfw.as_deref())?;
+            self.check_tag(
                 &at("tag_author_prefix"),
                 account.tag_author_prefix.as_deref(),
             )?;
-            check_tag(&at("tag_flair_prefix"), account.tag_flair_prefix.as_deref())?;
-            check_tag(&at("tag_media_prefix"), account.tag_media_prefix.as_deref())?;
+            self.check_tag(&at("tag_flair_prefix"), account.tag_flair_prefix.as_deref())?;
+            self.check_tag(&at("tag_media_prefix"), account.tag_media_prefix.as_deref())?;
         }
         for (index, account) in self.github.iter().enumerate() {
             let at = |field: &str| format!("{}[{index}].{field}", GitHubAccount::SOURCE);
-            check_tags(&at("tags"), account.tags.as_deref())?;
-            check_tag(&at("tag_lang_prefix"), account.tag_lang_prefix.as_deref())?;
-            check_tag(
+            self.check_tags(&at("tags"), account.tags.as_deref())?;
+            self.check_tag(&at("tag_lang_prefix"), account.tag_lang_prefix.as_deref())?;
+            self.check_tag(
                 &at("tag_author_prefix"),
                 account.tag_author_prefix.as_deref(),
             )?;
-            check_tags(&at("gist_tags"), account.gist_tags.as_deref())?;
-            check_tag(
+            self.check_tags(&at("gist_tags"), account.gist_tags.as_deref())?;
+            self.check_tag(
                 &at("gist_tag_lang_prefix"),
                 account.gist_tag_lang_prefix.as_deref(),
             )?;
-            check_tag(
+            self.check_tag(
                 &at("gist_tag_author_prefix"),
                 account.gist_tag_author_prefix.as_deref(),
             )?;
         }
         for (index, account) in self.hackernews.iter().enumerate() {
             let at = |field: &str| format!("{}[{index}].{field}", HackerNewsAccount::SOURCE);
-            check_tags(&at("tags"), account.tags.as_deref())?;
-            check_tag(&at("tag_comment"), account.tag_comment.as_deref())?;
-            check_tag(
+            self.check_tags(&at("tags"), account.tags.as_deref())?;
+            self.check_tag(&at("tag_comment"), account.tag_comment.as_deref())?;
+            self.check_tag(
                 &at("tag_author_prefix"),
                 account.tag_author_prefix.as_deref(),
             )?;
-            check_tag(
+            self.check_tag(
                 &at("tag_special_prefix"),
                 account.tag_special_prefix.as_deref(),
             )?;
-            check_tag(&at("tag_link"), account.tag_link.as_deref())?;
+            self.check_tag(&at("tag_link"), account.tag_link.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Error if an optional tag or prefix in config `field` is one a destination can't store.
+    /// linkding would hold one over its limit cut, by which no cleanup knows its bookmarks.
+    fn check_tag(&self, field: &str, value: Option<&str>) -> Result<()> {
+        let check = if self.linkding.is_empty() {
+            check_taggable
+        } else {
+            check_new_tag
+        };
+        value.map_or(Ok(()), |tag| check(&format!("config: `{field}`"), tag))
+    }
+
+    /// [`Self::check_tag`] for each tag in the config list `field`.
+    fn check_tags(&self, field: &str, values: Option<&[String]>) -> Result<()> {
+        for (index, tag) in values.unwrap_or_default().iter().enumerate() {
+            self.check_tag(&format!("{field}[{index}]"), Some(tag))?;
         }
         Ok(())
     }
@@ -750,19 +769,6 @@ pub fn check_taggable(setting: &str, value: &str) -> Result<()> {
     }
     if value.contains(',') {
         bail!("{setting} must not contain a comma");
-    }
-    Ok(())
-}
-
-/// Error if an optional tag/prefix in config `field` contains whitespace or a comma.
-fn check_tag(field: &str, value: Option<&str>) -> Result<()> {
-    value.map_or(Ok(()), |v| check_taggable(&format!("config: `{field}`"), v))
-}
-
-/// Error if any tag in the config list `field` contains whitespace or a comma.
-fn check_tags(field: &str, values: Option<&[String]>) -> Result<()> {
-    for (index, v) in values.unwrap_or_default().iter().enumerate() {
-        check_taggable(&format!("config: `{field}[{index}]`"), v)?;
     }
     Ok(())
 }

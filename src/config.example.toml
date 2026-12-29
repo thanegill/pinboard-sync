@@ -109,7 +109,8 @@ name = "main"                            # optional selector; defaults to `usern
 # cleanup_stale_to_now = true
 
 # Tags, set only here; each shows its default. "" disables a prefixed or conditional
-# tag. Setting `tags` replaces the default, so include the base tag.
+# tag. Setting `tags` replaces the default, so include the base tag. With a [[linkding]]
+# entry, none may be over 64 characters.
 reddit_domain = "old.reddit.com"         # host for bookmark/thread URLs
 tags = ["reddit"]                        # on every bookmark
 tag_subreddit_prefix = "subreddit:"      # subreddit:<sub>

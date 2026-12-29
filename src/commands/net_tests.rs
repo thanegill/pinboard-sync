@@ -13,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod duplicates;
 mod imported;
+mod long_tags;
 mod notes;
 mod pinboard_rows;
 

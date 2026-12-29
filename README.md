@@ -851,8 +851,9 @@ saved-bookmark-sync --config ./config.toml cleanup --all          # github, redd
 An account's selector is its `name`, else its `username` (Reddit and HackerNews), so
 `username = "alice"` is `sync reddit alice`; a GitHub account needs a `name`. At most
 one account per source may lack a selector, and no two selectors may make the same
-backup filename (`a.b` and `a/b`, `Alice` and `alice`, or `default` and no selector). A
-username from a flag, a variable or a file doesn't count.
+backup filename (`a.b` and `a/b`, `Alice` and `alice`, `default` and no selector, or, for
+GitHub, whose gists get a file of their own, `personal` and `personal-gists`). A username
+from a flag, a variable or a file doesn't count.
 
 **Tags are config-only**; there are no tag flags. Setting `tags` replaces the default
 list, so include the base tag yourself. Setting a prefixed or conditional tag to `""`
@@ -875,10 +876,11 @@ bookmark's date is left alone.
 - `config example` prints the commented template above; it is built into the binary, so
   it always matches the version you run.
 - `config check <file>` validates a config as a run would: unknown keys, bad values,
-  whitespace or commas in tags, a malformed `reddit_domain`, duplicate account names, a
-  secret set two ways and a `*_env` that isn't a variable's name. It opens no `*_file`
-  path and contacts no service; `doctor` does that. An error exits non-zero and names the
-  key, plus the line for a syntax or type error, never the value:
+  whitespace or commas in tags, a malformed `reddit_domain`, account names that are the
+  same or make the same backup file, a secret set two ways and a `*_env` that isn't a
+  variable's name. It opens no `*_file` path and contacts no service; `doctor` does that.
+  An error exits non-zero and names the key, plus the line for a syntax or type error,
+  never the value:
 
   ```console
   $ saved-bookmark-sync config check saved-bookmark-sync.toml

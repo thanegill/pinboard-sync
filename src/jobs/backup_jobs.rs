@@ -268,11 +268,7 @@ fn build_backup_job<A: SourceAccount>(
         settings: _,
     } = build_job(account, overrides, config)?;
     Ok(BackupJob {
-        stem: format!(
-            "{}-{}",
-            A::SOURCE,
-            backup::slug(account.and_then(config::Account::account_name))
-        ),
+        stem: config::source_backup_stem(account),
         label,
         hook,
         client: BackupClient::Source(Box::new(client)),

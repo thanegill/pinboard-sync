@@ -1263,9 +1263,51 @@ fn a_linkding_name_that_takes_the_archived_file_of_another_is_refused() {
             .expect_err("one file for two entries")
             .to_string();
         assert!(
-            error.contains("would both back up as `linkding-"),
+            error.contains("'s archived bookmarks and linkding["),
             "{error}"
         );
+    }
+}
+
+/// A GitHub account's gists have a file of their own too, whether or not it syncs them.
+#[test]
+fn a_github_name_that_takes_the_gists_file_of_another_is_refused() {
+    let parse = |accounts: [&str; 2]| {
+        let [first, second] = accounts.map(|account| format!("[[github]]\n{account}\n"));
+        Config::parse(&format!("{first}{second}"))
+    };
+    for (accounts, clash) in [
+        (
+            ["name = \"SECRET\"", "name = \"SECRET-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["name = \"SECRET-gists\"", "name = \"SECRET\""],
+            "github[1]'s starred gists and github[0] would",
+        ),
+        (
+            ["name = \"Secret.a\"", "name = \"secret/a Gists!\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["", "name = \"default-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["name = \"a\"\ngists = false", "name = \"a-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+    ] {
+        let error = parse(accounts).expect_err("one file for two").to_string();
+        assert!(error.starts_with(&format!("config: {clash}")), "{error}");
+        assert!(!error.to_lowercase().contains("secret"), "{error}");
+    }
+    for accounts in [
+        ["name = \"a\"", "name = \"b-gists\""],
+        ["name = \"a\"", "name = \"agists\""],
+        ["name = \"gists\"", ""],
+    ] {
+        parse(accounts).unwrap_or_else(|e| panic!("{accounts:?}: {e:#}"));
     }
 }
 

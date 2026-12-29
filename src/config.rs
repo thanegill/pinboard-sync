@@ -492,7 +492,7 @@ impl Config {
     }
 
     /// Reject what parses but can't be used: a blank `backup.directory`, two accounts of a
-    /// source, or two destinations, sharing a name or backup slug, a blank destination name,
+    /// source, or two destinations, sharing a name or backup file, a blank destination name,
     /// dating settings that re-date on every cleanup (for the implicit account too), a secret
     /// set more than one way, a malformed `reddit_domain`, and a tag with whitespace or a
     /// comma, which would silently corrupt every bookmark it tags, or over linkding's limit.
@@ -510,6 +510,12 @@ impl Config {
         check_distinct_slugs(&self.reddit, NAME_OR_USERNAME)?;
         check_unique_names(&self.github)?;
         check_distinct_slugs(&self.github, "`name`")?;
+        check_stream_stems(
+            GitHubAccount::SOURCE,
+            self.github.iter().map(|a| source_backup_stem(Some(a))),
+            crate::github::GISTS_STREAM,
+            "starred gists",
+        )?;
         check_unique_names(&self.hackernews)?;
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
         self.check_secret_settings()?;
@@ -660,21 +666,12 @@ impl Config {
                 );
             }
         }
-        let stems: Vec<String> = self
-            .linkding
-            .iter()
-            .map(LinkdingAccount::backup_stem)
-            .collect();
-        for (index, stem) in stems.iter().enumerate() {
-            let archived = format!("{stem}-{}", crate::linkding::ARCHIVED_STREAM);
-            if let Some(clash) = stems.iter().position(|other| *other == archived) {
-                bail!(
-                    "config: linkding[{index}]'s archived bookmarks and linkding[{clash}] would \
-                     both back up as `{archived}`; give one of them a distinct `name`"
-                );
-            }
-        }
-        Ok(())
+        check_stream_stems(
+            LinkdingAccount::KIND,
+            self.linkding.iter().map(LinkdingAccount::backup_stem),
+            crate::linkding::ARCHIVED_STREAM,
+            "archived bookmarks",
+        )
     }
 
     /// Error if an account's dating settings, resolved through the tiers for any destination,
@@ -799,6 +796,29 @@ fn check_distinct_slugs<T: Account>(accounts: &[T], remedy: &str) -> Result<()> 
              files, since their account names make the same file name; give one of them \
              a distinct {remedy}"
         );
+    }
+    Ok(())
+}
+
+/// Error if one entry of `kind` backs up its second `stream` to the file another's `stems`
+/// entry names, as `a`'s gists and an account `a-gists` would: the last written would be all
+/// that is kept. `what` is in the stream; the error names positions, never the names.
+fn check_stream_stems(
+    kind: &str,
+    stems: impl Iterator<Item = String>,
+    stream: &str,
+    what: &str,
+) -> Result<()> {
+    let stems: Vec<String> = stems.collect();
+    for (index, stem) in stems.iter().enumerate() {
+        let taken = format!("{stem}-{stream}");
+        if let Some(clash) = stems.iter().position(|other| *other == taken) {
+            bail!(
+                "config: {kind}[{index}]'s {what} and {kind}[{clash}] would back up to the same \
+                 file, since a name ending in `-{stream}` makes the same file name; give one of \
+                 them a distinct `name`"
+            );
+        }
     }
     Ok(())
 }
@@ -1323,6 +1343,12 @@ impl PinboardDefaults {
 /// What messages call an entry of `kind`: `kind[name]`, or `kind` with no name.
 pub fn account_label(kind: &str, name: Option<&str>) -> String {
     name.map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
+}
+
+/// The backup file name stem of `account`, or of the implicit CLI one: `github-work`.
+pub fn source_backup_stem<A: Account>(account: Option<&A>) -> String {
+    let name = account.and_then(A::account_name);
+    format!("{}-{}", A::SOURCE, crate::backup::slug(name))
 }
 
 /// One source's account type: where its accounts and defaults live, and the settings every

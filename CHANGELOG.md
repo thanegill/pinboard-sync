@@ -50,6 +50,9 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** setting one secret both inline and by `*_file` is an error.
 - **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
   secret you load with your own `LoadCredential`, give the original file's path instead.
+- **Breaking:** two GitHub accounts named like `personal` and `personal-gists` are a config
+  error: rename one. Both backed up to `raw/github-personal-gists.json`, so one of the two
+  snapshots was lost.
 - **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
   them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
   the destination or pass `--merge-duplicates`.

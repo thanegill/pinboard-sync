@@ -778,8 +778,9 @@ impl RedditCleanup {
     }
 }
 
-/// The HackerNews tag config, with `--tag-link` over `tag_link`, checked as the config
-/// value is: Pinboard would split a marker with a space, and it would match nothing.
+/// The HackerNews tag config, with `--tag-link` over `tag_link`, checked for whitespace and
+/// commas as the config value is: Pinboard would split a marker with a space, and it would
+/// match nothing. Unlike that value, it may be over linkding's limit.
 fn resolve_hackernews_cleanup_config(
     account: Option<&HackerNewsAccount>,
     link_tag: Option<String>,

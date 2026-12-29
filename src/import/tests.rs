@@ -101,14 +101,11 @@ fn of_two_bookmarks_linkding_reads_as_one_the_first_goes_and_the_other_is_named(
 
 #[test]
 fn a_bookmark_over_a_limit_is_refused_before_any_write() {
-    let long = "t".repeat(65);
-    let bookmark = Bookmark {
-        tags: tag_list(&["fine", &long]),
-        ..stored_at("https://a.test/")
-    };
-    let plan = plan_for(vec![bookmark], &[]);
+    let long = stored_at(&format!("https://a.test/{}", "x".repeat(2034)));
+    let plan = plan_for(vec![long], &[]);
     assert_eq!(new_urls(&plan), Vec::<&str>::new());
-    assert!(plan.refused[0].1.contains("over linkding's 64 characters"));
+    let wanted = "its URL is over linkding's 2048 characters";
+    assert_eq!(plan.refused[0].1, wanted);
 }
 
 #[test]
@@ -298,11 +295,8 @@ async fn a_run_warns_by_the_side_it_writes_to() {
 
 #[test]
 fn a_bookmark_over_a_limit_fails_each_run_though_its_twin_is_there() {
-    let long = Bookmark {
-        tags: tag_list(&[&"t".repeat(65)]),
-        ..stored_at("https://a.test/x")
-    };
-    let twin = stored_at("https://a.test/x/");
+    let twin = stored_at(&format!("https://a.test/{}", "x".repeat(2033)));
+    let long = stored_at(&format!("{}/", twin.url));
     let plan = plan_for(vec![long.clone(), twin.clone()], &[]);
     assert_eq!((new_urls(&plan).len(), plan.refused.len()), (1, 1));
     let is_there = "linkding already has it, and it is left as it is";

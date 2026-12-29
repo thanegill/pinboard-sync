@@ -1975,9 +1975,10 @@ fn stores_nothing_new<S: BookmarkStore>(store: &S, stored: &Bookmark, fitted: &B
     store.fit(stored.clone()).diff(fitted).is_empty()
 }
 
-/// Log that `fitted` cuts `planned`'s note: the store, handed it already cut, can't.
+/// Log that `fitted` cuts `planned`'s note or tags: the store, handed them already cut, can't.
 fn warn_if_cut<S: BookmarkStore>(store: &S, planned: &Bookmark, fitted: &Bookmark) {
     warn_note_cut(store, &planned.url, &planned.note, &fitted.note);
+    store.warn_cut_tags(planned);
 }
 
 /// Print one bookmark's dry-run preview, its `[dry-run] <url>` line and then its detail

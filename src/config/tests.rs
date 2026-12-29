@@ -505,6 +505,37 @@ fn rejects_whitespace_in_tags() {
     Config::parse("[[reddit]]\ntags = [\"reddit\", \"a-b\"]").unwrap();
 }
 
+/// `cleanup` would not know its own bookmarks by a tag linkding holds only cut.
+#[test]
+fn rejects_a_tag_over_linkdings_limit_when_there_is_a_linkding() {
+    const LINKDING: &str = "[[linkding]]\nurl = \"https://links.example.com\"\n";
+    let long = "é".repeat(65);
+    let longest = "é".repeat(64);
+    for (source, key, at) in [
+        ("github", "tags", "tags[0]"),
+        ("github", "gist_tags", "gist_tags[0]"),
+        ("github", "tag_lang_prefix", "tag_lang_prefix"),
+        ("reddit", "tags", "tags[0]"),
+        ("hackernews", "tag_link", "tag_link"),
+    ] {
+        let set = |tag: &str| {
+            let value = if key.ends_with("tags") {
+                format!("[\"{tag}\"]")
+            } else {
+                format!("\"{tag}\"")
+            };
+            format!("[[{source}]]\n{key} = {value}\n")
+        };
+        Config::parse(&set(&long)).unwrap();
+        Config::parse(&format!("{LINKDING}{}", set(&longest))).unwrap();
+        let error = Config::parse(&format!("{LINKDING}{}", set(&long))).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("config: `{source}[0].{at}` must not be over linkding's 64 characters")
+        );
+    }
+}
+
 #[test]
 fn rejects_commas_in_tags_without_quoting_them() {
     assert_error_hides(

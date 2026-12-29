@@ -246,9 +246,12 @@ the first run fills it with everything the sources list. To try it on its own fi
 - **Saving pages.** linkding isn't asked to fetch titles, nor to save a copy of each page;
   `page_copies = true` lets it, if its own settings have it on. Its Internet Archive
   setting can't be held back this way: when on, it applies to every bookmark `sync` adds.
-- **Limits.** A title over 512 characters is cut. A bookmark with a tag over 64 or a URL
-  over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as a
-  host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
+- **Limits.** A title over 512 characters is cut, and so is a tag over 64, such as one made
+  from a long Reddit flair; the log names the tag. A longer one that a bookmark in linkding
+  already has stays whole. With a `[[linkding]]` entry, a tag or prefix over 64 in a source's
+  own settings is a config error, as `cleanup` knows some bookmarks by those. A bookmark with
+  a URL over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as
+  a host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
   turns that off). Each counts as a failed write.
 
 ### Moving from Pinboard to linkding
@@ -313,7 +316,8 @@ do. One started too soon can fail before it writes anything; wait and run it aga
    nothing is deleted there.
 
 An import makes one request for each bookmark. 3,000 took 15 seconds with linkding on the
-same computer; over a network, add the time of a new connection for each.
+same computer, and about 7,800 took 7 minutes on a busy server; over a network, add the time
+of a new connection for each.
 
 - **What goes where** is in [the table below](#choosing-what-goes-where). The config's
   `public`, `toread`, `limit` and date settings are for `sync` and don't apply.
@@ -334,11 +338,12 @@ same computer; over a network, add the time of a new connection for each.
   quote, keeps its `<blockquote>`, which linkding renders too. A note `sync` had cut to fit
   Pinboard stays cut.
 - **What can't be stored** is named, and fails the run: see the limits under
-  [Syncing to linkding](#syncing-to-linkding). Give a long tag a shorter name with
-  `rename_tags`, or on Pinboard, and run it again. Two Pinboard URLs that are one to
-  linkding, such as with and without a trailing slash, become one bookmark: the older is
-  imported and the other named. An entry whose URL can't be read is named too, and counts as
-  failed. A dry run finds all of these but an address linkding itself thinks invalid.
+  [Syncing to linkding](#syncing-to-linkding). Two Pinboard URLs that are one to linkding,
+  such as with and without a trailing slash, become one bookmark: the older is imported and
+  the other named. An entry whose URL can't be read is named too, and counts as failed. A dry
+  run finds all of these but an address linkding itself thinks invalid.
+- **A tag over 64 characters** is cut to its first 64, and the log names it and the bookmark,
+  in a dry run too. To choose a shorter name instead, use `rename_tags` before you import.
 - **Duplicates** that `cleanup` left alone on Pinboard are imported each under its own URL,
   and `cleanup` leaves them alone on linkding too, until you let it
   [merge them](#duplicates).

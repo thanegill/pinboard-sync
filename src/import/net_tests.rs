@@ -6,7 +6,7 @@ use super::*;
 use crate::config::{NoteField, NoteTarget};
 use crate::linkding::fake::{held, Change, Fake, Fault, Held};
 use crate::test_support::{
-    capturing_logs, capturing_stdout, open_destination, stored_at, tag_list,
+    capturing_logs, capturing_stdout, open_destination, stored_at, tag_list, warnings,
 };
 use crate::timefmt::from_unix;
 use mapping::{Date, ImportSettings, Sharing, Unread};
@@ -179,6 +179,59 @@ async fn a_dry_run_writes_nothing_and_shows_the_notes_as_linkding_gets_them() {
         summary(&logs).contains("1 to write, 0 already there"),
         "{logs:?}"
     );
+}
+
+#[tokio::test]
+async fn a_long_tag_is_imported_cut_and_named_unless_it_is_renamed() {
+    let long = |end: &str| format!("{}{end}", "é".repeat(64));
+    let bookmark = Bookmark {
+        tags: tag_list(&[&long("a"), "fine", &long("b")]),
+        ..on_pinboard(1)
+    };
+    let bookmarks = std::slice::from_ref(&bookmark);
+    let cut_warnings: Vec<String> = ["a", "b"]
+        .iter()
+        .map(|end| {
+            format!(
+                "WARN linkding: tag `{}` of https://new.test/1 cut to linkding's 64 characters: \
+                 `{}`",
+                long(end),
+                long("")
+            )
+        })
+        .collect();
+    let fake = Fake::holding(Vec::new()).await;
+
+    let ((result, logs), out) =
+        capturing_stdout(import_into(&fake, bookmarks, WriteMode::DryRun)).await;
+    result.unwrap();
+    assert_eq!(warnings(&logs), cut_warnings);
+    assert!(
+        out.contains(&long("")) && !out.contains(&long("a")),
+        "{out}"
+    );
+
+    let (result, logs) = import_into(&fake, bookmarks, WriteMode::Live).await;
+    result.unwrap();
+    assert_eq!(warnings(&logs), cut_warnings);
+    assert_eq!(fake.bookmark(1)["tag_names"], json!([long(""), "fine"]));
+
+    let (result, logs) = import_into(&fake, bookmarks, WriteMode::DryRun).await;
+    result.unwrap();
+    let nothing = "0 to write, 1 already there (0 of them different)";
+    assert!(summary(&logs).contains(nothing), "{logs:?}");
+    assert_eq!(warnings(&logs), [""; 0]);
+
+    let fake = Fake::holding(Vec::new()).await;
+    let settings = ImportSettings {
+        rename_tags: Some([(long("a"), "short".to_owned())].into()),
+        drop_tags: Some(vec![long("b")]),
+        ..ImportSettings::default()
+    };
+    let (result, logs) = import_mapped(&fake, &settings, bookmarks, WriteMode::Live).await;
+    result.unwrap();
+    assert_eq!(warnings(&logs), [""; 0]);
+    assert_eq!(fake.bookmark(1)["tag_names"], json!(["short", "fine"]));
 }
 
 #[tokio::test]
@@ -590,7 +643,9 @@ async fn awkward_bookmarks_are_imported_as_they_are_or_named() {
             .find(|held| held["url"] == bookmark.url.as_str());
         let stored = stored.unwrap();
         assert_eq!(stored["title"], bookmark.title);
-        assert_eq!(stored["tag_names"], json!(bookmark.tags.to_vec()));
+        let mut tags = bookmark.tags.to_vec();
+        tags.dedup_by_key(|tag| tag.to_lowercase());
+        assert_eq!(stored["tag_names"], json!(tags));
         let note = bookmark
             .note
             .replace("<blockquote>quoted</blockquote>", "> quoted");

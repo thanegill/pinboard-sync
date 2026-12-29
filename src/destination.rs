@@ -540,6 +540,13 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
+    fn warn_cut_tags(&self, b: &Bookmark) {
+        match self {
+            Self::Pinboard(c) => c.warn_cut_tags(b),
+            Self::Linkding(c) => c.warn_cut_tags(b),
+        }
+    }
+
     fn can_write(&self, b: &Bookmark) -> Result<(), TooLongToSend> {
         match self {
             Self::Pinboard(c) => c.can_write(b),

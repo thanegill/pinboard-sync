@@ -93,7 +93,7 @@ pub(super) fn is_same_tag(one: &str, other: &str) -> bool {
 }
 
 /// Error if `tag`, set by `setting`, is one linkding or Pinboard can't have.
-fn check_new_tag(setting: &str, tag: &str) -> Result<()> {
+pub fn check_new_tag(setting: &str, tag: &str) -> Result<()> {
     check_taggable(setting, tag)?;
     if tag.chars().count() > MAX_TAG_CHARS {
         bail!("{setting} must not be over linkding's {MAX_TAG_CHARS} characters");

@@ -27,7 +27,8 @@ use url::Url;
 
 use super::{
     fitted_title, id_of, latest_change_among, page_query, surely_same, url_identity, Access,
-    LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, RETRY_DELAY, WHOLE_LISTING,
+    LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, MAX_TAG_CHARS, RETRY_DELAY,
+    WHOLE_LISTING,
 };
 use crate::bookmark::{Bookmark, WriteOutcome};
 use crate::config::{NoteField, QuoteStyle};
@@ -208,21 +209,39 @@ impl Records {
         self.known.iter_mut().find(|known| known.id == id)
     }
 
-    /// `tags` as linkding would store them: spelled as it already spells them, whatever
-    /// their case.
-    fn as_stored(&self, tags: &Tags) -> Tags {
+    /// `tags` as linkding would store them, each once: cut to its limit ([`Self::cut`]) and
+    /// spelled as it already spells them, whatever their case.
+    pub(super) fn as_stored(&self, tags: &Tags) -> Tags {
         let mut stored = HashSet::new();
-        let names = tags.iter().flat_map(|tag| tag.split(','));
-        names
-            .map(|name| name.trim().replace(' ', "-"))
-            .filter(|name| !name.is_empty())
-            .filter_map(|name| {
-                let lowercase = name.to_lowercase();
-                let known = self.tags.get(&lowercase).cloned().unwrap_or(name);
-                stored.insert(lowercase).then_some(known)
-            })
+        tag_names(tags)
+            .map(|name| self.cut(&name).unwrap_or_else(|| self.spelled(&name)))
+            .filter(|name| stored.insert(name.to_lowercase()))
             .collect()
     }
+
+    fn spelled(&self, name: &str) -> String {
+        let known = self.tags.get(&name.to_lowercase());
+        known.map_or(name, String::as_str).to_owned()
+    }
+
+    /// What is stored of the tag `name` when it is over linkding's limit. One a
+    /// bookmark there already has stays whole: on `SQLite` linkding doesn't enforce the limit,
+    /// so a user can have longer ones.
+    fn cut(&self, name: &str) -> Option<String> {
+        if name.chars().count() <= MAX_TAG_CHARS || self.tags.contains_key(&name.to_lowercase()) {
+            return None;
+        }
+        let kept: String = name.chars().take(MAX_TAG_CHARS).collect();
+        Some(self.spelled(kept.trim_end()))
+    }
+}
+
+/// The names linkding makes of `tags`.
+fn tag_names(tags: &Tags) -> impl Iterator<Item = String> + '_ {
+    let names = tags.iter().flat_map(|tag| tag.split(','));
+    names
+        .map(|name| name.trim().replace(' ', "-"))
+        .filter(|name| !name.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -432,6 +451,19 @@ impl LinkdingClient {
             note: b.note.trim().to_owned(),
             tags: self.records.borrow().as_stored(&b.tags),
             ..b
+        }
+    }
+
+    /// See [`BookmarkStore::warn_cut_tags`](crate::bookmark::BookmarkStore::warn_cut_tags).
+    pub fn warn_cut_tags(&self, b: &Bookmark) {
+        let records = self.records.borrow();
+        for name in tag_names(&b.tags) {
+            if let Some(kept) = records.cut(&name) {
+                warn!(
+                    "tag `{name}` of {} cut to linkding's {MAX_TAG_CHARS} characters: `{kept}`",
+                    b.url
+                );
+            }
         }
     }
 

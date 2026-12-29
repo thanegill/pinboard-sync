@@ -691,6 +691,12 @@ With merging off:
   order of the query, count as the same, so `cleanup` doesn't change one into the other.
   Where the target is held under a rarer spelling, such as `https://example.com:443/`,
   nothing is merged or moved there.
+- **A tag counts whatever its case**, as linkding holds each in one spelling. So a star tagged
+  `GitHub-Star` there is one of `sync github`'s, and keeps that spelling. `cleanup github`
+  refreshes all it would of any other, a note that is only a `<blockquote>` and, with
+  `use_post_date`, the date included. Prefixes match the same way, so your own
+  `Lang:Learning` on a star is replaced like `lang:learning`. On Pinboard only
+  `github-star`, spelled as configured, marks a star.
 - **A tag linkding adds itself**, by the auto-tagging rules in its settings, is left on. When
   all `cleanup` would change is to remove a tag, it asks linkding whether the rules add it,
   and linkding then loads the bookmarked page. After three such questions fail, it leaves
@@ -708,9 +714,12 @@ settings can rewrite what another account's `sync` wrote:
 - **GitHub** uses the settings of the account whose base tag a star carries (the running
   account's when two share one), so accounts sharing `github-star` add their tags to
   each other's stars, and cleanup run as an account whose prefix starts another's
-  (`lang:` and `lang:work:`) drops the other's prefixed tags. Gists behave the same by
-  their `gist_tags` markers. Give each account its own base tag and a first `gist_tags`
-  entry no other account holds (never `github-gist`), or the same tag settings.
+  (`lang:` and `lang:work:`, on linkding whatever their case) drops the other's prefixed
+  tags. On linkding, base tags that differ only in case count as shared, but with both
+  accounts' prefixes, so one account's cleanup can replace a tag under the other's. Gists
+  behave the same by their `gist_tags` markers. Give each account its own base tag and a
+  first `gist_tags` entry no other account holds (never `github-gist`), or the same tag
+  settings.
 - **Reddit** shapes a bookmark with the tags of the account whose `reddit_domain` it is
   on, the running account's when several share a domain, so accounts sharing a domain
   add their tags to each other's bookmarks. Give each account its own `reddit_domain`,

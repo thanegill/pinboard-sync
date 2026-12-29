@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::bookmark::Bookmark;
 use crate::config::{check_taggable, NoteField, NoteTarget, QuoteStyle};
 use crate::linkding::MAX_TAG_CHARS;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 
 /// The `import` table, or the flags.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,7 +89,7 @@ pub struct Mapping {
 }
 
 pub(super) fn is_same_tag(one: &str, other: &str) -> bool {
-    one.to_lowercase() == other.to_lowercase()
+    TagCase::Ignored.is_same(one, other)
 }
 
 /// Error if `tag`, set by `setting`, is one linkding or Pinboard can't have.

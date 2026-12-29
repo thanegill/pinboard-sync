@@ -12,6 +12,7 @@ use crate::hackernews::HackerNewsConfig;
 use crate::jobs::source_label;
 use crate::reddit::model::RedditConfig;
 use crate::settings::{DestinationTiers, SourceTiers};
+use crate::tags::TagCase;
 use crate::timefmt::DateOpts;
 
 impl Mapping {
@@ -36,9 +37,6 @@ impl Mapping {
             }
         }
         for source in SourceTags::all(config) {
-            for (_, new) in &respelled {
-                warnings.extend(source.warning_respelled(new));
-            }
             for tag in self.drop.iter().chain(renamed.iter().map(|(old, _)| *old)) {
                 warnings.extend(source.warning_without(tag));
             }
@@ -137,10 +135,6 @@ struct SourceTags {
     link_tag: String,
 }
 
-fn starts_with_prefix(tag: &str, prefix: &str) -> bool {
-    !prefix.is_empty() && tag.to_lowercase().starts_with(&prefix.to_lowercase())
-}
-
 impl SourceTags {
     fn all(config: &Config) -> Vec<Self> {
         let reddit = config.reddit.iter().map(|account| {
@@ -163,7 +157,7 @@ impl SourceTags {
             let tags = GitHubConfig::resolve(Some(account), &config.defaults.github);
             let mut written = tags.tags.clone();
             let mut prefixes = vec![tags.lang_prefix.clone(), tags.author_prefix.clone()];
-            let mut markers = crate::github::cleanup::markers(&tags);
+            let mut markers = crate::github::cleanup::markers(&tags, TagCase::Ignored);
             if tags.gists.enabled {
                 written.extend(tags.gists.tags);
                 prefixes.extend([tags.gists.lang_prefix, tags.gists.author_prefix]);
@@ -203,7 +197,10 @@ impl SourceTags {
 
     fn writes(&self, tag: &str) -> bool {
         self.tags.iter().any(|own| is_same_tag(own, tag))
-            || self.prefixes.iter().any(|own| starts_with_prefix(tag, own))
+            || self
+                .prefixes
+                .iter()
+                .any(|own| TagCase::Ignored.has_prefix(tag, own))
     }
 
     fn is_link_tag(&self, tag: &str) -> bool {
@@ -215,20 +212,6 @@ impl SourceTags {
     fn is_subreddit(&self, old: &str, new: &str) -> bool {
         !self.subreddit_prefix.is_empty()
             && is_same_tag(old, &format!("{}{new}", self.subreddit_prefix))
-    }
-
-    /// What comes of an import that spells one of this source's tags as `tag`. linkding takes
-    /// the two for one, and so for the rest `cleanup` leaves the new spelling.
-    fn warning_respelled(&self, tag: &str) -> Option<String> {
-        let mut markers = self.markers.iter();
-        let (marker, marked) = markers.find(|(marker, _)| is_same_tag(marker, tag))?;
-        (marker != tag).then(|| {
-            format!(
-                "spelled `{tag}`, not `{marker}`, `cleanup github` may no longer know the {marked} \
-                 {} saved, and leaves their titles, tags and dates as they are",
-                self.label
-            )
-        })
     }
 
     /// What comes of an import that leaves `tag` out.
@@ -267,7 +250,7 @@ impl SourceTags {
         }
         let mut replaced = self.replaced_prefixes.iter();
         let bare_subreddit_prefix = self.subreddit_prefix.trim_end_matches(':');
-        let is_removed = replaced.any(|own| starts_with_prefix(tag, own))
+        let is_removed = replaced.any(|own| TagCase::Ignored.has_prefix(tag, own))
             || !bare_subreddit_prefix.is_empty()
                 && is_same_tag(tag.trim_end_matches(':'), bare_subreddit_prefix);
         is_removed.then(|| {

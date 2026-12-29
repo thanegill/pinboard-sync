@@ -92,10 +92,7 @@ fn what_cleanup_would_undo_or_take_for_its_own_is_warned_of() {
         ("rename_tags = { \".x\" = \"x\" }\npublic = \"never\"", &[]),
         ("rename_tags = { Reddit = \"REDDIT\" }", &[]),
         ("rename_tags = { GitHub-Star = \"github-star\" }", &[]),
-        (
-            "rename_tags = { github-star = \"GitHub-Star\" }",
-            &["spelled `GitHub-Star`, not `github-star`, `cleanup github` may no longer know"],
-        ),
+        ("rename_tags = { github-star = \"GitHub-Star\" }", &[]),
         (
             "date = \"now\"",
             &["`cleanup` may date back what github saved"],

@@ -23,7 +23,7 @@ use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::DestinationTiers;
 use crate::source::SourceError;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 
 /// `--pinboard-token`, as the command being run has it.
 #[derive(Clone, Copy)]
@@ -450,6 +450,13 @@ impl BookmarkStore for DestinationClient {
         match self {
             Self::Pinboard(c) => c.stored_as(url),
             Self::Linkding(c) => c.stored_as(url),
+        }
+    }
+
+    fn tag_case(&self) -> TagCase {
+        match self {
+            Self::Pinboard(c) => c.tag_case(),
+            Self::Linkding(_) => TagCase::Ignored,
         }
     }
 

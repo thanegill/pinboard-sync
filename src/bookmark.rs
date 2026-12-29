@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::pinboard::REQUEST_URL;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 
 /// A bookmark, with domain field names (`title`, `note`, `public`, `read_later`) for
 /// Pinboard's `description`, `extended`, `shared` and `toread`, and a parsed [`Url`], so
@@ -86,6 +86,11 @@ pub trait BookmarkStore {
     /// How the store spells the URL of each bookmark it held at `url` when it was read.
     fn stored_as(&self, _url: &Url) -> Vec<String> {
         Vec::new()
+    }
+
+    /// How the store tells tags apart, by which a pass is to look for the tool's own.
+    fn tag_case(&self) -> TagCase {
+        TagCase::Exact
     }
 
     /// Whether a write to a URL replaces the bookmark stored there. A store where it doesn't
@@ -809,6 +814,10 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
 
     fn stored_as(&self, url: &Url) -> Vec<String> {
         self.inner.stored_as(url)
+    }
+
+    fn tag_case(&self) -> TagCase {
+        self.inner.tag_case()
     }
 
     fn overwrites(&self) -> bool {

@@ -434,6 +434,7 @@ async fn link_discussions_looks_past_a_non_numeric_object_id() {
     let pass = HackerNewsLinkPass {
         client: &client,
         config: &HackerNewsConfig::default(),
+        tag_case: TagCase::Exact,
     };
     let article = Bookmark {
         tags: tag_list(&["find-hn"]),
@@ -466,6 +467,7 @@ async fn link_pass_counts_an_article_without_a_discussion_as_an_answer() {
     let pass = HackerNewsLinkPass {
         client: &client,
         config: &HackerNewsConfig::default(),
+        tag_case: TagCase::Exact,
     };
 
     let article = Bookmark {

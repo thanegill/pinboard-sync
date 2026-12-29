@@ -223,9 +223,9 @@ async fn cleanup_undoes_of_an_import_only_what_the_import_warned_of() {
     }
 }
 
-/// linkding takes the two spellings for one tag, and so for the same.
+/// linkding takes the two spellings for one tag, and so does `cleanup`.
 #[tokio::test]
-async fn cleanup_leaves_a_tag_spelled_another_way_as_the_import_warned() {
+async fn cleanup_knows_a_tag_the_import_spelled_another_way() {
     let sources = sources("said", Thread::Given, true).await;
     let passes = passes(&sources);
     let settled = settled(&sources).await;
@@ -241,11 +241,13 @@ async fn cleanup_leaves_a_tag_spelled_another_way_as_the_import_warned() {
             "rename_tags = { \"subreddit:rust\" = \"subreddit:Rust\" }",
             0,
         ),
-        (star, 1),
-        (&star_and_more, 2),
+        (star, 0),
     ] {
         expect_changes(&settled, toml, Notes, warned, &[], &passes).await;
     }
+    let github = json!({ "tag_names": ["GitHub-Star", "github-gist", "author:github:o"] });
+    let put_back = [1, 2].map(|id| format!("PATCH {id} {github}"));
+    expect_changes(&settled, &star_and_more, Notes, 1, &put_back, &passes).await;
 }
 
 /// The repo has a new homepage since the notes were written, and another one has been renamed to it.

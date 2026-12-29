@@ -26,7 +26,11 @@ fn config(tags: &[&str], gist_tags: &[&str]) -> GitHubConfig {
 
 #[test]
 fn the_markers_are_the_first_gist_tag_and_the_first_the_stars_lack() {
-    let markers = |cfg: GitHubConfig| markers(&cfg).into_iter().collect::<Vec<_>>();
+    let markers = |cfg: GitHubConfig| {
+        markers(&cfg, TagCase::Exact)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         markers(GitHubConfig::default()),
         strings(&["github-gist", "github-star"])
@@ -44,6 +48,47 @@ fn the_markers_are_the_first_gist_tag_and_the_first_the_stars_lack() {
     assert_eq!(markers(config(&["star"], &["", ""])), Vec::<String>::new());
 }
 
+/// Else a hand-saved gist with the stars' tag would count as synced.
+#[test]
+fn a_gist_tag_that_is_a_stars_in_another_case_is_no_marker_of_its_own() {
+    let cfg = config(&["star"], &["Star", "Gist"]);
+    for (tag_case, wanted) in [
+        (TagCase::Exact, &["Star"][..]),
+        (TagCase::Ignored, &["Gist", "Star"]),
+    ] {
+        let markers: Vec<String> = markers(&cfg, tag_case).into_iter().collect();
+        assert_eq!(markers, strings(wanted), "{tag_case:?}");
+    }
+}
+
+#[test]
+fn the_stars_marker_is_said_to_mark_gists_only_where_one_of_theirs_is_the_same() {
+    for (gist_tags, tag_case, wanted) in [
+        (
+            &["gist"][..],
+            TagCase::Ignored,
+            &[("star", "stars"), ("gist", "gists")][..],
+        ),
+        (
+            &["Star", "gist"],
+            TagCase::Ignored,
+            &[("star", "stars and gists"), ("gist", "gists")],
+        ),
+        (
+            &["Star"],
+            TagCase::Exact,
+            &[("star", "stars"), ("Star", "gists")],
+        ),
+    ] {
+        let markers = super::super::markers(&config(&["star"], gist_tags), tag_case);
+        let markers: Vec<_> = markers
+            .iter()
+            .map(|(tag, what)| (tag.as_str(), *what))
+            .collect();
+        assert_eq!(markers, wanted, "{gist_tags:?} {tag_case:?}");
+    }
+}
+
 #[test]
 fn gist_configs_keep_one_config_per_marker_set_the_clients_first() {
     let mut own = config(&["github-star"], &["github-star", "github-gist"]);
@@ -53,7 +98,7 @@ fn gist_configs_keep_one_config_per_marker_set_the_clients_first() {
     other.gists.tags = strings(&["github-star", "github-gist", "extra"]);
     let work = config(&["work-star"], &["work-star", "github-gist"]);
     let off = config(&["x"], &[""]);
-    let kept: Vec<String> = gist_configs(&own, &[other, off, work])
+    let kept: Vec<String> = gist_configs(&own, &[other, off, work], TagCase::Exact)
         .into_iter()
         .map(|marked| marked.config.lang_prefix)
         .collect();
@@ -73,12 +118,12 @@ fn two_default_accounts_each_own_only_their_gists() {
         Some(&work_account),
         &crate::config::GitHubDefaults::default(),
     );
-    let configs = gist_configs(&home, &[home.clone(), work]);
+    let configs = gist_configs(&home, &[home.clone(), work], TagCase::Exact);
     let owners = |tags: &[&str]| -> Vec<Vec<String>> {
         let tags = Tags::from(strings(tags));
         configs
             .iter()
-            .filter(|marked| marked.syncs(&tags))
+            .filter(|marked| marked.syncs(&tags, TagCase::Exact))
             .map(|marked| marked.config.tags.clone())
             .collect()
     };
@@ -175,7 +220,12 @@ fn a_synced_gists_tags_are_refreshed_by_each_config() {
         "author:github:old",
         "x",
     ]);
-    let mut refreshed = refresh_tags(existing.into(), &gist(None), &[&home, &work]);
+    let mut refreshed = refresh_tags(
+        existing.into(),
+        &gist(None),
+        &[&home, &work],
+        TagCase::Exact,
+    );
     refreshed.sort();
     assert_eq!(
         refreshed,
@@ -215,7 +265,8 @@ async fn neither_pass_plans_the_others_bookmarks() {
     let gist_pass = GistCleanupPass {
         client: &client,
         starred: std::collections::HashMap::new(),
-        configs: gist_configs(&client.config, &[]),
+        configs: gist_configs(&client.config, &[], TagCase::Exact),
+        tag_case: TagCase::Exact,
         html_quotes: HashSet::new(),
     };
     let (plan, waits) = crate::http::recording_waits(gist_pass.plan(&star)).await;
@@ -226,6 +277,7 @@ async fn neither_pass_plans_the_others_bookmarks() {
         client: &client,
         star_dates: std::collections::HashMap::new(),
         star_configs: super::super::star_configs(&client.config, &[]),
+        tag_case: TagCase::Exact,
         html_quotes: HashSet::new(),
     };
     let (plan, waits) = crate::http::recording_waits(repo_pass.plan(&synced_gist)).await;

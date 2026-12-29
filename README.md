@@ -885,7 +885,7 @@ bookmark's date is left alone.
 
   ```console
   $ saved-bookmark-sync config check saved-bookmark-sync.toml
-  saved-bookmark-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s))
+  saved-bookmark-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s); 1 pinboard, 0 linkding destination(s))
   $ saved-bookmark-sync config check typo.toml
   ERROR parsing config: line 3, column 1: unknown field `tokn`, expected one of `token`, …
   ```

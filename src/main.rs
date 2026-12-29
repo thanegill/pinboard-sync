@@ -184,10 +184,12 @@ fn read_config(path: &Path) -> Result<Config> {
 
 fn account_counts(config: &Config) -> String {
     format!(
-        "{} reddit, {} github, {} hackernews account(s)",
+        "{} reddit, {} github, {} hackernews account(s); {} pinboard, {} linkding destination(s)",
         config.reddit.len(),
         config.github.len(),
-        config.hackernews.len()
+        config.hackernews.len(),
+        config.pinboard.len(),
+        config.linkding.len()
     )
 }
 
@@ -334,11 +336,16 @@ mod tests {
     }
 
     #[test]
-    fn config_check_reports_ok_with_the_account_counts() {
-        let summary = check_config_text("[[hackernews]]\nusername = \"example\"\n").unwrap();
+    fn config_check_reports_ok_with_the_account_and_destination_counts() {
+        let summary = check_config_text(
+            "[[hackernews]]\nusername = \"example\"\n[[pinboard]]\n[[pinboard]]\nname = \"b\"\n\
+             [[linkding]]\nurl = \"https://links.example.com\"\n",
+        )
+        .unwrap();
         assert!(
             summary.ends_with(
-                "saved-bookmark-sync.toml: OK (0 reddit, 0 github, 1 hackernews account(s))"
+                "saved-bookmark-sync.toml: OK (0 reddit, 0 github, 1 hackernews account(s); \
+                 2 pinboard, 1 linkding destination(s))"
             ),
             "{summary}"
         );

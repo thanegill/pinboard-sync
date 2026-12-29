@@ -64,6 +64,8 @@ All notable changes to this project are documented here. The format is based on
 - A failed run's last line names the accounts and destinations.
 - An account with no name is `github`, no longer `github[default]`, in the log and in the
   `failed` list of a backup's manifest.
+- `config check`, and the log line for a loaded config, also count the `[[pinboard]]` and
+  `[[linkding]]` entries.
 - `doctor` prints `github[work]`, no longer `github [work]`.
 
 ### Removed

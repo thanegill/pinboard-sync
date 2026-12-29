@@ -227,7 +227,9 @@ token_file = "/run/secrets/linkding-token"
 ```
 
 Once an entry is in the config, `sync` writes to it beside every `[[pinboard]]` one, and
-the first run fills it with everything the sources list. To try it on its own first, use
+the first run fills it with everything the sources list. If you want your Pinboard bookmarks
+in it, start with [the guide below](#moving-from-pinboard-to-linkding) before you add the
+entry. To see what `sync` alone would write, stop the scheduled runs, add the entry, and run
 `sync --all --destination linkding --dry-run`.
 
 - **A bookmark linkding already has is left alone**, archived ones included. linkding
@@ -263,27 +265,47 @@ stay in use until you have checked the result. It goes in this direction only.
 Pinboard asks to be read in full at most once every five minutes, and most of these steps
 do. One started too soon can fail before it writes anything; wait and run it again.
 
-1. Back up both: `saved-bookmark-sync backup --all`.
-2. Stop scheduled runs, and don't save anything in linkding until step 7. linkding replaces
-   a bookmark that something else saves at the same moment, as [above](#syncing-to-linkding).
+With the NixOS module, see [On NixOS](#on-nixos) for how to do steps 1 and 2 and run the
+commands.
+
+1. Stop the scheduled `sync` and `cleanup` runs before you add the `[[linkding]]` entry. An
+   import leaves alone what `sync` has already written to linkding, so that would stay
+   without the titles, notes and tags you gave it on Pinboard. If one has already run, see "If
+   `sync` filled linkding first" below. Don't save anything in linkding until step 7 either:
+   it replaces a bookmark that something else saves at the same moment, as
+   [above](#syncing-to-linkding).
+2. Add the entry, and back up both to a directory of its own:
+
+   ```sh
+   saved-bookmark-sync backup --all --out ~/bookmarks-before-import
+   ```
+
+   Keep this copy, and don't back up to that directory again, which would replace it.
 3. Check two settings in linkding. With its Internet Archive setting on, it asks for a
    snapshot of every imported page. With sharing on, public bookmarks are visible at once.
 4. Clean up both, so that they spell URLs alike. A bookmark that can't get its new URL
    because another has it stays under the old one, and the import copies both. To import
    fewer of these, [merge them](#duplicates) first, which deletes all but one of each it can
-   merge. See which would go:
+   merge. See what would change:
 
    ```sh
    saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
    ```
 
-   Read the `absorb` lines, then:
+   Read the `absorb` lines, one for each bookmark a merge would delete, and the `title` ones:
+   a bookmark at a Hacker News item's URL gets that item's title, even over one you wrote.
+   Only the new title is shown; the old one is in the backup from step 2. Then:
 
    ```sh
    saved-bookmark-sync cleanup --all --merge-duplicates
    ```
 
-   To keep them all, run `saved-bookmark-sync cleanup --all` instead.
+   To keep all duplicates, use `--merge-duplicates=false` in both commands, as
+   `merge_duplicates` in the config can turn merging on.
+
+   Put back the titles you want before step 5. One stays if the `url` line moved its bookmark
+   to the article. On a bookmark still at Hacker News, such as an Ask HN post or a comment, the
+   next `cleanup` would replace it again, so add it to the note instead, which `cleanup` keeps.
 5. See what the import would do, and change [the mapping](#choosing-what-goes-where) until
    it is right, as a later import doesn't change what an earlier one wrote:
 
@@ -304,16 +326,30 @@ do. One started too soon can fail before it writes anything; wait and run it aga
    bookmarks can't be told from a smaller account.
 
    Then deal with each bookmark named as failed, left out or different, and run both again
-   until you are content with what is left. Once `sync` runs again, it may write a missing
-   one itself, without what you had changed on Pinboard.
+   until you are content with what is left. One left out has, to linkding, the same URL as
+   another. Its title, note and tags aren't copied, though the run exits 0, so copy what you
+   want of them by hand. Once `sync` runs again, it may write a missing one itself, without
+   what you had changed on Pinboard.
+
+   Also open a few long or hand-written notes in linkding. It shows its notes as Markdown, so
+   characters such as `*` and `#` can change how they look.
 7. Start the scheduled runs again. `sync` and `cleanup` now treat the imported bookmarks as
    they did on Pinboard.
 8. When you no longer need Pinboard, stop the scheduled runs again and save nothing in
    linkding meanwhile: an import would replace a bookmark a run saves there after the import
-   has listed what linkding holds. Run both commands of step 6 once more, for what was saved
-   on Pinboard since, and then `backup --all`. Remove the `[[pinboard]]` entry, and start the
-   runs again. Without the entry, `sync`, `cleanup` and `backup` leave Pinboard alone, and
-   nothing is deleted there.
+   has listed what linkding holds.
+
+   One more import copies what was saved on Pinboard since. It also brings back every bookmark
+   that was deleted in linkding, or merged into another there, and that Pinboard still has, as
+   the tool keeps no record of those. So do the dry run of step 5 first, and delete on
+   Pinboard too what you don't want back. Then run both commands of step 6, and
+   `backup --all` with another new directory as `--out`.
+
+   What you edited on Pinboard since, on a bookmark linkding already has, isn't copied. The
+   log names it as different, unless you only removed a tag. Copy by hand what you want.
+
+   Remove the `[[pinboard]]` entry, and start the runs again. Without the entry, `sync`,
+   `cleanup` and `backup` leave Pinboard alone, and nothing is deleted there.
 
 An import makes one request for each bookmark. 3,000 took 15 seconds with linkding on the
 same computer, and about 7,800 took 7 minutes on a busy server; over a network, add the time
@@ -325,14 +361,19 @@ of a new connection for each.
   differs, with the fields, so you can decide which side is right. It compares with what
   the mapping in use would write, so after you change the mapping and run it again, only
   bookmarks still missing follow the new one, and the others show as different.
+- **If `sync` filled linkding first**, stop the scheduled runs and follow the steps up to the
+  dry run of step 5, so that there is a backup and both sides spell URLs alike. Its log names
+  the bookmarks that differ, but not which side is newer. Delete in linkding those you want as
+  they are on Pinboard, keep those you edited in linkding, and go on with step 6. A deleted
+  one loses what only linkding has: your edits, extra tags, whether it is archived, the text
+  field (`notes` or `description`) not imported to, and its saved page copies and uploaded
+  files, which the backup doesn't have.
 - **Different dates** are likely on every bookmark an earlier `sync` wrote to both, as it
   dates one when it writes it, unless `use_post_date` is on. Those that differ in nothing
   else that is compared are counted in one line, and named each with `-v`. If Pinboard's
-  date matters to you, delete the bookmark in linkding and import again. That loses what
-  only linkding has, including what an import doesn't compare: whether it is archived, extra
-  tags, and the text field (`notes` or `description`) not imported to.
-- **Running it again is safe.** It keeps no state: it reads both sides and writes what is
-  still missing, oldest first. That is also how to go on after an interruption.
+  date matters to you, delete the bookmark in linkding and import again, with the same loss.
+- **After an interruption**, run it again. It keeps no state: it reads both sides and writes
+  what is still missing, oldest first.
 - **Notes** are written as `sync` writes them, in `quote_style`, so `cleanup` still knows
   its own. Your own notes keep their text. One with several quotes, or text right beside a
   quote, keeps its `<blockquote>`, which linkding renders too. A note `sync` had cut to fit
@@ -340,8 +381,9 @@ of a new connection for each.
 - **What can't be stored** is named, and fails the run: see the limits under
   [Syncing to linkding](#syncing-to-linkding). Two Pinboard URLs that are one to linkding,
   such as with and without a trailing slash, become one bookmark: the older is imported and
-  the other named. An entry whose URL can't be read is named too, and counts as failed. A dry
-  run finds all of these but an address linkding itself thinks invalid.
+  the other named, which doesn't fail the run. An entry whose URL can't be read is named too,
+  and counts as failed. A dry run finds all of these but an address linkding itself thinks
+  invalid.
 - **A tag over 64 characters** is cut to its first 64, and the log names it and the bookmark,
   in a dry run too. To choose a shorter name instead, use `rename_tags` before you import.
 - **Duplicates** that `cleanup` left alone on Pinboard are imported each under its own URL,
@@ -411,6 +453,65 @@ saved-bookmark-sync import --from pinboard --to linkding --dry-run \
   Found`, as the title, and fills in the description as well. To refresh some bookmarks
   afterwards, select them in linkding and use "Refresh from website", which has the same
   effects.
+
+#### On NixOS
+
+The [module](#running-as-a-nixos-service) doesn't put the command on `PATH`, and the config it
+generates names copies of your secrets that exist only while its service runs. So for the
+guide's commands, install the command and write a config of your own.
+
+For steps 1 and 2, turn both timers off in the rebuild that adds the entry, or in an earlier
+one. Stopping them with `systemctl stop` lasts only until a rebuild or a reboot. The backup
+timer can stay on, as it only reads.
+
+```nix
+services.saved-bookmark-sync = {
+  sync.enable = false;
+  cleanup.enable = false;
+  settings.linkding = [
+    {
+      url = "https://links.example.com";
+      token_file = config.sops.secrets.linkding-token.path;
+    }
+  ];
+};
+# The same version as the service runs.
+environment.systemPackages = [ config.services.saved-bookmark-sync.package ];
+```
+
+Then, in a root shell (`sudo -i`), create a config only root can read, and open it:
+
+```sh
+install -m 600 /dev/null /root/saved-bookmark-sync.toml
+$EDITOR /root/saved-bookmark-sync.toml
+```
+
+Write everything in `settings` there as [TOML](#config-file), the source accounts included, as
+`cleanup --all` and `backup --all` use them. Leave out accounts with `enable = false`, and the
+`enable` key itself. Give each `*_file` its original path, such as
+`/run/secrets/pinboard-token`, never the secret itself.
+
+Check the file, and run each command of the guide in the root shell with it:
+
+```sh
+saved-bookmark-sync config check /root/saved-bookmark-sync.toml
+saved-bookmark-sync --config /root/saved-bookmark-sync.toml import --from pinboard --to linkding --dry-run
+```
+
+The check doesn't notice a setting you left out, such as `tags` or `reddit_domain`, and
+`cleanup` then goes by the default. So look for unexpected changes in the dry run of step 4.
+
+If `settings` has `*_env` keys, keep them, and have systemd read your `environmentFile` for
+each command, as it does for the service. That keeps the values out of the shell's history:
+
+```sh
+systemd-run --pty --pipe --wait --property=EnvironmentFile=/run/secrets/saved-bookmark-sync-env \
+  saved-bookmark-sync --config /root/saved-bookmark-sync.toml import --from pinboard --to linkding --dry-run
+```
+
+In step 7, copy to `settings` what you changed in the file, and turn the timers back on in a
+rebuild. For step 8, turn them off again the same way, and first bring the file up to date
+with `settings`. Delete it after step 8.
 
 ## What `cleanup` does
 
@@ -836,7 +937,8 @@ the state directory is under the 0700 `/var/lib/private`, so fetch it with a roo
 
 systemd reads each account's `*_file` as root and hands the unit a private copy
 (`LoadCredential`), so a root-only secret works, and its value stays out of the store and
-the unit's environment. A file that doesn't exist fails the unit before it starts.
+the unit's environment. A file that doesn't exist fails the unit before it starts. To run a
+command by hand, see [On NixOS](#on-nixos).
 
 With one env file for every secret, set `environmentFile` to its path and name each
 variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The

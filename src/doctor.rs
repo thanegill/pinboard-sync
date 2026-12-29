@@ -22,6 +22,10 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
     if config.means_pinboard() {
         failed += check_pinboard(config).await;
     }
+    if let Err(e) = Destination::check_linkding_users_differ(config) {
+        outln!("✗ linkding — {e:#}");
+        failed += 1;
+    }
     for entry in &config.linkding {
         let label = entry.label();
         let count = async {
@@ -151,5 +155,22 @@ mod tests {
             "{printed}"
         );
         assert!(!printed.contains("pinboard"), "{printed}");
+    }
+
+    /// `sync` and `cleanup` refuse such a config.
+    #[tokio::test]
+    async fn doctor_fails_two_linkding_entries_for_one_user() {
+        // No request is made with a token a header can't hold.
+        let entry = "url = \"http://127.0.0.1:1\"\ntoken = \"\\u0001\"\n";
+        let config = Config::parse(&format!(
+            "[[linkding]]\n{entry}[[linkding]]\nname = \"b\"\n{entry}"
+        ))
+        .unwrap();
+        let (result, printed) = capturing_stdout(run_doctor(&config)).await;
+        assert_eq!(result.unwrap_err().to_string(), "3 check(s) failed");
+        assert!(
+            printed.starts_with("✗ linkding — linkding and linkding[b] have the same linkding"),
+            "{printed}"
+        );
     }
 }

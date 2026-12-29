@@ -316,7 +316,8 @@ do. One started too soon can fail before it writes anything; wait and run it aga
    nothing is deleted there.
 
 An import makes one request for each bookmark. 3,000 took 15 seconds with linkding on the
-same computer; over a network, add the time of a new connection for each.
+same computer, and about 7,800 took 7 minutes on a busy server; over a network, add the time
+of a new connection for each.
 
 - **What goes where** is in [the table below](#choosing-what-goes-where). The config's
   `public`, `toread`, `limit` and date settings are for `sync` and don't apply.

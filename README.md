@@ -263,8 +263,8 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
 or not `sync` has already written some there. It changes nothing on Pinboard, so both can
 stay in use until you have checked the result. It goes in this direction only.
 
-Pinboard asks to be read in full at most once every five minutes, and most of these steps
-do. One started too soon can fail before it writes anything; wait and run it again.
+Most of these steps read all of Pinboard, which it allows once every five minutes. One started
+too soon waits, up to five minutes, and says so.
 
 With the NixOS module, see [On NixOS](#on-nixos) for how to do steps 1 and 2 and run the
 commands.
@@ -800,7 +800,8 @@ notes Pinboard stores cut.
 (when one is configured) and every configured account, by fetching each source. It
 prints a ✓ or ✗ line per check and exits non-zero if any failed. It checks only the
 accounts in the config, so an account given only by flags isn't checked. With
-`[[linkding]]` entries and no `[[pinboard]]` one, it leaves Pinboard out.
+`[[linkding]]` entries and no `[[pinboard]]` one, it leaves Pinboard out. Right after another
+run it can wait up to five minutes for Pinboard, and says so.
 
 ## Config file
 
@@ -997,6 +998,9 @@ needs a package providing `bin/sh` on each unit's `path`.
   The run exits 0 with one warning saying how many bookmarks took each path. It fails if
   the listing can't be read or no username is set, and a refused cookie still fires the
   hook.
+- **"Pinboard lists the bookmarks once in five minutes"**: a run that starts too soon after
+  another waits up to that long and goes on. If Pinboard still refuses then, or asks for a
+  longer wait, the run fails.
 - **GitHub SSO or blocked-repo warnings**: the repo gets only its URL fix. For SSO,
   authorize the token for that organization.
 - **A refused cleanup rewrite** leaves the bookmark and its duplicate as they are, for

@@ -1102,6 +1102,80 @@ async fn all_keeps_bookmark_with_unparseable_time() {
     assert_eq!(all[1].timestamp, crate::timefmt::from_unix(1_577_836_800));
 }
 
+/// Pinboard lists an account once in five minutes. Each case is what the 429s carry as
+/// `Retry-After` before the list comes, if it does, and the waits wanted.
+#[tokio::test]
+async fn a_refused_listing_is_waited_for_up_to_five_minutes() {
+    let (listed, refused) = (true, false);
+    for (asked, comes, wanted) in [
+        (&[None][..], listed, &[300][..]),
+        (&[Some(300)], listed, &[300]),
+        (&[Some(90), Some(200)], listed, &[90, 200]),
+        (&[Some(0), None], listed, &[30, 270]),
+        (&[None, None], refused, &[300]),
+        (&[Some(200), Some(101)], refused, &[200]),
+        (&[Some(301)], refused, &[]),
+    ] {
+        let server = MockServer::start().await;
+        for asked in asked {
+            let mut answer = ResponseTemplate::new(429);
+            if let Some(seconds) = asked {
+                answer = answer.insert_header("Retry-After", seconds.to_string());
+            }
+            Mock::given(path("/posts/all"))
+                .respond_with(answer)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(path("/posts/all"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .expect(u64::from(comes))
+            .mount(&server)
+            .await;
+
+        let pinboard = client(&server);
+        let run = crate::http::recording_waits(pinboard.all());
+        let ((result, waits), logs) = capturing_logs(run).await;
+
+        let waits: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(waits, wanted, "{asked:?}");
+        for seconds in wanted {
+            let named = format!("trying again in {seconds} seconds");
+            assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+        }
+        assert_eq!(result.is_ok(), comes, "{asked:?}: {result:?}");
+        if let Err(error) = result {
+            assert!(error.to_string().contains("429"), "{error}");
+        }
+    }
+}
+
+/// Only a refused listing is worth minutes.
+#[tokio::test]
+async fn any_other_failure_keeps_the_short_waits() {
+    for (status, failing) in [(503, "/posts/all"), (429, "/posts/delete")] {
+        let server = MockServer::start().await;
+        Mock::given(path(failing))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "60"))
+            .expect(5)
+            .mount(&server)
+            .await;
+        let pinboard = client(&server);
+        let run = async {
+            if failing == "/posts/all" {
+                pinboard.all().await.map(drop)
+            } else {
+                pinboard.delete(&post().url).await
+            }
+        };
+        let (result, waits) = crate::http::recording_waits(run).await;
+        result.unwrap_err();
+        assert_eq!(waits, [3, 6, 9, 12].map(Duration::from_secs), "{failing}");
+    }
+}
+
 #[tokio::test]
 async fn export_all_returns_body_verbatim() {
     let server = MockServer::start().await;
@@ -1129,7 +1203,7 @@ async fn dump_hits_posts_all_exactly_once() {
     Mock::given(method("GET"))
         .and(path("/posts/all"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
-        // `posts/all` allows one call per five minutes; a second would fail the target.
+        // `posts/all` allows one call per five minutes; a second would wait that long.
         .expect(1)
         .mount(&server)
         .await;

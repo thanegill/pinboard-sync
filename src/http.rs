@@ -381,7 +381,7 @@ pub async fn recording_waits<T>(fut: impl Future<Output = T>) -> (T, Vec<Duratio
 
 /// The wait a `Retry-After` header asks for, as of `now`: delta-seconds, or an HTTP-date
 /// (one already past is no wait). `None` when the header is absent or unparseable.
-fn retry_after(headers: &reqwest::header::HeaderMap, now: OffsetDateTime) -> Option<Duration> {
+pub fn retry_after(headers: &reqwest::header::HeaderMap, now: OffsetDateTime) -> Option<Duration> {
     let value = headers
         .get(reqwest::header::RETRY_AFTER)?
         .to_str()

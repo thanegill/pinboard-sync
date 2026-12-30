@@ -68,6 +68,8 @@ with no credential.
 - A failed run's last line names the accounts and destinations.
 - An account with no name is `github`, no longer `github[default]`, in the log and in the
   `failed` list of a backup's manifest.
+- When Pinboard refuses to list an account, as it does within five minutes of the last time,
+  a run waits up to five minutes and goes on. It gave up after 30 seconds.
 - `config check`, and the log line for a loaded config, also count the `[[pinboard]]` and
   `[[linkding]]` entries.
 - A config error about a value names its key as well as its line.

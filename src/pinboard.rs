@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, info, warn};
+use reqwest::StatusCode;
 use serde::Deserialize;
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
@@ -15,8 +17,8 @@ use crate::bookmark::{
     UpdateOutcome,
 };
 use crate::http::{
-    answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
-    REDACTED, USER_AGENT,
+    answered_a_retry, backoff_if_transient, client_builder, error_with_body, redact, retry_after,
+    LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
 };
 use crate::source::SourceError;
 use crate::tags::Tags;
@@ -25,6 +27,11 @@ const PINBOARD_BASE: &str = "https://api.pinboard.in/v1";
 
 /// The wait between writes, a 414's retry included (Pinboard asks for ~3s between calls).
 pub const RATE_LIMIT: Duration = Duration::from_secs(3);
+/// Pinboard answers `posts/all` once in this time, and refuses it with a 429 until then.
+const POSTS_ALL_INTERVAL: Duration = Duration::from_mins(5);
+/// The least wait before asking for a refused `posts/all` again, however soon Pinboard's
+/// `Retry-After` allows it.
+const POSTS_ALL_MIN_WAIT: Duration = Duration::from_secs(30);
 /// 5 tries, each retry waiting at least the ~3s Pinboard asks for.
 const BACKOFF: LinearBackoff = LinearBackoff::new(5, RATE_LIMIT);
 
@@ -331,7 +338,7 @@ impl PinboardClient {
                 .send(&endpoint, || self.http.get(&endpoint).query(&params))
                 .await?;
 
-            if resp.status() == reqwest::StatusCode::URI_TOO_LONG {
+            if resp.status() == StatusCode::URI_TOO_LONG {
                 match (purpose, halved(budget)) {
                     (Purpose::Update | Purpose::Move, _) => {
                         debug!(
@@ -510,14 +517,39 @@ impl PinboardClient {
         }
     }
 
-    /// GET `posts/all`; `meta = "yes"` adds each entry's `meta`/`hash`.
+    /// GET `posts/all`; `meta = "yes"` adds each entry's `meta`/`hash`. A 429 is waited out
+    /// for up to [`POSTS_ALL_INTERVAL`] in all, unless its `Retry-After` is longer.
     async fn get_posts_all(&self, meta: &str) -> Result<reqwest::Response> {
         let params = [
             ("auth_token", self.auth_token.as_str()),
             ("format", "json"),
             ("meta", meta),
         ];
-        self.get_with_backoff(&self.url("posts/all"), &params).await
+        let endpoint = self.url("posts/all");
+        let but_429 = |resp: &reqwest::Response| match resp.status() {
+            StatusCode::TOO_MANY_REQUESTS => Verdict::Done,
+            _ => backoff_if_transient(resp),
+        };
+        let mut patience = POSTS_ALL_INTERVAL;
+        loop {
+            let get = || self.http.get(&endpoint).query(&params);
+            let resp = self.http.send_with(&endpoint, but_429, get).await?;
+            if resp.status().is_success() {
+                return Ok(resp);
+            }
+            let asked = retry_after(resp.headers(), OffsetDateTime::now_utc());
+            let wait = asked.unwrap_or(patience).max(POSTS_ALL_MIN_WAIT);
+            if resp.status() != StatusCode::TOO_MANY_REQUESTS || wait > patience {
+                return Err(self.status_error(&endpoint, resp).await);
+            }
+            info!(
+                "Pinboard lists the bookmarks once in five minutes and refuses to do it yet (429); \
+                 trying again in {} seconds",
+                wait.as_secs()
+            );
+            crate::http::sleep(wait).await;
+            patience -= wait;
+        }
     }
 
     /// GET a Pinboard endpoint, failing on a non-success final status.
@@ -585,7 +617,7 @@ impl PinboardClient {
 
 impl BackupSource for PinboardClient {
     /// One `posts/all` call feeds both halves, so they describe one instant: the endpoint
-    /// allows one call per five minutes, so a second would 429 and fail the target.
+    /// allows one call per five minutes, so a second would wait that long.
     async fn dump(&self) -> Result<BackupDump, SourceError> {
         let body = self.export_all().await?;
         // Not `?`: a shape break (a renamed `href`) is when the raw half is most needed.

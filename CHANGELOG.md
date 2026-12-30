@@ -153,6 +153,8 @@ with no credential.
   `HN: story by <user>` over it.
 - `cleanup hackernews` leaves a link to a comment within a discussion page alone, such as
   `item?id=42#101`. It moved the bookmark to the story's article.
+- `doctor` fails for a backup directory that is something else, such as a file, or that
+  `backup` couldn't create.
 
 ## [0.7.0] - 2026-11-11
 

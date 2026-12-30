@@ -401,11 +401,17 @@ impl From<&BackupFile> for ManifestEntry {
     }
 }
 
-/// Fail before the fetch when the snapshot directory's parent is missing, so a bad path
-/// doesn't spend a rate-limited run.
+/// Fail before the fetch when `dir` is something else or its parent is missing, so a bad
+/// path doesn't spend a rate-limited run.
 pub fn check_backup_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
+    }
+    if dir.symlink_metadata().is_ok() {
+        bail!(
+            "backup directory {} exists but is not a directory",
+            dir.display()
+        );
     }
     match dir.parent() {
         Some(parent) if parent.as_os_str().is_empty() || parent.is_dir() => Ok(()),
@@ -419,21 +425,29 @@ pub fn check_backup_dir(dir: &Path) -> Result<()> {
 }
 
 /// Whether a snapshot could be written to `dir`, for `doctor`: a file is created and
-/// removed, since permission bits get `DynamicUser`, ACLs and read-only mounts wrong.
+/// removed, since permission bits get `DynamicUser`, ACLs and read-only mounts wrong. For a
+/// `dir` that `backup` has yet to create, that is in its parent.
 ///
 /// It creates no directory: `mkdir -p` would pass a typo'd path, and as root would leave a
 /// real `/var/lib/saved-bookmark-sync` where systemd manages a symlink into
 /// `/var/lib/private`.
 pub fn probe_writable(dir: &Path) -> Result<DirProbe> {
-    if !dir.is_dir() {
-        // `backup` creates it; only the parent must exist, which catches a typo'd path.
-        check_backup_dir(dir)?;
-        return Ok(DirProbe::WillBeCreated);
+    if dir.is_dir() {
+        probe_file_in(dir)?;
+        return Ok(DirProbe::Writable);
     }
+    check_backup_dir(dir)?;
+    let parent = dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    probe_file_in(parent).context("it cannot be created")?;
+    Ok(DirProbe::WillBeCreated)
+}
+
+fn probe_file_in(dir: &Path) -> Result<()> {
     let (tmp, _file) = create_backup_tmp(dir, "doctor")?;
-    std::fs::remove_file(&tmp)
-        .with_context(|| format!("removing the probe file {}", tmp.display()))?;
-    Ok(DirProbe::Writable)
+    std::fs::remove_file(&tmp).with_context(|| format!("removing the probe file {}", tmp.display()))
 }
 
 /// The outcome of [`probe_writable`]. A directory not yet created is no error: `backup` may

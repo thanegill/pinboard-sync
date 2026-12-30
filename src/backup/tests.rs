@@ -846,6 +846,38 @@ fn probe_creates_nothing_and_reports_a_missing_directory() {
 }
 
 #[test]
+fn a_directory_path_that_is_something_else_is_refused() {
+    let scratch = scratch_dir("backup-not-a-dir");
+    let file = scratch.path().join("file");
+    std::fs::write(&file, "in the way").unwrap();
+    let dangling = scratch.path().join("dangling");
+    std::os::unix::fs::symlink(scratch.path().join("gone"), &dangling).unwrap();
+
+    for path in [file, dangling] {
+        for result in [check_backup_dir(&path), probe_writable(&path).map(drop)] {
+            let err = result.unwrap_err();
+            assert!(format!("{err:#}").contains("is not a directory"), "{err:#}");
+        }
+    }
+}
+
+#[test]
+fn probe_refuses_a_directory_its_parent_would_not_let_backup_create() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_dir("backup-probe-parent");
+    let parent = scratch.path().join("read-only");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o500)).unwrap();
+    let probed = probe_writable(&parent.join("backup"));
+    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o700)).unwrap();
+
+    let err = probed.unwrap_err();
+    assert!(format!("{err:#}").contains("cannot be created"), "{err:#}");
+    scratch.close().unwrap();
+}
+
+#[test]
 fn a_non_array_json_body_may_not_replace_a_snapshot() {
     let bad = BackupFile {
         path: "raw/pinboard.json".into(),

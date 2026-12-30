@@ -615,8 +615,6 @@ names), one of them has to go. By default none does:
 - When several would move to a URL nothing has, one moves and the others are left. The next
   `sync` finds the one that moved, so it doesn't add another.
 - One that would move to the URL of a bookmark left alone stays too.
-- Two that would swap URLs, or more in a ring, are refused and stay, unless one of them is
-  left alone for another reason.
 
 Each run logs them, `--dry-run` lists them too, and the run doesn't fail:
 
@@ -636,6 +634,11 @@ is then deleted**, and when the merge adds nothing, that delete is all it does. 
 ```sh
 saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
 ```
+
+Merging or not, bookmarks that would swap URLs, as after two repos swapped names, or move
+in a longer ring, are refused and stay, and so is any that would merge into one of them,
+or that waits for one that stays. Every run names them. One would have to be written over
+another, which a failed write would lose.
 
 With merging off:
 

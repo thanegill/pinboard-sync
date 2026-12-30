@@ -67,13 +67,14 @@ decided; its doc gives the majority rule and why.
 **A target whose occupant moves away is safe only through all three of `write_order`, the
 `propagate_refusals` fixpoint, and the write loop marking a failed move's URL occupied and
 re-closing that fixpoint.** Each has its own test; drop one and the others no longer protect
-the record left behind. A cycle of moves has no safe order (`write_order`).
+the record left behind. A ring of moves has no safe order, so it is refused, merging or not
+(`HoldBacks::refuse_rings`).
 
-**With merging off, the default, `cleanup` deletes only the old copy of a bookmark it moved,
-and writes over none but the one it is changing.** So whatever a merge would absorb is left
-alone before the fixpoint (`HoldBacks::leave_duplicates_alone`), no write goes to a URL whose
-bookmark is still there (`may_write_over`), which refuses a cycle, and a move is sent so that
-one saved at its target meanwhile stays (`BookmarkStore::apply_move`). A new way to delete or
+**With merging off, the default, `cleanup` deletes only the old copy of a bookmark it
+moved, and writes over none but the one it is changing.** So whatever a merge would absorb
+is left alone before the fixpoint (`HoldBacks::leave_duplicates_alone`), no write goes to
+a URL whose bookmark is still there (`may_write_over`), and a move is sent so that one
+saved at its target meanwhile stays (`BookmarkStore::apply_move`). A new way to delete or
 overwrite must ask `AccountState::on_duplicate`; the property test
 `no_bookmark_is_lost_or_written_over` holds the driver to it. A bookmark whose whole note
 Pinboard can't take is left alone, merging or not (`note_cuts`).

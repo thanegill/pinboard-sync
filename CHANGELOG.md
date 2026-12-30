@@ -93,6 +93,8 @@ with no credential.
   fence of a code block, when it merges that bookmark into another.
 - `cleanup` no longer writes over or deletes the wrong one of two Pinboard bookmarks whose
   URLs differ only in spelling, such as `/é/` and `/%C3%A9/`: it leaves both alone.
+- `cleanup` leaves bookmarks that would move onto each other's URLs, such as two repos that
+  swapped names, where they are and names them. One was lost if a write failed midway.
 - `cleanup github` keeps a note `sync` wrote as it is once you add words after its homepage
   or its list of files. It replaced the note, words and all.
 - `cleanup` changes a Pinboard bookmark under the spelling it was saved with, such as

@@ -28,8 +28,8 @@
 //! re-closes it over the groups not yet written, so that is the one case where order shows.
 //! Groups are written in [`write_order`], each after the group moving its target's occupant
 //! away, so a failed move is protected before anything lands on the record it left behind.
-//! A cycle of moves, such as a swap, has no such order, so it is refused where nothing may
-//! be written over ([`may_write_over`]). The dry-run lines and tallies go into a
+//! A ring of moves, such as a swap, has no such order, so it is refused before any write
+//! ([`HoldBacks::refuse_rings`]). The dry-run lines and tallies go into a
 //! [`PassOutcome`], and [`PassOutcome::into_result`] decides whether the run failed.
 
 use std::collections::{HashMap, HashSet};
@@ -123,10 +123,10 @@ pub struct PassOutcome {
     pub preview: Vec<String>,
     /// Rewrites declined, reported though not a failure: a target that must not be written
     /// ([`Refusal`]), or a plan held back over visibility, a cut note or a write too long
-    /// to send. It counts abandoned writes, none twice: one per untouchable group, unless a
-    /// cycle of moves wrote over a member (a failed write), and one per held-back plan,
-    /// unless its group is refused whole. A write refused as too long, up front
-    /// ([`BookmarkStore::can_write`]) or when sent, adds one besides its held-back plans.
+    /// to send. It counts abandoned writes, none twice: one per untouchable group, and one
+    /// per held-back plan, unless its group is refused whole. A write refused as too long, up
+    /// front ([`BookmarkStore::can_write`]) or when sent, adds one besides its held-back
+    /// plans.
     pub refused: usize,
     /// Bookmarks left alone since merging is off and another has, or gets, the URL they would
     /// move to. Neither a refusal nor a failure: it is what was asked for.
@@ -139,8 +139,7 @@ pub struct PassOutcome {
     /// Bookmarks not merged since the store didn't say whether that would lose something
     /// ([`BookmarkStore::absorb_objection`]).
     pub unchecked: usize,
-    /// Bookmarks whose write to the store failed, or whose record a cycle of moves wrote
-    /// over before their own move could land.
+    /// Bookmarks whose write to the store failed.
     pub write_failed: usize,
     /// The store failed until it was sent nothing more ([`BookmarkStore::has_given_up`]), so
     /// what was left of the pass is not written.
@@ -159,6 +158,8 @@ enum Refusal {
     /// The target holds several bookmarks ([`AccountState::is_held_twice`]), and a write there
     /// could reach any of them.
     HeldTwice,
+    /// The target and the bookmark there are in a ring of moves ([`HoldBacks::refuse_rings`]).
+    InRing,
     /// The target holds a bookmark whose own rewrite was refused, so it never moved. A plan
     /// held back over visibility or a cut note lands here too: its reason is logged where
     /// it was refused, and the next group needs to know only that the URL is still taken.
@@ -183,6 +184,10 @@ impl std::fmt::Display for Refusal {
         let reason = match self {
             Self::Unreadable => "occupied by a bookmark this pass could not read",
             Self::HeldTwice => "occupied by several bookmarks, spelled differently",
+            Self::InRing => {
+                "it is in a ring of bookmarks that would each move to the next one's URL, and \
+                 one failed write there would lose a bookmark"
+            }
             Self::OccupiedByRefused => "occupied by a rewrite that was itself refused",
             Self::LeftAlone => "occupied by a bookmark left alone",
             Self::WriteFailed => "occupied by a bookmark whose own rewrite failed",
@@ -364,7 +369,6 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         store,
         targets,
         kept,
-        written: HashSet::new(),
         mode,
         outcome,
     };
@@ -390,13 +394,13 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         }
         // Unlike the `targets` delete-guard, this protects a URL no plan may land on.
         if let Some(reason) = untouchable.get(key) {
-            writer.skip_group(key, &group, *reason, held_here);
+            writer.skip_group(key, &group, *reason);
             continue;
         }
-        // Something else is still there, in a cycle of moves perhaps, and a store that has it
-        // moved away first would stop at it.
+        // Something else is still there, such as a copy whose delete failed, and a store that
+        // has it moved away first would stop at it.
         if let Some(why) = conflict_at(store, key, &group, residents.contains_key(key)) {
-            writer.refuse_group(key, &why);
+            writer.refuse_group(key, &group, &why);
             for member in &group {
                 let from = member.stored.url.clone();
                 untouchable
@@ -687,17 +691,14 @@ fn members_at<'g, 'p>(
 /// [`propagate_refusals`] still protects it. Otherwise first-appearance order, so a dry
 /// run's preview is deterministic.
 ///
-/// A cycle, such as a swap, has no safe order: one write lands on a record not yet moved,
-/// which is lost if a later write in the cycle fails or is refused as too long.
+/// A ring, such as a swap, has no safe order: one write lands on a record not yet moved,
+/// which is lost if a later write in the ring fails or is refused as too long. None is
+/// written ([`HoldBacks::refuse_rings`]).
 fn write_order<'p>(
     first_appearance: &[&'p Url],
     groups: &HashMap<&'p Url, Vec<Member<'p>>>,
 ) -> Vec<&'p Url> {
-    let leaving_to: HashMap<&Url, &Url> = first_appearance
-        .iter()
-        .flat_map(|key| groups[*key].iter().map(|member| (&member.stored.url, *key)))
-        .filter(|(from, to)| from != to)
-        .collect();
+    let leaving_to = moves(first_appearance, groups);
     let mut placed: HashSet<&Url> = HashSet::with_capacity(first_appearance.len());
     let mut order = Vec::with_capacity(first_appearance.len());
     for key in first_appearance {
@@ -715,8 +716,36 @@ fn write_order<'p>(
     order
 }
 
-/// Whether a write may replace a bookmark that hasn't left its URL yet. Not with merging off,
-/// where no bookmark is lost, even in a cycle of moves whose writes fail.
+/// Where each bookmark that is to leave its URL goes, by that URL.
+fn moves<'p>(
+    group_order: &[&'p Url],
+    groups: &HashMap<&'p Url, Vec<Member<'p>>>,
+) -> HashMap<&'p Url, &'p Url> {
+    group_order
+        .iter()
+        .flat_map(|key| groups[*key].iter().map(|member| (&member.stored.url, *key)))
+        .filter(|(from, to)| from != to)
+        .collect()
+}
+
+/// Whether following `moves` from `start` leads back to it.
+fn is_in_ring(start: &Url, moves: &HashMap<&Url, &Url>) -> bool {
+    let mut passed: HashSet<&Url> = HashSet::new();
+    let mut next = moves.get(start);
+    while let Some(url) = next {
+        if *url == start {
+            return true;
+        }
+        if !passed.insert(url) {
+            return false;
+        }
+        next = moves.get(url);
+    }
+    false
+}
+
+/// Whether a write may replace what is still at a URL whose bookmark was moved away. Not with
+/// merging off, where the old copy may be all that is left of an edit made meanwhile.
 fn may_write_over<S: BookmarkStore + AccountState>(store: &S) -> bool {
     store.overwrites() && store.on_duplicate() == OnDuplicate::Merge
 }
@@ -792,8 +821,8 @@ struct HeldBack<'p> {
 impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// After leading each group with no record staying with a sendable mover where it has
     /// one, runs each hold-back on the groups the last left: with merging off, all that a
-    /// merge would delete; then visibility, cut notes, writes that can't be sent, and
-    /// bookmarks a merge may not delete.
+    /// merge would delete; then visibility, cut notes, writes that can't be sent, bookmarks
+    /// a merge may not delete, and rings of moves.
     async fn hold_back(mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) -> HeldBackPlans {
         self.lead_with_an_active_mover(groups);
         self.lead_with_a_sendable_mover(groups);
@@ -804,9 +833,25 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
         self.hold_back_cut_notes(groups);
         self.hold_back_unwritable(groups);
         let kept = self.hold_back_unabsorbable(groups).await;
+        self.refuse_rings(groups);
         HeldBackPlans {
             from: self.held_from,
             kept,
+        }
+    }
+
+    /// Mark every target in a ring of moves, such as a swap, as not to be written, so that
+    /// its bookmarks stay ([`write_order`]), as do those that would merge into one of them.
+    /// [`propagate_refusals`] then keeps those further back in a chain that ends there. Last,
+    /// since a plan held back breaks the ring it was in.
+    fn refuse_rings(&mut self, groups: &HashMap<&'p Url, Vec<Member<'p>>>) {
+        let moves = moves(self.group_order, groups);
+        for key in self.group_order {
+            if is_in_ring(key, &moves) {
+                self.untouchable
+                    .entry((*key).clone())
+                    .or_insert(Refusal::InRing);
+            }
         }
     }
 
@@ -1042,7 +1087,7 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// cut lost would be gone either way; a cut leading note loses its tail for good. Built
     /// up one member at a time, so a member that adds nothing is never held back for
     /// another's sake. Before any write, so the fixpoint closes over it and the outcome is
-    /// order-free, a cycle of moves included.
+    /// order-free.
     fn hold_back_cut_notes(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
         let (store, residents) = (self.store, self.residents);
         if !store.cuts_notes() {
@@ -1110,8 +1155,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
 
     /// Hold back the plans the store could never send ([`BookmarkStore::can_write`]),
     /// marking each one's URL occupied: the store would refuse them anyway, but only after
-    /// the writes before them, a cycle of moves' included, and unseen by a dry run. With
-    /// them go the plans that would cut a note that matters ([`note_cuts`]).
+    /// the writes before them, and unseen by a dry run. With them go the plans that would cut
+    /// a note that matters ([`note_cuts`]).
     ///
     /// A merge is built up from its lead as in [`Self::hold_back_cut_notes`], holding back
     /// each member whose joining would make it unsendable, so a duplicate can't freeze the
@@ -1323,41 +1368,15 @@ struct GroupWriter<'s, 'p, S> {
     /// By target, the bookmark that lives on in a merge where none is stored yet, if not the
     /// one that leads it.
     kept: HashMap<Url, Url>,
-    /// The URLs this pass has written: a bookmark stored at one and still planned to move
-    /// was written over by a cycle of moves.
-    written: HashSet<Url>,
     mode: WriteMode,
     outcome: PassOutcome,
 }
 
 impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
-    /// Tally a write refused as too long, its members stored at `stored`: a refusal, unless
-    /// a cycle of moves already wrote over one of them, whose record is then lost.
-    fn tally_too_long<'u>(&mut self, what: &str, stored: impl IntoIterator<Item = &'u Url>) {
-        match self.written_over(stored) {
-            None => {
-                self.outcome.refused += 1;
-                warn!("{what}: the write is too long for {REQUEST_URL}");
-            }
-            Some(lost) => {
-                self.outcome.write_failed += 1;
-                error!(
-                    "{what}: the write is too long for {REQUEST_URL}, after a cycle of moves \
-                     wrote over the record at {lost}"
-                );
-            }
-        }
-    }
-
-    /// The URLs among `stored` this pass already wrote, space-separated, or `None`: a cycle
-    /// of moves wrote over them, so a group that then doesn't write loses them.
-    fn written_over<'u>(&self, stored: impl IntoIterator<Item = &'u Url>) -> Option<String> {
-        let lost: Vec<&str> = stored
-            .into_iter()
-            .filter(|url| self.written.contains(*url))
-            .map(Url::as_str)
-            .collect();
-        (!lost.is_empty()).then(|| lost.join(" "))
+    /// Tally a write refused as too long.
+    fn tally_too_long(&mut self, what: &str) {
+        self.outcome.refused += 1;
+        warn!("{what}: the write is too long for {REQUEST_URL}");
     }
 
     /// Tally a write the store declined for `why`, its members stored at `stored`, and return
@@ -1380,34 +1399,30 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
         !(may_write_over(self.store) && self.targets.contains(url))
     }
 
-    /// Tally a group whose target must not be written, `held` plans held back from it: one
-    /// refusal covering them. If its occupant was left alone, so are its members; if a cycle
-    /// of moves wrote over a member ([`Self::written_over`]), it is a failed write, and each
-    /// held plan a refusal.
-    fn skip_group(&mut self, key: &Url, group: &[Member<'_>], reason: Refusal, held: usize) {
-        if reason == Refusal::LeftAlone {
-            let why = format!("it would move to {key}, {reason}");
-            for member in group {
-                leave_alone(&mut self.outcome, self.mode, &member.stored.url, &why);
-            }
+    /// Tally a group whose target must not be written: one refusal covering its members and
+    /// the plans held back from it. If its occupant was left alone, so are its members.
+    fn skip_group(&mut self, key: &Url, group: &[Member<'_>], reason: Refusal) {
+        if reason != Refusal::LeftAlone {
+            self.refuse_group(key, group, reason);
             return;
         }
-        let Some(lost) = self.written_over(group.iter().map(|member| &member.stored.url)) else {
-            self.refuse_group(key, reason);
-            return;
-        };
-        self.outcome.write_failed += 1;
-        self.outcome.refused += held;
-        error!(
-            "skipping cleanup write to {key}: {reason}, after a cycle of moves wrote over the \
-             record at {lost}"
-        );
+        let why = format!("it would move to {key}, {reason}");
+        for member in group {
+            leave_alone(&mut self.outcome, self.mode, &member.stored.url, &why);
+        }
     }
 
     /// Count, log and preview a group whose target must not be written at all.
-    fn refuse_group(&mut self, key: &Url, reason: impl std::fmt::Display) {
+    fn refuse_group(&mut self, key: &Url, group: &[Member<'_>], reason: impl std::fmt::Display) {
         self.outcome.refused += 1;
-        warn!("skipping cleanup write to {key}: {reason}");
+        let from: Vec<&str> = group
+            .iter()
+            .map(|member| member.stored.url.as_str())
+            .collect();
+        warn!(
+            "skipping cleanup write to {key} from {}: {reason}",
+            from.join(" ")
+        );
         // A refusal is part of what a dry run previews.
         if self.mode.is_dry_run() {
             emit_preview(
@@ -1453,9 +1468,6 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
             let old_url = delete_old.then_some(&original.url);
             self.store.apply_update(planned, old_url).await
         };
-        if write.wrote {
-            self.written.insert(planned.url.clone());
-        }
         if let Some(why) = &write.declined {
             let what = format!("not rewriting {}", original.url);
             return self.tally_declined(&what, why, [&original.url]);
@@ -1466,7 +1478,7 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
         }
         match write.error {
             None if write.too_long => {
-                self.tally_too_long(&format!("not rewriting {}", original.url), [&original.url]);
+                self.tally_too_long(&format!("not rewriting {}", original.url));
                 vec![(original.url.clone(), Refusal::TooLong)]
             }
             None => {
@@ -1559,9 +1571,6 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
         } else {
             self.store.apply_absorb(merged, &old_urls).await
         };
-        if rewrite && write.wrote {
-            self.written.insert(target.clone());
-        }
         if let Some(why) = &write.declined {
             let stored = group.iter().map(|member| &member.stored.url);
             return self.tally_declined(&format!("not merging into {target}"), why, stored);
@@ -1569,10 +1578,7 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
         match write.error {
             // Nothing was written or absorbed: every member is still at its URL.
             None if write.too_long => {
-                self.tally_too_long(
-                    &format!("not merging into {target}"),
-                    group.iter().map(|member| &member.stored.url),
-                );
+                self.tally_too_long(&format!("not merging into {target}"));
                 group
                     .iter()
                     .map(|member| (member.stored.url.clone(), Refusal::TooLong))

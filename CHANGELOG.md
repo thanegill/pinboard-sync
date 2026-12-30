@@ -28,6 +28,7 @@ with no credential.
 - `token_env`, `cookie_env` and `username_env` name the environment variable an account's
   secret is in, and `username_file` a file holding the username.
 - The NixOS module loads every `*_file` in `settings` as root, so a root-only secret works.
+- `sync` names, with `-v`, the bookmark it left an item out for, if that is at another URL.
 
 ### Changed
 

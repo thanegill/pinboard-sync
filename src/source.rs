@@ -119,7 +119,8 @@ pub trait UrlKey {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey>;
 
     /// The dedup keys of the `existing` bookmarks this source manages: a draft whose
-    /// `dedup_key` is among them is already synced.
+    /// `dedup_key` is among them is already synced. An override must give the same keys, as
+    /// `sync::filter_new` asks [`Self::dedup_key`] about each bookmark itself.
     fn synced_keys(&self, existing: &[Bookmark]) -> HashSet<DedupKey> {
         existing
             .iter()

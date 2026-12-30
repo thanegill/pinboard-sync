@@ -170,6 +170,8 @@ with no credential.
   with none. The error says how to accept it if you did delete them all.
 - An empty `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, or `--on-auth-failure ""`, leaves the hook
   to the config in every command. `sync` and `backup` ran no hook with it.
+- The auth-failure hook's shell is stopped after 60 seconds. A hook that hung kept the run
+  going for good. A program the shell started may go on, except on NixOS.
 - `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11

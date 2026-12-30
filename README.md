@@ -102,6 +102,11 @@ no login, so neither its accounts nor `[defaults.hackernews]` take the key. The 
 not run for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
 security" page, which refuses the request whatever cookie it carries.
 
+The run waits for the hook, and stops its shell after 60 seconds. A program that the shell
+started may go on, except on NixOS, where it ends with the unit. The hook has the run's
+whole environment, so it can also read any secret that is in there, such as one from a
+`.env`.
+
 ## Usage
 
 The examples assume `SAVED_BOOKMARK_SYNC_CONFIG` names a config with your accounts.

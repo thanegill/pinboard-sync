@@ -153,8 +153,8 @@ pub struct RedditSavedItem {
     pub author: Option<String>,
     /// Post flair text (`flair:<slug>` tag).
     pub flair: Option<String>,
-    /// Media type for posts (`image`/`video` only; `type:<x>` tag).
-    pub media_type: Option<&'static str>,
+    /// Media type for posts (`type:<x>` tag).
+    pub media_type: Option<MediaType>,
 }
 
 impl RedditListingEntry {
@@ -252,14 +252,33 @@ fn parent_thread_url(link_permalink: Option<&str>, domain: &str) -> Option<Strin
     }
 }
 
-/// A post's media type, `image` or `video`, or `None` for a text or link post.
-fn post_media_type(is_video: bool, post_hint: Option<&str>) -> Option<&'static str> {
+/// The media type of a post that has one, as `tag_media_types` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaType {
+    Image,
+    Video,
+}
+
+impl MediaType {
+    /// What the config takes, so a new variant goes here too; nothing checks that.
+    pub const ALL: [Self; 2] = [Self::Image, Self::Video];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// A post's media type, or `None` for a text or link post.
+fn post_media_type(is_video: bool, post_hint: Option<&str>) -> Option<MediaType> {
     if is_video {
-        return Some("video");
+        return Some(MediaType::Video);
     }
     match post_hint {
-        Some("image") => Some("image"),
-        Some("hosted:video" | "rich:video") => Some("video"),
+        Some("image") => Some(MediaType::Image),
+        Some("hosted:video" | "rich:video") => Some(MediaType::Video),
         _ => None,
     }
 }
@@ -269,9 +288,6 @@ pub struct DetailTag<'c> {
     pub family: &'c str,
     pub tag: String,
 }
-
-/// Every media type a post can have, as [`post_media_type`] tells them.
-pub const MEDIA_TYPES: [&str; 2] = ["image", "video"];
 
 /// Per-account Reddit config: the host of bookmark and thread URLs, and the tags. An empty
 /// tag or prefix disables it; `media_types` lists the media types tagged `media_prefix`.
@@ -299,7 +315,9 @@ impl Default for RedditConfig {
             author_prefix: "author:reddit:".into(),
             flair_prefix: "reddit-flair:".into(),
             media_prefix: "type:".into(),
-            media_types: MEDIA_TYPES.map(String::from).to_vec(),
+            media_types: MediaType::ALL
+                .map(|known| known.as_str().to_owned())
+                .to_vec(),
         }
     }
 }
@@ -339,7 +357,7 @@ impl RedditSavedItem {
         if let Some(flair) = &self.flair {
             push(&cfg.flair_prefix, &flair.to_lowercase());
         }
-        if let Some(media_type) = self.media_type {
+        if let Some(media_type) = self.media_type.map(MediaType::as_str) {
             if cfg.media_types.iter().any(|t| t == media_type) {
                 push(&cfg.media_prefix, media_type);
             }

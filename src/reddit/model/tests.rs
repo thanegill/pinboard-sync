@@ -208,10 +208,19 @@ fn tags_come_in_a_fixed_order() {
 
 #[test]
 fn a_video_is_typed_by_its_flag_or_either_video_hint() {
-    assert_eq!(post_media_type(true, None), Some("video"));
-    assert_eq!(post_media_type(false, Some("hosted:video")), Some("video"));
-    assert_eq!(post_media_type(false, Some("rich:video")), Some("video"));
-    assert_eq!(post_media_type(false, Some("image")), Some("image"));
+    assert_eq!(post_media_type(true, None), Some(MediaType::Video));
+    assert_eq!(
+        post_media_type(false, Some("hosted:video")),
+        Some(MediaType::Video)
+    );
+    assert_eq!(
+        post_media_type(false, Some("rich:video")),
+        Some(MediaType::Video)
+    );
+    assert_eq!(
+        post_media_type(false, Some("image")),
+        Some(MediaType::Image)
+    );
     assert_eq!(post_media_type(false, Some("link")), None);
 }
 

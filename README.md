@@ -87,7 +87,9 @@ cookie_file = "/run/secrets/reddit-cookie"
 
 Setting a key two ways is an error. No variable is read unless a `<key>_env` names it, so
 one can't stand in for the wrong account. A `.env` in the working directory or above it is
-loaded first, for the variables the environment doesn't set. Values are trimmed. A flag
+loaded first, for the variables the environment doesn't set. There, put a value with a `$`
+in single quotes: in double quotes or none, `$` starts a variable's name, which is replaced
+by that variable's value, or dropped if it isn't set. Values are trimmed. A flag
 (`--pinboard-token`, `--github-token`, …) beats the config, but other users of the machine
 can see it in the process list.
 
@@ -830,6 +832,22 @@ notes Pinboard stores cut.
   Pinboard account plus every configured account. With `[[linkding]]` entries and no
   `[[pinboard]]` one, `--all` leaves Pinboard out. Backing up a source needs no Pinboard
   token. `--dry-run` prints the file plan but still fetches everything.
+
+**Restoring.** No command writes a snapshot back. It is for you to read, or a script:
+
+- `raw/pinboard.json` is the JSON of Pinboard's API. Pinboard takes files at
+  [settings → import](https://pinboard.in/settings/import/), but it isn't tested whether
+  that takes this one.
+- `raw/linkding.json` and `raw/linkding-archived.json` hold the fields that linkding's API
+  takes for a new bookmark, one element each.
+- `normalized/` is the easiest to convert, being the same for every service, but holds less.
+- A Reddit, GitHub or HackerNews snapshot is a record of what you saved. None of them takes
+  such a list back.
+
+Check `manifest.json` first. `complete: true` is only about the targets of the last run; it
+says nothing about the others. For those, or when it is false, rely on a file only if it has
+an entry with no `unusable` reason, whose `bytes` is the file's size and whose
+`generated_at` is the same as for the target's other files.
 
 ## What `doctor` does
 

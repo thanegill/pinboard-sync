@@ -559,10 +559,11 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   merging on, a post stored on several collapses onto the first listed. It normalizes tags
   (every `tags` entry and a correctly-cased `subreddit:<sub>`, dropping legacy duplicates)
   and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the
-  cookie, it tags `over_18` posts `nsfw`, replaces placeholder titles, and adds the
-  author, flair and media tags `sync` writes, each only when no tag with that prefix
-  exists yet. A comment is tagged from its own entry, never its post's. With `--no-nsfw
-  --no-titles` and no `use_post_date`, it skips `/api/info` and needs no cookie.
+  cookie, it tags `over_18` posts `nsfw`, replaces placeholder titles, fills the empty
+  note of a post with what `sync` would write, also on a bookmark you saved by hand, and
+  adds the author, flair and media tags `sync` writes, each only when no tag with that
+  prefix exists yet. A comment is tagged from its own entry, never its post's. With
+  `--no-nsfw --no-titles` and no `use_post_date`, it skips `/api/info` and needs no cookie.
 - **GitHub** (needs the GitHub token): canonicalizes repo URLs to
   `https://github.com/<owner>/<repo>` (https, lowercase host, no `.git`, trailing slash,
   query or fragment), leaving deeper links like `/issues` alone, and follows renames and
@@ -588,12 +589,14 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   and notes are still the tool's. A deleted gist keeps its URL.
 - **HackerNews**: rewrites favorited story bookmarks on `news.ycombinator.com/item?id=…`
   to the linked article, re-deriving title, `HN Link:` notes and tags; comments keep their
-  permalink. A link to a comment within a page (`item?id=1#2`) is left alone. It needs
-  only the destinations' tokens. `--link-discussions` goes the other way: for each article
-  bookmark you tagged with the marker (`find-hn`, or `--tag-link` / `tag_link`), it looks
-  the URL up on HN and, if there is a discussion, adds an `HN Link:` line and swaps the
-  marker for the HN base tags. A bookmark whose note leaves no room for that line on
-  Pinboard is left alone, with a warning on every run.
+  permalink. The title Hacker News gives replaces the bookmark's, also one you edited by
+  hand, and a comment's becomes `HN: Comment by <user>`. A link to a comment within a page
+  (`item?id=1#2`) is left alone. It needs only the destinations' tokens.
+  `--link-discussions` goes the other way: for each article bookmark you tagged with the
+  marker (`find-hn`, or `--tag-link` / `tag_link`), it looks the URL up on HN and, if
+  there is a discussion, adds an `HN Link:` line and swaps the marker for the HN base
+  tags. A bookmark whose note leaves no room for that line on Pinboard is left alone, with
+  a warning on every run.
 
 `cleanup reddit` also moves, re-tags and (under `use_post_date`) re-dates an HN story
 that links a Reddit post, and `cleanup github` canonicalizes and follows renames for one

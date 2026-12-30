@@ -17,8 +17,8 @@ use crate::bookmark::{
     UpdateOutcome,
 };
 use crate::http::{
-    answered_a_retry, backoff_if_transient, client_builder, error_with_body, redact, retry_after,
-    LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
+    answered_a_retry, backoff_if_transient, client_builder, error_with_body, read_body, redact,
+    retry_after, LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
 };
 use crate::source::SourceError;
 use crate::tags::Tags;
@@ -277,7 +277,7 @@ impl PinboardClient {
     /// [`Self::all`], and how many more there are whose URL can't be read, each logged.
     pub async fn all_and_unreadable(&self) -> Result<(Vec<Bookmark>, usize)> {
         let resp = self.get_posts_all("no").await?;
-        let body = resp.text().await.context("reading posts/all")?;
+        let body = read_body(resp, true, || "reading posts/all".to_owned()).await?;
         let wire: Vec<PinboardBookmark> =
             serde_json::from_str(&body).context("parsing posts/all")?;
         let answered = wire.len();
@@ -370,7 +370,11 @@ impl PinboardClient {
                 return Err(AddError::for_status(status, error));
             }
             let retried = answered_a_retry(&resp);
-            let parsed: AddResponse = resp.json().await.context("parsing posts/add response")?;
+            let parsed: AddResponse = resp
+                .json()
+                .await
+                .map_err(reqwest::Error::without_url)
+                .context("parsing posts/add response")?;
             let posted = if parsed.result_code != ALREADY_EXISTS {
                 let is_refusal = parsed.result_code != UNEXPLAINED;
                 parsed
@@ -590,7 +594,7 @@ impl PinboardClient {
     /// any entry [`Self::all`] would skip.
     pub async fn export_all(&self) -> Result<String> {
         let resp = self.get_posts_all("yes").await?;
-        resp.text().await.context("reading posts/all body")
+        read_body(resp, true, || "reading posts/all body".to_owned()).await
     }
 
     /// A client on another API base, for tests, with no pacing.
@@ -657,7 +661,11 @@ impl BookmarkStore for PinboardClient {
             .get_with_backoff(&self.url("posts/delete"), &params)
             .await?;
         let retried = answered_a_retry(&resp);
-        let parsed: AddResponse = resp.json().await.context("parsing posts/delete response")?;
+        let parsed: AddResponse = resp
+            .json()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("parsing posts/delete response")?;
         if retried && parsed.result_code == "item not found" {
             debug!("posts/delete retry found {url} already gone");
             return Ok(());

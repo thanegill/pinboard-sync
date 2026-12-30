@@ -804,9 +804,15 @@ notes Pinboard stores cut.
   killed one leaves it so. If a target fails it stays false and lists the `failed`
   targets. Each file's entry has its own `generated_at` and counts `items`, or `pages`
   for page envelopes. A narrowed run such as `backup pinboard` updates only its own
-  entries. A file that isn't a trustworthy snapshot gets an `unusable` reason.
-- Each source stops at a page cap against runaway paging. Hitting it fails the target
-  rather than overwriting a full snapshot with part of one.
+  entries. A file that isn't a trustworthy snapshot gets an `unusable` reason. One with no
+  entry, as a killed or failed run can leave, is unchecked, and is kept like a good one.
+- Each source stops at a page cap against runaway paging. Hitting it fails the target, and
+  so do pages that lead back to one already read, a Hacker News page that leads to another
+  site, and favorites of which Algolia returns none. Such a read never replaces a good
+  snapshot: it goes in `<dir>/incomplete/`, with the same layout, until the target's next
+  good run deletes it. With no good snapshot yet, it is written in the usual place. An answer
+  in a shape the tool doesn't know fails the target too. It is kept the same way where it
+  could be read to the end, and otherwise nothing is written.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an
   empty one is an error. `backup <target>` runs one service or account, and `--all` every
   Pinboard account plus every configured account. With `[[linkding]]` entries and no

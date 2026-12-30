@@ -953,27 +953,55 @@ async fn a_favorite_algolia_lacks_is_left_out_with_a_warning() {
 
 /// An outage's empty answer: a page of which nothing came back doesn't end the read, and
 /// `sync` writes nothing without failing, as a user whose only favorite was deleted would
-/// fail for ever. A backup does fail, before anything is written.
+/// fail for ever.
 #[tokio::test]
-async fn algolia_returning_no_favorite_warns_in_sync_and_fails_a_backup() {
+async fn algolia_returning_no_favorite_only_warns_in_sync() {
     let (hn, algolia) = stories_answered_with(json!({ "hits": [] })).await;
     let client = hackernews_client(hn.uri(), algolia.uri());
     let (drafts, warnings) = with_warnings(client.fetch_incremental(&HashSet::new())).await;
     let drafts = drafts.unwrap();
     assert!(drafts.is_empty(), "{drafts:?}");
     assert_eq!(warnings.len(), 2, "one a page: {warnings:?}");
+}
 
-    let (hn, algolia) = stories_answered_with(json!({ "hits": [] })).await;
-    let client = hackernews_client(hn.uri(), algolia.uri());
-    let error = with_warnings(client.dump())
-        .await
-        .0
-        .map(|_| ())
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("returned none of the favorites"),
-        "{error}"
-    );
+/// The favorites are still in the scraped pages, so they are kept, but never in place of a
+/// good snapshot.
+#[tokio::test]
+async fn a_backup_with_no_favorite_from_algolia_fails_and_replaces_no_good_one() {
+    let back_up = async |hits: serde_json::Value, dir: &std::path::Path| {
+        let (hn, algolia) = stories_answered_with(json!({ "hits": hits })).await;
+        let client = hackernews_client(hn.uri(), algolia.uri());
+        let live = crate::bookmark::WriteMode::Live;
+        let job = crate::backup::run_job(&client, "hackernews-psophis", dir, live);
+        let (outcome, warnings) = with_warnings(job).await;
+        (outcome.unwrap(), warnings)
+    };
+    let read = |dir: &std::path::Path, half: &str| {
+        std::fs::read_to_string(dir.join(half).join("hackernews-psophis.json")).unwrap()
+    };
+    let assert_fails = |(outcome, warnings): (crate::backup::JobOutcome, Vec<String>)| {
+        let failure = outcome.failure.unwrap();
+        assert!(failure.contains("returned none"), "{failure}");
+        assert!(outcome.written.iter().all(|entry| entry.unusable.is_some()));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    };
+
+    let scratch = crate::test_support::scratch_dir("hn-backup-unanswered");
+    let first = scratch.path().join("first");
+    assert_fails(back_up(json!([]), &first).await);
+    assert_eq!(read(&first, "normalized"), "[]");
+    let scraped = first.join("raw/hackernews-psophis-favorites.html");
+    assert!(std::fs::read_to_string(scraped)
+        .unwrap()
+        .contains(r#"id="3""#));
+
+    let kept = scratch.path().join("kept");
+    let all = json!([text_post(1), text_post(2), text_post(3)]);
+    assert!(back_up(all, &kept).await.0.failure.is_none());
+    let good = [read(&kept, "raw"), read(&kept, "normalized")];
+    assert_fails(back_up(json!([]), &kept).await);
+    assert_eq!([read(&kept, "raw"), read(&kept, "normalized")], good);
+    assert_eq!(read(&kept, "incomplete/normalized"), "[]");
 }
 
 #[tokio::test]

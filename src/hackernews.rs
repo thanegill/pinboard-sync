@@ -250,12 +250,13 @@ impl HackerNewsClient {
     /// With `synced_keys`, each stream stops at its first page with nothing new, looking
     /// items up page by page to tell; without, items are looked up in batches at the end.
     /// A favorite with no item is left out with a warning, even when that is all of them,
-    /// as for a user whose only favorite was deleted.
+    /// as for a user whose only favorite was deleted. A full read marks `sink` then, so an
+    /// outage's empty answer replaces no good backup.
     async fn fetch_capturing(
         &self,
         synced_keys: Option<&HashSet<DedupKey>>,
         sink: &mut RawSink,
-    ) -> Result<Fetched, SourceError> {
+    ) -> Result<Vec<BookmarkDraft>, SourceError> {
         let stories = self
             .collect_ids(FavoritesStream::Stories, synced_keys, sink)
             .await?;
@@ -270,17 +271,15 @@ impl HackerNewsClient {
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
 
-        let mut is_unanswered = false;
         if synced_keys.is_none() {
             let items = self.algolia.fetch_items(&ids, sink).await?;
             self.warn_of_missing("favorites", &ids, &items);
-            is_unanswered = items.is_empty() && !ids.is_empty();
+            if items.is_empty() && !ids.is_empty() {
+                sink.mark_truncated("Algolia returned none of the favorites");
+            }
             drafts = self.drafts_by_id(items);
         }
-        Ok(Fetched {
-            drafts: ids.iter().filter_map(|id| drafts.remove(id)).collect(),
-            is_unanswered,
-        })
+        Ok(ids.iter().filter_map(|id| drafts.remove(id)).collect())
     }
 
     /// Each item's draft, keyed by id.
@@ -298,17 +297,9 @@ impl HackerNewsClient {
     }
 }
 
-/// What [`HackerNewsClient::fetch_capturing`] read.
-struct Fetched {
-    drafts: Vec<BookmarkDraft>,
-    /// Whether a full read found favorites and Algolia returned no item for any.
-    is_unanswered: bool,
-}
-
 impl Source for HackerNewsClient {
     async fn fetch(&self) -> Result<Vec<BookmarkDraft>, SourceError> {
-        let fetched = self.fetch_capturing(None, &mut RawSink::disabled()).await?;
-        Ok(fetched.drafts)
+        self.fetch_capturing(None, &mut RawSink::disabled()).await
     }
 
     /// Favorites list newest first, so each stream stops paging at its first page that
@@ -317,27 +308,16 @@ impl Source for HackerNewsClient {
         &self,
         synced_keys: &HashSet<DedupKey>,
     ) -> Result<Vec<BookmarkDraft>, SourceError> {
-        let fetched = self
-            .fetch_capturing(Some(synced_keys), &mut RawSink::disabled())
-            .await?;
-        Ok(fetched.drafts)
+        self.fetch_capturing(Some(synced_keys), &mut RawSink::disabled())
+            .await
     }
 }
 
 impl BackupSource for HackerNewsClient {
-    /// Fails when Algolia returned none of the favorites, so an outage's empty answer
-    /// doesn't replace the last snapshot.
     async fn dump(&self) -> Result<BackupDump, SourceError> {
         let mut sink = RawSink::collecting();
-        let fetched = self.fetch_capturing(None, &mut sink).await?;
-        if fetched.is_unanswered {
-            return Err(anyhow::anyhow!(
-                "Algolia returned none of the favorites of '{}'; nothing was written",
-                self.username
-            )
-            .into());
-        }
-        Ok(BackupDump::from_drafts(sink, &fetched.drafts))
+        let drafts = self.fetch_capturing(None, &mut sink).await?;
+        Ok(BackupDump::from_drafts(sink, &drafts))
     }
 }
 

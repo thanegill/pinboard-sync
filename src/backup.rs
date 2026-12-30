@@ -90,7 +90,7 @@ impl RawSink {
         }
     }
 
-    /// Record that the walk stopped early: a warning for `sync`, but here a partial
+    /// Record that the read isn't the whole account: a warning for `sync`, but here a partial
     /// snapshot would replace a complete one, so it can't quietly pass.
     pub fn mark_truncated(&mut self, reason: impl Into<String>) {
         if self.enabled && self.truncated.is_none() {
@@ -162,7 +162,7 @@ pub struct BackupDump {
     /// break is when it is worth having; the normalized half is skipped, not emptied, and
     /// the job fails.
     pub records: Result<Vec<ExportBookmark>>,
-    /// Set when pagination stopped at a page cap: not a complete snapshot.
+    /// Set when the read isn't the whole account, such as one stopped at a page cap.
     pub truncated: Option<String>,
 }
 
@@ -459,23 +459,24 @@ pub enum DirProbe {
     WillBeCreated,
 }
 
-/// What one target did: the files it wrote and deleted, and why what it wrote can't be
-/// vouched for. `written`/`removed` are reported even then: the manifest merges over the
-/// last run, whose entries would otherwise describe the replaced files.
+/// What one target did: the files it wrote and deleted, and why it failed all the same.
+/// `written`/`removed` are reported even then: the manifest merges over the last run, whose
+/// entries would otherwise describe the replaced files.
 #[derive(Debug, Default)]
 pub struct JobOutcome {
+    /// Each marked `unusable` when the read it came from is.
     pub written: Vec<ManifestEntry>,
     /// Relative paths deleted, whose manifest entries go too.
     pub removed: Vec<String>,
-    /// Set when the files landed but are untrustworthy: a truncated fetch, a shape break or
-    /// a write failed partway. Recorded on each entry too.
-    pub unusable: Option<String>,
+    /// Set when the read can't be vouched for (a truncated fetch or a shape break) or a
+    /// write failed partway. The second says nothing against the files that landed whole.
+    pub failure: Option<String>,
 }
 
 impl JobOutcome {
     /// Add a reason, keeping any already recorded: each describes different damage.
-    fn note_unusable(&mut self, reason: String) {
-        self.unusable = Some(match self.unusable.take() {
+    fn note_failure(&mut self, reason: String) {
+        self.failure = Some(match self.failure.take() {
             Some(prior) => format!("{prior}; {reason}"),
             None => reason,
         });
@@ -483,8 +484,9 @@ impl JobOutcome {
 }
 
 /// Back up one target under `dir`, or in [`WriteMode::DryRun`] print what would be written.
-/// `Err` means nothing was written; a target that wrote files it can't vouch for returns
-/// `Ok` with `unusable` set, so the caller records both.
+/// `Err` means nothing was written; a target that fails with files written returns `Ok` with
+/// `failure` set, so the caller records both. Files it can't vouch for go under
+/// [`INCOMPLETE_DIR`] while there is a snapshot of the target to vouch for.
 pub async fn run_job<S: BackupSource>(
     source: &S,
     stem: &str,
@@ -492,7 +494,7 @@ pub async fn run_job<S: BackupSource>(
     mode: WriteMode,
 ) -> Result<JobOutcome, SourceError> {
     let dump = source.dump().await?;
-    let files = layout(stem, &dump)?;
+    let mut files = layout(stem, &dump)?;
     // Checked in both modes, so a dry run can't report a plan the real run would refuse.
     for file in &files {
         check_writable(file)?;
@@ -509,9 +511,25 @@ pub async fn run_job<S: BackupSource>(
             "{reason} — the snapshot for this target is incomplete"
         ));
     }
+
+    let mut in_place: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    if dump.records.is_err() {
+        in_place.push(normalized_path(stem));
+    }
+    let set_aside = !unusable.is_empty() && holds_a_snapshot(dir, &in_place);
+    if set_aside {
+        for file in &mut files {
+            file.path = set_aside_path(&file.path);
+        }
+        unusable.push(format!(
+            "the last good snapshot stays, and this read is under {}",
+            dir.join(INCOMPLETE_DIR).display()
+        ));
+    }
+    let unusable = (!unusable.is_empty()).then(|| unusable.join("; "));
     let mut outcome = JobOutcome {
         written: files.iter().map(ManifestEntry::from).collect(),
-        unusable: (!unusable.is_empty()).then(|| unusable.join("; ")),
+        failure: unusable.clone(),
         ..JobOutcome::default()
     };
 
@@ -525,32 +543,117 @@ pub async fn run_job<S: BackupSource>(
         return Ok(outcome);
     }
 
+    if unusable.is_none() {
+        forget_unusable(dir, &in_place)?;
+    }
+    let normalized = normalized_path(stem);
+    files.sort_by_key(|file| file.path != normalized);
+
     // What actually reached the disk: a failure partway still replaced the earlier files.
     let mut written = Vec::new();
     let write_result = write_files(dir, &files, &mut written);
+    for entry in &mut written {
+        entry.unusable.clone_from(&unusable);
+    }
     outcome.written = written;
     if let Err(e) = write_result {
-        outcome.note_unusable(format!("{e:#}"));
+        outcome.note_failure(format!("{e:#}"));
         return Ok(outcome);
     }
 
     // Last run's normalized half would disagree with this raw half; absent says "unknown".
     if dump.records.is_err() {
-        let relative = normalized_path(stem);
-        let stale = dir.join(&relative);
-        if stale.exists() {
+        let relative = if set_aside {
+            set_aside_path(&normalized)
+        } else {
+            normalized
+        };
+        if let Err(e) = remove_if_present(&dir.join(&relative)) {
             // Not `?`: past the write, `Err` would drop the entries of files already on
             // disk. Problems past it ride on the outcome: `Err` means nothing was written.
-            if let Err(e) = std::fs::remove_file(&stale) {
-                outcome.note_unusable(format!("removing stale {}: {e}", stale.display()));
-                return Ok(outcome);
-            }
+            outcome.note_failure(format!("removing stale {relative}: {e}"));
+            return Ok(outcome);
         }
         // Even when already absent: the manifest may still carry an entry for it.
         outcome.removed.push(relative);
     }
+    if !set_aside {
+        remove_set_aside(dir, &in_place);
+    }
 
     Ok(outcome)
+}
+
+/// Where a read that can't be vouched for goes, in the layout of the directory it is in,
+/// while a good snapshot of its target is there to keep.
+const INCOMPLETE_DIR: &str = "incomplete";
+
+fn set_aside_path(relative: &str) -> String {
+    format!("{INCOMPLETE_DIR}/{relative}")
+}
+
+/// Whether any of a target's files `in_place` under `dir` is one the manifest vouches for.
+/// One it doesn't describe counts: whatever it is, it isn't known to be bad. So does one of
+/// another size than its entry, which 0.7.0 leaves when it is killed after a good read.
+fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
+    let entries = match read_manifest(dir) {
+        Ok(Some(manifest)) => manifest.files,
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    in_place.iter().any(|path| {
+        let Ok(metadata) = dir.join(path).metadata() else {
+            return false;
+        };
+        !entries.iter().any(|entry| {
+            entry.path == *path
+                && entry.unusable.is_some()
+                && u64::try_from(entry.bytes) == Ok(metadata.len())
+        })
+    })
+}
+
+/// Drop the manifest's entries that call a target's files `in_place` bad, before good ones
+/// replace them. A run that dies before [`write_manifest`] would leave those entries, and
+/// the next unusable read would overwrite the good files.
+fn forget_unusable(dir: &Path, in_place: &[String]) -> Result<()> {
+    let Ok(Some(mut manifest)) = read_manifest(dir) else {
+        return Ok(());
+    };
+    let described = manifest.files.len();
+    manifest
+        .files
+        .retain(|entry| entry.unusable.is_none() || !in_place.contains(&entry.path));
+    if manifest.files.len() == described {
+        return Ok(());
+    }
+    manifest.write(dir)
+}
+
+/// Remove what an earlier read of a target set aside, now that its files `in_place` are
+/// newer, and the directories that leaves empty. A failure is only warned about: it says
+/// nothing against the snapshot just written, and the manifest still describes the file.
+fn remove_set_aside(dir: &Path, in_place: &[String]) {
+    for path in in_place {
+        let path = dir.join(set_aside_path(path));
+        if let Err(e) = remove_if_present(&path) {
+            warn!("removing the outdated {}: {e}", path.display());
+        }
+    }
+    for emptied in ["incomplete/raw", "incomplete/normalized", INCOMPLETE_DIR] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails for a directory still in use, which is to stay"
+        )]
+        let _ = std::fs::remove_dir(dir.join(emptied));
+    }
+}
+
+/// Remove the file at `path`, if there is one.
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The normalized half's relative path, shared by [`layout`] and [`run_job`]'s removal.
@@ -597,7 +700,13 @@ fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
 }
 
 /// Every directory a run writes files in, relative to the snapshot's.
-const SNAPSHOT_DIRS: [&str; 3] = ["", "raw", "normalized"];
+const SNAPSHOT_DIRS: [&str; 5] = [
+    "",
+    "raw",
+    "normalized",
+    "incomplete/raw",
+    "incomplete/normalized",
+];
 
 /// Prepare `dir` for a run that writes, before its first fetch: check that it takes files,
 /// clear the temp files of killed runs, and take back the last manifest's `complete`, which

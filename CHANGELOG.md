@@ -106,7 +106,7 @@ with no credential.
   or author tag, stays: remove it by hand.
 - `sync hackernews` and `backup hackernews` warn of favorites Algolia doesn't return, which
   were left out with nothing said, and `sync` reads on past a page of only those. If none
-  comes back, the backup fails and the last one stays.
+  comes back, the backup fails and the last good one stays.
 - `sync github` and `backup github` fail when GitHub links to a next page in a way they
   can't read. They took the pages so far for the whole list.
 - `sync reddit` and `backup reddit` read past an empty page of the saved listing that has
@@ -157,6 +157,9 @@ with no credential.
   `backup` couldn't create.
 - A `backup` that is killed, or finds the disk full, no longer leaves a manifest saying the
   snapshot is complete: `complete` is false from the start of a run until its end.
+- `backup` no longer overwrites a good snapshot with an incomplete read, such as one that
+  stopped at a page cap, or one in an unknown shape. That read goes in `incomplete/` beside
+  it, or nothing is written.
 - `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11

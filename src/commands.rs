@@ -296,15 +296,11 @@ async fn back_up(
         let result = job.naming(work).await;
         match result {
             Ok(outcome) => {
-                // Recorded even when untrustworthy: it replaced these files either way, and
-                // the merged manifest would keep the stale entries. The reason goes on each
-                // entry too, since a later run of another target rewrites `failed`.
-                entries.extend(outcome.written.into_iter().map(|mut e| {
-                    e.unusable.clone_from(&outcome.unusable);
-                    e
-                }));
+                // Recorded even when it failed: it replaced these files either way, and the
+                // merged manifest would keep the stale entries.
+                entries.extend(outcome.written);
                 removed.extend(outcome.removed);
-                if let Some(reason) = outcome.unusable {
+                if let Some(reason) = outcome.failure {
                     failed.push(job.label.clone());
                     let error = anyhow!("{}: backing up: {reason}", job.label);
                     run.record(&job.label, Err(error));

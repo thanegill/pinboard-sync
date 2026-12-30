@@ -2506,6 +2506,13 @@ async fn tags_with_no_room_beside_a_note_already_cut_leave_the_bookmark_alone() 
     assert_left_whole(&stored, &pass).await;
 }
 
+#[test]
+fn a_needed_line_is_held_only_whole() {
+    let link = "HN Link: https://news.ycombinator.com/item?id=20";
+    assert!(has_line(&format!("mine\n\n{link}"), link));
+    assert!(!has_line(&format!("mine\n\n{link}0"), link));
+}
+
 #[tokio::test]
 async fn a_rebuilt_note_is_still_cut() {
     let stored = Bookmark {

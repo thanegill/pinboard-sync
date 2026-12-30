@@ -101,6 +101,8 @@ with no credential.
   repo or Reddit post, if that link has a `?` or `#` part.
 - `cleanup` leaves a Pinboard bookmark alone, and names it on every run, when its note is
   too long for Pinboard's API. Any change, even of a tag, cut off the end of the note.
+- `cleanup hackernews` leaves a bookmark alone when its note has no room for the `HN Link:`
+  line. It moved a story to its article, or dropped the `find-hn` tag, without the line.
 
 ## [0.7.0] - 2026-11-11
 

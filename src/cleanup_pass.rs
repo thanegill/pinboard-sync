@@ -102,6 +102,12 @@ pub trait CleanupPass {
     async fn own_note(&self, _bookmark: &Bookmark) -> Option<String> {
         None
     }
+
+    /// The line of `planned`'s note without which the rest of the plan would lose something,
+    /// so that a bookmark with no room for it is left alone.
+    fn needed_line<'n>(&self, _planned: &'n Bookmark) -> Option<&'n str> {
+        None
+    }
 }
 
 /// What one pass did, `plan_failed` (the source not answering) kept apart from
@@ -475,6 +481,12 @@ struct PlannedPair<'b> {
 struct LoneCut {
     /// Whether it would cut the stored note, or what is left of one cut before.
     note: bool,
+    /// The plan's [`CleanupPass::needed_line`], if it would cut that.
+    line: Option<String>,
+}
+
+fn has_line(note: &str, wanted: &str) -> bool {
+    note.lines().any(|line| line == wanted)
 }
 
 /// The plans beside their stored records, and the URLs the pass couldn't read.
@@ -556,8 +568,9 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
 }
 
 /// Note what each plan, as settled, would lose for good by being written ([`fit_plan`]): the
-/// end of the stored note. It may be whole, as one saved on Pinboard's website, which has no
-/// length limit, or cut before. The tool's own ([`CleanupPass::own_note`]) may be cut.
+/// end of the stored note, or the [`CleanupPass::needed_line`]. The note may be whole, as one
+/// saved on Pinboard's website, which has no length limit, or cut before. The tool's own
+/// ([`CleanupPass::own_note`]) may be cut.
 async fn note_cuts<S: BookmarkStore, C: CleanupPass>(
     store: &S,
     pass: &C,
@@ -569,6 +582,9 @@ async fn note_cuts<S: BookmarkStore, C: CleanupPass>(
     for pair in pairs {
         let (stored, planned) = (pair.stored, &pair.planned);
         let written = fit_plan(store, Some(stored), planned).note;
+        let needed = pass.needed_line(planned);
+        let lost = needed.filter(|line| !has_line(&written, line));
+        pair.cut.line = lost.map(str::to_owned);
         let kept = kept_text(store, &stored.note);
         if !planned.note.contains(&kept) || written.contains(&kept) {
             continue;
@@ -1696,7 +1712,9 @@ impl Merge<'_> {
     /// check.
     fn cuts_note_of<S: BookmarkStore>(&self, store: &S, member: &Member<'_>) -> bool {
         let is_written = self.rewrite || member.stored.url != self.fitted.url;
-        is_written && member.cut.note && !self.holds_stored_note(store, member)
+        let cuts_note = member.cut.note && !self.holds_stored_note(store, member);
+        let line = member.cut.line.as_ref();
+        is_written && (cuts_note || line.is_some_and(|line| !has_line(self.kept(), line)))
     }
 
     /// Whether the target will hold all of `member`'s stored note, in one piece or, as a

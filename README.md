@@ -589,7 +589,8 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   their permalink. It needs only the destinations' tokens. `--link-discussions` goes the other
   way: for each article bookmark you tagged with the marker (`find-hn`, or `--tag-link`
   / `tag_link`), it looks the URL up on HN and, if there is a discussion, adds an
-  `HN Link:` line and swaps the marker for the HN base tags.
+  `HN Link:` line and swaps the marker for the HN base tags. A bookmark whose note leaves
+  no room for that line on Pinboard is left alone, with a warning on every run.
 
 `cleanup reddit` also moves, re-tags and (under `use_post_date`) re-dates an HN story
 that links a Reddit post, and `cleanup github` canonicalizes and follows renames for one

@@ -165,6 +165,16 @@ fn generated_hn_link(note: &str) -> Option<&str> {
     note.lines().find(|line| line.starts_with(HN_LINK))
 }
 
+/// The `HN Link:` line of a plan at another URL than the item's own: with the item's URL, or
+/// the marker tag, gone from the bookmark, only the line leads to the discussion.
+fn needed_link(planned: &Bookmark) -> Option<&str> {
+    let linked = hn_link_marker_id(&planned.note)?;
+    if HackerNewsItemId::try_from(&planned.url).ok() == Some(linked) {
+        return None;
+    }
+    planned.note.lines().find(|line| is_hn_link_line(line))
+}
+
 /// Re-shapes one HN item bookmark from its fresh item, keeping its tags and any stored note
 /// verbatim, the `HN Link:` line appended when absent: an annotated story keeps its link.
 struct HackerNewsCleanupPass<'a> {
@@ -221,6 +231,10 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         let draft = item.into_draft(self.config, &HackerNewsKeys::default())?;
         Some(draft.bookmark.note)
     }
+
+    fn needed_line<'n>(&self, planned: &'n Bookmark) -> Option<&'n str> {
+        needed_link(planned)
+    }
 }
 
 /// Has the store convert the notes of articles, by the items their `HN Link:` lines name, and
@@ -274,6 +288,10 @@ impl CleanupPass for HackerNewsLinkPass<'_> {
             public: bookmark.public,
             read_later: bookmark.read_later,
         }))
+    }
+
+    fn needed_line<'n>(&self, planned: &'n Bookmark) -> Option<&'n str> {
+        needed_link(planned)
     }
 }
 

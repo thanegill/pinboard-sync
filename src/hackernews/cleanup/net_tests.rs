@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_support::{stored_at, strings, tag_list, FakePinboard, NO_DATING};
+use crate::test_support::{
+    capturing_logs, replay, stored_at, strings, tag_list, warnings, FakePinboard, NO_DATING,
+};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -515,4 +517,147 @@ async fn link_discussions_keeps_entity_text_in_the_stored_title() {
 /// A cleanup client that reads items from `algolia`.
 fn algolia_client(algolia: &MockServer) -> AlgoliaClient {
     AlgoliaClient::build(algolia.uri()).unwrap()
+}
+
+/// The longest note of `a` words that `bookmark` holds with `suffix` after it on Pinboard.
+fn note_leaving_room_for(bookmark: &Bookmark, suffix: &str) -> String {
+    let pinboard = FakePinboard::trimming();
+    let longest = (0..9000)
+        .rev()
+        .find(|&len| {
+            let note = format!("{}{suffix}", "a".repeat(len));
+            let whole = Bookmark {
+                note,
+                ..bookmark.clone()
+            };
+            pinboard.fit(whole.clone()) == whole
+        })
+        .expect("an empty note fits");
+    "a".repeat(longest)
+}
+
+#[tokio::test]
+async fn a_note_without_room_for_the_link_keeps_the_item_url_and_the_marker() {
+    let algolia = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [
+                { "objectID": "42", "title": "Cool", "url": "https://example.com/x",
+                  "author": "alice", "_tags": ["story", "author_alice", "story_42"] }
+            ]
+        })))
+        .mount(&algolia)
+        .await;
+    let client = algolia_client(&algolia);
+    let opts = HackerNewsCleanupOpts {
+        link_discussions: true,
+        dates: NO_DATING,
+        config: HackerNewsConfig::default(),
+    };
+    let link = "\n\nHN Link: https://news.ycombinator.com/item?id=42";
+    // The flags are the user's, which the plan leaves out: "yes" is longer than "no".
+    let cleaned = Bookmark {
+        public: true,
+        read_later: true,
+        title: "Cool".into(),
+        tags: tag_list(&["hackernews", "author:hackernews:alice"]),
+        ..stored_at("https://example.com/x")
+    };
+    let favorite = Bookmark {
+        public: true,
+        read_later: true,
+        title: "Cool".into(),
+        tags: tag_list(&["hackernews", "author:hackernews:alice"]),
+        ..stored_at("https://news.ycombinator.com/item?id=42")
+    };
+    let article = Bookmark {
+        public: true,
+        read_later: true,
+        title: "Cool".into(),
+        tags: tag_list(&["find-hn"]),
+        ..stored_at("https://example.com/x")
+    };
+    let linked = Bookmark {
+        tags: tag_list(&["hackernews"]),
+        ..cleaned.clone()
+    };
+    for (stored, cleaned) in [(favorite, cleaned), (article, linked)] {
+        let fits = Bookmark {
+            note: note_leaving_room_for(&cleaned, link),
+            ..stored.clone()
+        };
+        let pinboard = FakePinboard {
+            all: vec![fits.clone()],
+            ..FakePinboard::trimming()
+        };
+        run(&pinboard.cleanup_store(), &client, &opts)
+            .await
+            .unwrap();
+        let account = replay(&pinboard.all, &pinboard.ops.borrow());
+        assert_eq!(account.len(), 1, "{account:?}");
+        assert_eq!(account[0].url, cleaned.url);
+        assert_eq!(account[0].tags, cleaned.tags);
+        assert_eq!(account[0].note, format!("{}{link}", fits.note));
+
+        for extra in [1, 20, 9000] {
+            let pinboard = FakePinboard {
+                all: vec![Bookmark {
+                    note: format!("{}{}", fits.note, "a".repeat(extra)),
+                    ..stored.clone()
+                }],
+                ..FakePinboard::trimming()
+            };
+            let store = pinboard.cleanup_store();
+            let (result, logs) = capturing_logs(run(&store, &client, &opts)).await;
+            result.unwrap();
+            assert!(
+                pinboard.ops.borrow().is_empty(),
+                "{extra} over: {:?}",
+                pinboard.updated_urls()
+            );
+            let is_named = |line: &&str| {
+                line.contains(&format!("from {}: it would cut the end off", stored.url))
+            };
+            assert!(warnings(&logs).iter().any(is_named), "{logs:#?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_text_post_with_nothing_to_change_is_not_warned_about() {
+    // Its note is too long for a write, which nothing calls for.
+    let algolia = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [
+                { "objectID": "42", "title": "Cool", "author": "alice",
+                  "_tags": ["story", "author_alice", "story_42"] }
+            ]
+        })))
+        .mount(&algolia)
+        .await;
+    let link = "HN Link: https://news.ycombinator.com/item?id=42";
+    let pinboard = FakePinboard {
+        all: vec![Bookmark {
+            title: "Cool".into(),
+            note: format!("{}\n\n{link}", "a".repeat(9000)),
+            tags: tag_list(&["hackernews", "author:hackernews:alice"]),
+            ..stored_at("https://news.ycombinator.com/item?id=42")
+        }],
+        ..FakePinboard::trimming()
+    };
+    let opts = HackerNewsCleanupOpts {
+        link_discussions: false,
+        dates: NO_DATING,
+        config: HackerNewsConfig::default(),
+    };
+
+    let store = pinboard.cleanup_store();
+    let client = algolia_client(&algolia);
+    let (result, logs) = capturing_logs(run(&store, &client, &opts)).await;
+    result.unwrap();
+    assert!(pinboard.ops.borrow().is_empty());
+    assert!(warnings(&logs).is_empty(), "{logs:#?}");
 }

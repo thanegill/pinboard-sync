@@ -519,6 +519,19 @@ mod tests {
         }
     }
 
+    /// `cleanup hackernews` moves a text post to its item's own URL, without the zeros.
+    #[test]
+    fn hackernews_keys_an_item_by_its_number_however_it_is_written() {
+        let item = |id: &str| {
+            let item = format!("https://news.ycombinator.com/item?id={id}");
+            HackerNewsKeys::default().dedup_key(&url(&item))
+        };
+        assert_eq!(item("0042"), item("42"));
+        assert_eq!(item("0042#101"), item("42#101"));
+        let past_u64 = "99999999999999999999999";
+        assert_ne!(item(past_u64), item(&format!("{past_u64}9")));
+    }
+
     #[test]
     fn hackernews_keys_a_gist_article_as_github_does() {
         let id = "aa5a315d61ae9438b18d";

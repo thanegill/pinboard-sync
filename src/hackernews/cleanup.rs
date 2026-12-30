@@ -278,7 +278,7 @@ impl CleanupPass for HackerNewsLinkPass<'_> {
             return Ok(Plan::Unchanged);
         };
 
-        let hn_link = hn_link_line(Url::from(&id));
+        let hn_link = hn_link_line(Url::from(id));
         let note = ensure_hn_link_note(&bookmark.note, &hn_link);
 
         let title = collapse_whitespace(&bookmark.title, " ");

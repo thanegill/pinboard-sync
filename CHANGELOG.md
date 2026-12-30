@@ -194,6 +194,8 @@ with no credential.
   entries with nothing said.
 - A Reddit cookie with characters that no header can hold is an error that names the setting
   it came from.
+- `sync hackernews` no longer adds an item beside a link to it with leading zeros, such as
+  `item?id=0042`, and `cleanup hackernews` handles that link as any other.
 
 ## [0.7.0] - 2026-11-11
 

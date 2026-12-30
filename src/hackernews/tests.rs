@@ -376,9 +376,17 @@ fn hn_item_id_extracts_only_from_hn_item_urls() {
     let id = HackerNewsItemId::try_from(&url("https://news.ycombinator.com/item?id=42")).unwrap();
     assert_eq!(id.to_string(), "42");
     assert_eq!(
-        Url::from(&id).as_str(),
+        Url::from(id).as_str(),
         "https://news.ycombinator.com/item?id=42"
     );
+    let padded = url("https://news.ycombinator.com/item?id=0042");
+    assert_eq!(
+        HackerNewsItemId::try_from(&padded).unwrap(),
+        id,
+        "Hacker News reads it as 42 too"
+    );
+    let past_u64 = url("https://news.ycombinator.com/item?id=99999999999999999999999");
+    HackerNewsItemId::try_from(&past_u64).unwrap_err();
     HackerNewsItemId::try_from(&url("https://example.com/item?id=42")).unwrap_err();
     HackerNewsItemId::try_from(&url("https://news.ycombinator.com/news")).unwrap_err();
 }

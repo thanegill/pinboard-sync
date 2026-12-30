@@ -26,7 +26,7 @@ use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, Halt, SourceError, UrlKey};
 use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
-use crate::urls::{host_matches, lone_url, UrlExt};
+use crate::urls::lone_url;
 use url::Url;
 
 pub struct RedditCleanupOpts {
@@ -163,7 +163,9 @@ pub async fn run<S: BookmarkStore + AccountState, R: PostInfo>(
     opts: &RedditCleanupOpts,
 ) -> Result<(), SourceError> {
     let reddit_bms = store.snapshot(|bookmark| {
-        bookmark.url.host_is("reddit.com") || opts.is_configured_host(&bookmark.url)
+        is_forum_url(&bookmark.url)
+            || is_forum_url(&unwrap_over18(&bookmark.url))
+            || opts.is_configured_host(&bookmark.url)
     });
 
     let info = fetch_post_info(reddit, opts, &reddit_bms).await?;
@@ -490,14 +492,55 @@ pub fn normalize_url(url: &Url, domain: &str) -> Option<Url> {
     (normalized != *url).then_some(normalized)
 }
 
-/// `url` over https on `domain` when its host is reddit.com or a subdomain, and not
-/// `domain`, else `None`.
+/// `url` over https on `domain` when it [`is_forum_url`] elsewhere, else `None`.
 fn to_reddit_domain(url: &Url, domain: &str) -> Option<Url> {
-    let host = url.host_str()?;
-    if !(host_matches(host, "reddit.com") && host != domain) {
+    if !is_forum_url(url) || url.host_str() == Some(domain) {
         return None;
     }
     with_host(url, domain)
+}
+
+/// The subdomains of reddit.com that serve the forum, besides the languages'.
+const FORUM_SUBDOMAINS: [&str; 11] = [
+    "www", "old", "new", "np", "sh", "m", "i", "amp", "pay", "simple", "ssl",
+];
+
+/// Whether `url` is on reddit.com's forum: the domain itself, a [`FORUM_SUBDOMAINS`] one or a
+/// language's (`de`, `pt-br`), or a post on any other, as Reddit once redirected
+/// `rust.reddit.com`. Its other sites, such as `developers.reddit.com`, have pages the
+/// forum's hosts don't.
+fn is_forum_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host == "reddit.com" {
+        return true;
+    }
+    let Some(subdomain) = host.strip_suffix(".reddit.com") else {
+        return false;
+    };
+    FORUM_SUBDOMAINS.contains(&subdomain) || is_language_subdomain(subdomain) || has_post_path(url)
+}
+
+/// Whether the path is a post's or comment's: `/comments/<id>`, by itself or in a subreddit
+/// or a user's profile.
+fn has_post_path(url: &Url) -> bool {
+    let segments: Vec<&str> = url.path_segments().into_iter().flatten().collect();
+    let path = if let ["r" | "u" | "user", _, path @ ..] = segments.as_slice() {
+        path
+    } else {
+        &segments
+    };
+    matches!(path, ["comments", id, ..] if !id.is_empty())
+}
+
+/// Whether `subdomain` is a language code, such as `de` or `pt-br`.
+fn is_language_subdomain(subdomain: &str) -> bool {
+    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic());
+    match subdomain.split_once('-') {
+        Some((language, region)) => is_code(language) && is_code(region),
+        None => is_code(subdomain),
+    }
 }
 
 /// `url` over https on `host`, or `None` when it is already there.
@@ -651,10 +694,36 @@ mod tests {
     }
 
     #[test]
-    fn host_is_matches_reddit_hosts_only() {
-        assert!(url("https://old.reddit.com/r/rust/").host_is("reddit.com"));
-        assert!(url("http://reddit.com/r/x/").host_is("reddit.com"));
-        assert!(!url("https://example.com/reddit.com/x").host_is("reddit.com"));
+    fn only_the_forums_hosts_and_a_post_on_any_other_are_the_forums() {
+        for forum in [
+            "http://reddit.com/r/x/",
+            "https://www.reddit.com/r/rust/",
+            "https://old.reddit.com/user/someone",
+            "https://np.reddit.com/r/rust/",
+            "https://i.reddit.com/r/rust/comments/abc/x/",
+            "https://de.reddit.com/",
+            "https://pt-br.reddit.com/r/brasil/",
+            "https://rust.reddit.com/comments/abc/x/",
+            "https://rust.reddit.com/r/rust/comments/abc/x/def/",
+            "https://some.reddit.com/user/someone/comments/abc/x/",
+        ] {
+            assert!(is_forum_url(&url(forum)), "{forum}");
+        }
+        for other in [
+            "https://developers.reddit.com/docs/quickstart",
+            "https://support.reddit.com/hc/en-us/articles/1",
+            "https://support.reddit.com/hc/en-us/articles/1/comments/2",
+            "https://support.reddit.com/hc/en-us/community/posts/1/comments/2",
+            "https://ads.reddit.com/",
+            "https://mod.reddit.com/mail/all",
+            "https://rust.reddit.com/",
+            "https://a.b.reddit.com/r/rust/",
+            "https://example.com/reddit.com/x",
+            "https://notreddit.com/r/rust/comments/abc/x/",
+        ] {
+            assert!(!is_forum_url(&url(other)), "{other}");
+            assert_eq!(norm(other, "old.reddit.com"), None, "{other}");
+        }
     }
 
     #[test]

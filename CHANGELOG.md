@@ -105,6 +105,8 @@ with no credential.
   line. It moved a story to its article, or dropped the `find-hn` tag, without the line.
 - `cleanup github` keeps the query and fragment of a GitHub page that is no repo, such as
   `github.com/topics/rust?l=go`. Without them, two such bookmarks became one URL.
+- `cleanup reddit` leaves bookmarks on Reddit's other sites alone, such as
+  `developers.reddit.com`. It moved them to `old.reddit.com`, where the pages don't exist.
 
 ## [0.7.0] - 2026-11-11
 

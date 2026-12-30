@@ -1618,3 +1618,39 @@ async fn cuts_a_note_the_tool_wrote_for_a_new_tag() {
         assert_eq!(writes, 0, "quoted: {quoted}: the cut settles");
     }
 }
+
+#[tokio::test]
+async fn leaves_reddits_other_sites_alone() {
+    let others = [
+        "https://developers.reddit.com/docs/quickstart",
+        "https://support.reddit.com/hc/en-us/articles/1",
+    ];
+    let pinboard = FakePinboard {
+        all: others
+            .into_iter()
+            .chain([
+                "https://de.reddit.com/r/rust/",
+                "https://rust.reddit.com/over18?dest=https%3A%2F%2Fwww.reddit.com%2Fr%2Fgo%2F",
+            ])
+            .map(stored_at)
+            .collect(),
+        ..Default::default()
+    };
+
+    run(
+        &pinboard.cleanup_store(),
+        Some(&FakeReddit::default()),
+        &opts(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        pinboard.updated_urls(),
+        [
+            "https://old.reddit.com/r/rust/",
+            "https://old.reddit.com/r/go/"
+        ],
+        "only the forum's are moved and tagged"
+    );
+}

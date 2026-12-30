@@ -553,15 +553,16 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
 `cleanup --dry-run` shows (`sync`'s dry run can't).
 
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
-  `old.reddit.com`), unwrapping `over18` redirects. A bookmark already on some
+  `old.reddit.com`), unwrapping `over18` redirects. One on a site of Reddit's that isn't
+  the forum, such as `developers.reddit.com`, is left alone. A bookmark already on some
   `[[reddit]]` account's domain stays there, with that account's tag settings, and with
   merging on, a post stored on several collapses onto the first listed. It normalizes tags
   (every `tags` entry and a correctly-cased `subreddit:<sub>`, dropping legacy duplicates)
-  and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the cookie,
-  it tags `over_18` posts `nsfw`, replaces placeholder titles, and adds the author,
-  flair and media tags `sync` writes, each only when no tag with that prefix exists yet.
-  A comment is tagged from its own entry, never its post's. With `--no-nsfw --no-titles`
-  and no `use_post_date`, it skips `/api/info` and needs no cookie.
+  and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the
+  cookie, it tags `over_18` posts `nsfw`, replaces placeholder titles, and adds the
+  author, flair and media tags `sync` writes, each only when no tag with that prefix
+  exists yet. A comment is tagged from its own entry, never its post's. With `--no-nsfw
+  --no-titles` and no `use_post_date`, it skips `/api/info` and needs no cookie.
 - **GitHub** (needs the GitHub token): canonicalizes repo URLs to
   `https://github.com/<owner>/<repo>` (https, lowercase host, no `.git`, trailing slash,
   query or fragment), leaving deeper links like `/issues` alone, and follows renames and

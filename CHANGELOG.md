@@ -107,6 +107,8 @@ with no credential.
 - `sync hackernews` and `backup hackernews` warn of favorites Algolia doesn't return, which
   were left out with nothing said, and `sync` reads on past a page of only those. If none
   comes back, the backup fails and the last one stays.
+- `sync github` and `backup github` fail when GitHub links to a next page in a way they
+  can't read. They took the pages so far for the whole list.
 - A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
   title, no longer fails every command.
 - `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it

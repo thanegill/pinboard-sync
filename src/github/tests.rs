@@ -260,14 +260,18 @@ fn the_owner_tag_follows_its_prefix_and_an_empty_one_disables_it() {
 fn parse_link_next_extracts_next_page() {
     let link = "<https://api.github.com/user/starred?sort=created&page=2>; rel=\"next\", \
                 <https://api.github.com/user/starred?sort=created&page=5>; rel=\"last\"";
-    assert_eq!(parse_link_next(link), Some(2));
+    assert_eq!(parse_link_next(link), Ok(Some(2)));
     let with_per_page = "<https://api.github.com/user/starred?sort=created&direction=desc\
                          &per_page=100&page=3>; rel=\"next\"";
-    assert_eq!(parse_link_next(with_per_page), Some(3));
+    assert_eq!(parse_link_next(with_per_page), Ok(Some(3)));
     assert_eq!(
         parse_link_next("<https://api.github.com/user/starred?page=1>; rel=\"prev\""),
-        None
+        Ok(None)
     );
+    for query in ["after=abc&per_page=100", "page=", "page=x", ""] {
+        let link = format!("<https://api.github.com/user/starred?{query}>; rel=\"next\"");
+        assert_eq!(parse_link_next(&link), Err(UnreadableNextLink), "{query:?}");
+    }
 }
 
 #[test]

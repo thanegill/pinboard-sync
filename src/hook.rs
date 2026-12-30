@@ -178,6 +178,19 @@ mod tests {
         assert_eq!(hook.as_deref(), Some("env-hook"));
     }
 
+    /// clap hands `sync` and `backup` a variable set to nothing as an empty command, and
+    /// `cleanup` reads it itself.
+    #[test]
+    fn an_empty_variable_leaves_the_hook_to_the_config() {
+        let _env = FakeSecretEnv::set(&[("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE", "")]);
+        let (account, config) = account_and_source_hooks();
+        let cleanup = cleanup_hook(Some(&account), &config);
+        let sync = RedditAccount::hook(Some(&account), Some(String::new()), &config);
+
+        assert_eq!(cleanup.as_deref(), Some("account-hook"));
+        assert_eq!(sync, cleanup);
+    }
+
     #[test]
     fn cleanup_uses_the_account_hook_when_no_env_is_set() {
         let (account, config) = account_and_source_hooks();

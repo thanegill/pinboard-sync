@@ -214,14 +214,16 @@ impl From<&DateFlags> for WriteSettings {
 }
 
 /// The auth-failure hook: `flag` (or its env var), else the account's, else the per-source
-/// default, else `[hooks]`.
+/// default, else `[hooks]`. An empty `flag` counts as not given, so `--on-auth-failure ''`
+/// can't turn a configured hook off.
 pub fn resolve_hook(
     flag: Option<String>,
     account_override: Option<&str>,
     source_override: Option<&str>,
     config: &Config,
 ) -> Option<String> {
-    flag.or_else(|| account_override.map(str::to_owned))
+    flag.filter(|command| !command.is_empty())
+        .or_else(|| account_override.map(str::to_owned))
         .or_else(|| source_override.map(str::to_owned))
         .or_else(|| config.hooks.on_auth_failure.clone())
 }

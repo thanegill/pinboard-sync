@@ -168,6 +168,8 @@ with no credential.
   it, or nothing is written.
 - `backup` fails, and keeps the last snapshot, when an account that had bookmarks answers
   with none. The error says how to accept it if you did delete them all.
+- An empty `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, or `--on-auth-failure ""`, leaves the hook
+  to the config in every command. `sync` and `backup` ran no hook with it.
 - `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11

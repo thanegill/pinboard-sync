@@ -186,6 +186,8 @@ with no credential.
 - The release's Linux binary runs on any x86_64 distribution. It needed a library from the
   Nix store, so it started almost nowhere.
 - `backup` removes the temporary files that killed runs left in its directory.
+- A `.env` with a NUL byte in a value is an error that names its line. Every command crashed
+  and showed the value, `--help` included.
 
 ## [0.7.0] - 2026-11-11
 

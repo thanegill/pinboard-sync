@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -76,7 +76,11 @@ fn read(path: &Path) -> Result<Vec<(String, String)>> {
         lines_read: &lines_read,
     };
     dotenvy::from_read_iter(reader)
-        .map(|entry| entry.map_err(|e| describe(e, lines_read.get())))
+        .map(|entry| {
+            let entry = entry.map_err(|e| describe(e, lines_read.get()))?;
+            refuse_nul(&entry.1, &bytes, lines_read.get())?;
+            Ok(entry)
+        })
         .collect::<Result<_>>()
         .with_context(|| format!("loading {}", path.display()))
 }
@@ -97,6 +101,21 @@ fn describe(error: dotenvy::Error, lines_read: usize) -> anyhow::Error {
         dotenvy::Error::Io(e) => anyhow::Error::new(e).context(format!("line {lines_read}")),
         dotenvy::Error::EnvVar(_) | _ => anyhow!("line {lines_read} can't be parsed"),
     }
+}
+
+/// Error if `value`, read from the first `lines_read` lines of `bytes`, has a NUL byte,
+/// which `env::set_var` panics on, quoting the value.
+fn refuse_nul(value: &str, bytes: &[u8], lines_read: usize) -> Result<()> {
+    if !value.contains('\0') {
+        return Ok(());
+    }
+    let lines = bytes.split(|&byte| byte == b'\n').take(lines_read);
+    let line = (1..)
+        .zip(lines)
+        .filter(|(_, line)| line.contains(&0))
+        .last()
+        .map_or(lines_read, |(number, _)| number);
+    bail!("line {line} has a NUL byte, which no variable can hold");
 }
 
 /// A reader handing out at most one line per `read`, counting each line it finishes. The
@@ -183,6 +202,30 @@ mod tests {
         assert!(
             error.ends_with(": line 2: stream did not contain valid UTF-8"),
             "{error}"
+        );
+    }
+
+    /// `set_var` panics on one, quoting the value.
+    #[test]
+    fn a_nul_byte_is_an_error_that_names_the_line_but_not_the_value() {
+        for (text, line) in [
+            (format!("X={SECRET}\0def\n"), 1),
+            (format!("A=1\n# a comment\nB=\"x\n{SECRET}\0\"\nC=2\n"), 4),
+            (format!("A=1\n# not a value: \0\nB={SECRET}\0"), 3),
+        ] {
+            let error = format!("{:#}", read_text(&text).unwrap_err());
+            assert!(error.contains("/.env: "), "{error}");
+            assert!(
+                error.ends_with(&format!(
+                    ": line {line} has a NUL byte, which no variable can hold"
+                )),
+                "{text:?}: {error}"
+            );
+            assert!(!error.contains(SECRET), "{error}");
+        }
+        assert_eq!(
+            read_text("A=1\n# not a value: \0\nB=2\n").unwrap(),
+            entries(&[("A", "1"), ("B", "2")])
         );
     }
 

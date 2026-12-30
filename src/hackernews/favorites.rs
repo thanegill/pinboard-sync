@@ -10,7 +10,7 @@ use log::{debug, warn};
 use markup5ever_rcdom::{NodeData, RcDom};
 use url::Url;
 
-use super::{HackerNewsClient, HackerNewsItemId, NotHnItemId};
+use super::{HackerNewsClient, HackerNewsItem, HackerNewsItemId, NotHnItemId};
 use crate::backup::{RawKind, RawSink};
 use crate::http::{read_body, retry_after_up_to};
 use crate::source::{page_is_caught_up, BookmarkDraft, DedupKey, Halt, SourceError};
@@ -23,6 +23,8 @@ pub(super) const FAVORITES_PAGE_PAUSE: Duration = Duration::from_millis(500);
 /// The most "More" links followed (30 items a page), so a malformed or looping link can't
 /// spin the scrape forever.
 pub(super) const MAX_FAVORITES_PAGES: usize = 100;
+/// The most item ids one warning names, a page's worth.
+const MISSING_NAMED: usize = 30;
 
 /// One of a user's two favorites listings.
 #[derive(Debug, Clone, Copy)]
@@ -96,6 +98,7 @@ impl HackerNewsClient {
                     "{stream} for '{}': 'More' link looped back to {url}; stopping",
                     self.username
                 );
+                sink.mark_truncated(format!("{stream} looped back to an earlier page"));
                 break;
             }
             if page > 1 {
@@ -140,9 +143,8 @@ impl HackerNewsClient {
             }
             let caught_up = match synced_keys {
                 Some(synced_keys) => {
-                    let page_drafts =
-                        self.drafts_by_id(self.algolia.fetch_items(&ids, sink).await?);
-                    let caught_up = is_caught_up(&ids, &page_drafts, synced_keys);
+                    let (page_drafts, caught_up) =
+                        self.page_drafts(stream, &ids, synced_keys, sink).await?;
                     drafts.extend(page_drafts);
                     caught_up
                 }
@@ -156,9 +158,71 @@ impl HackerNewsClient {
                 );
                 break;
             }
-            next = more.and_then(|href| self.resolve(&href, stream));
+            let Some(href) = more else {
+                break;
+            };
+            next = self.resolve(&href, stream);
+            if next.is_none() {
+                sink.mark_truncated(format!(
+                    "{stream} stopped at page {page}, whose 'More' link can't be followed"
+                ));
+            }
         }
         Ok(FavoriteIds { ids: out, drafts })
+    }
+
+    /// The drafts the items of a page of `ids` make, and whether that page [is caught
+    /// up](is_caught_up). One that Algolia returned no item for isn't: nothing says that
+    /// its favorites are saved.
+    async fn page_drafts(
+        &self,
+        stream: &str,
+        ids: &[HackerNewsItemId],
+        synced_keys: &HashSet<DedupKey>,
+        sink: &mut RawSink,
+    ) -> Result<(HashMap<HackerNewsItemId, BookmarkDraft>, bool), SourceError> {
+        let items = self.algolia.fetch_items(ids, sink).await?;
+        self.warn_of_missing(stream, ids, &items);
+        let is_unanswered = items.is_empty();
+        let drafts = self.drafts_by_id(items);
+        let caught_up = !is_unanswered && is_caught_up(ids, &drafts, synced_keys);
+        Ok((drafts, caught_up))
+    }
+
+    /// Warns of the favorites in `ids` that Algolia returned no item for, whether deleted
+    /// or missing from its index, since nothing else is ever said of them and a later run
+    /// that stops at a caught-up page doesn't come back to them.
+    pub(super) fn warn_of_missing(
+        &self,
+        what: &str,
+        ids: &[HackerNewsItemId],
+        items: &HashMap<HackerNewsItemId, HackerNewsItem>,
+    ) {
+        let missing: Vec<String> = ids
+            .iter()
+            .filter(|id| !items.contains_key(*id))
+            .map(ToString::to_string)
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let named: Vec<&str> = missing
+            .iter()
+            .take(MISSING_NAMED)
+            .map(String::as_str)
+            .collect();
+        let more = match missing.len() - named.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        warn!(
+            "{what} for '{}': left out {} of {} that Algolia has no item for: {}{more}. If \
+             they are still on Hacker News, `sync hackernews --limit all` can add them later",
+            self.username,
+            missing.len(),
+            ids.len(),
+            named.join(", ")
+        );
     }
 
     /// The body of the favorites page at `url`. A 429 halts the walk as
@@ -197,10 +261,19 @@ impl HackerNewsClient {
     }
 
     /// A "More" href (usually relative, `favorites?id=u&p=2`) resolved against `base`, or
-    /// `None` for another host, so a hostile page can't steer the crawler elsewhere.
+    /// `None`, with a warning, for one that is no URL or on another host, so a hostile page
+    /// can't steer the crawler elsewhere.
     pub(super) fn resolve(&self, href: &str, stream: &str) -> Option<String> {
         let base = Url::parse(&self.base).ok()?;
-        let resolved = base.join(href).ok()?;
+        let resolved = base
+            .join(href)
+            .map_err(|e| {
+                warn!(
+                    "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
+                    self.username
+                );
+            })
+            .ok()?;
         if resolved.host_str() != base.host_str() {
             warn!(
                 "{stream} for '{}': ignoring 'More' link to foreign host {resolved}",

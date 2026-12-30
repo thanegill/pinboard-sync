@@ -18,12 +18,12 @@ use crate::config::own_then_configured;
 use crate::htmltext::collapse_whitespace;
 use crate::keys::RedditKeys;
 use crate::reddit::model::{
-    cased_subreddit, created_at, unwrap_over18, RedditConfig, RedditKind, RedditListingEntry,
-    RedditSavedItem, THREAD,
+    cased_subreddit, created_at, is_forum_url, permalink_ids, unwrap_over18, RedditConfig,
+    RedditKind, RedditListingEntry, RedditSavedItem, THREAD,
 };
 use crate::reddit::PostInfo;
 use crate::secrets::SecretSpec;
-use crate::source::{DedupKey, Halt, SourceError, UrlKey};
+use crate::source::{Halt, SourceError};
 use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
 use crate::urls::lone_url;
@@ -192,7 +192,7 @@ struct RedditCleanupPass<'a, S> {
     /// From [`RedditCleanupOpts::reddit_keys`].
     keys: RedditKeys,
     /// From [`collapse_hosts`].
-    collapse_hosts: HashMap<DedupKey, String>,
+    collapse_hosts: HashMap<String, String>,
 }
 
 impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
@@ -201,8 +201,8 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
         let mut new_url = opts.natural_url(&bookmark.url);
         if let Some(host) = self
             .keys
-            .dedup_key(&new_url)
-            .and_then(|key| self.collapse_hosts.get(&key))
+            .path_key(&new_url)
+            .and_then(|path| self.collapse_hosts.get(&path))
         {
             new_url = with_host(&new_url, host).unwrap_or(new_url);
         }
@@ -449,22 +449,22 @@ async fn fall_back_to_saved<R: PostInfo>(
 }
 
 /// For each post or comment still on several hosts after
-/// [`RedditCleanupOpts::natural_url`], the host its copies collapse onto: the earliest
-/// account domain in config order, so they meet on one URL, where the driver merges them,
-/// whichever account runs.
+/// [`RedditCleanupOpts::natural_url`], the host its copies collapse onto, by path: the
+/// earliest account domain in config order, so they meet on one URL, where the driver
+/// merges them, whichever account runs.
 fn collapse_hosts(
     bookmarks: &[Bookmark],
     opts: &RedditCleanupOpts,
     keys: &RedditKeys,
-) -> HashMap<DedupKey, String> {
-    let mut hosts_by_key: HashMap<DedupKey, BTreeSet<String>> = HashMap::new();
+) -> HashMap<String, String> {
+    let mut hosts_by_path: HashMap<String, BTreeSet<String>> = HashMap::new();
     for bookmark in bookmarks {
         let url = opts.natural_url(&bookmark.url);
-        let (Some(key), Some(host)) = (keys.dedup_key(&url), url.host_str()) else {
+        let (Some(path), Some(host)) = (keys.path_key(&url), url.host_str()) else {
             continue;
         };
-        hosts_by_key
-            .entry(key)
+        hosts_by_path
+            .entry(path)
             .or_default()
             .insert(host.to_ascii_lowercase());
     }
@@ -475,10 +475,10 @@ fn collapse_hosts(
             .position(|account| account.domain.eq_ignore_ascii_case(host));
         (position.unwrap_or(usize::MAX), host.clone())
     };
-    hosts_by_key
+    hosts_by_path
         .into_iter()
         .filter(|(_, hosts)| hosts.len() > 1)
-        .filter_map(|(key, hosts)| Some((key, hosts.into_iter().min_by_key(rank)?)))
+        .filter_map(|(path, hosts)| Some((path, hosts.into_iter().min_by_key(rank)?)))
         .collect()
 }
 
@@ -498,49 +498,6 @@ fn to_reddit_domain(url: &Url, domain: &str) -> Option<Url> {
         return None;
     }
     with_host(url, domain)
-}
-
-/// The subdomains of reddit.com that serve the forum, besides the languages'.
-const FORUM_SUBDOMAINS: [&str; 11] = [
-    "www", "old", "new", "np", "sh", "m", "i", "amp", "pay", "simple", "ssl",
-];
-
-/// Whether `url` is on reddit.com's forum: the domain itself, a [`FORUM_SUBDOMAINS`] one or a
-/// language's (`de`, `pt-br`), or a post on any other, as Reddit once redirected
-/// `rust.reddit.com`. Its other sites, such as `developers.reddit.com`, have pages the
-/// forum's hosts don't.
-fn is_forum_url(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host == "reddit.com" {
-        return true;
-    }
-    let Some(subdomain) = host.strip_suffix(".reddit.com") else {
-        return false;
-    };
-    FORUM_SUBDOMAINS.contains(&subdomain) || is_language_subdomain(subdomain) || has_post_path(url)
-}
-
-/// Whether the path is a post's or comment's: `/comments/<id>`, by itself or in a subreddit
-/// or a user's profile.
-fn has_post_path(url: &Url) -> bool {
-    let segments: Vec<&str> = url.path_segments().into_iter().flatten().collect();
-    let path = if let ["r" | "u" | "user", _, path @ ..] = segments.as_slice() {
-        path
-    } else {
-        &segments
-    };
-    matches!(path, ["comments", id, ..] if !id.is_empty())
-}
-
-/// Whether `subdomain` is a language code, such as `de` or `pt-br`.
-fn is_language_subdomain(subdomain: &str) -> bool {
-    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic());
-    match subdomain.split_once('-') {
-        Some((language, region)) => is_code(language) && is_code(region),
-        None => is_code(subdomain),
-    }
 }
 
 /// `url` over https on `host`, or `None` when it is already there.
@@ -566,38 +523,25 @@ pub fn extract_subreddit(url: &Url) -> Option<String> {
 
 /// The post fullname (`t3_<id>`) of a post or comment permalink.
 pub fn post_fullname(url: &Url) -> Option<String> {
-    let (_, after) = url.path().split_once("/comments/")?;
-    let id: String = after.chars().take_while(|c| c.is_alphanumeric()).collect();
-    (!id.is_empty()).then(|| format!("t3_{id}"))
+    permalink_ids(url).map(|(post, _)| format!("t3_{post}"))
 }
 
 /// Whether `url` is a comment (`/comments/<post>/<slug>/<comment>/`). A comment gets the
 /// comment tag and its own fullname's tags, and no notes retrofit: its post-keyed data is
 /// the parent thread's.
 fn is_comment_url(url: &Url) -> bool {
-    let Some((_, rest)) = url.path().split_once("/comments/") else {
-        return false;
-    };
-    // post -> [id, slug]; comment -> [id, slug, comment-id].
-    rest.split('/').filter(|s| !s.is_empty()).count() >= 3
+    comment_fullname(url).is_some()
 }
 
 /// The comment's fullname for a comment permalink, else the post's.
 fn own_fullname(url: &Url) -> Option<String> {
-    if is_comment_url(url) {
-        comment_fullname(url)
-    } else {
-        post_fullname(url)
-    }
+    comment_fullname(url).or_else(|| post_fullname(url))
 }
 
 /// A comment permalink's fullname (`t1_<id>`), or `None` for a post.
 fn comment_fullname(url: &Url) -> Option<String> {
-    let (_, rest) = url.path().split_once("/comments/")?;
-    let id = rest.split('/').filter(|s| !s.is_empty()).nth(2)?;
-    id.chars()
-        .all(char::is_alphanumeric)
-        .then(|| format!("t1_{id}"))
+    let (_, comment) = permalink_ids(url)?;
+    Some(format!("t1_{}", comment?))
 }
 
 /// The tags with the base tags ensured, the `subreddit:<sub>` tag derived from the URL
@@ -663,14 +607,11 @@ fn note_is_tool_generated(
         || is_self_link_notes(note, url, keys)
 }
 
-/// Whether `notes` is only a link to the post at `url`, by `keys`, so across hosts and
-/// case: the self-link the tool once wrote into an empty self-post.
+/// Whether `notes` is only a link to the post at `url`, by `keys`' paths, so across hosts
+/// and case: the self-link the tool once wrote into an empty self-post.
 fn is_self_link_notes(notes: &str, url: &Url, keys: &RedditKeys) -> bool {
-    let notes_key = lone_url(notes);
-    let notes_key = notes_key
-        .as_ref()
-        .and_then(|notes_url| keys.dedup_key(notes_url));
-    notes_key.is_some() && notes_key == keys.dedup_key(url)
+    let linked_path = lone_url(notes).and_then(|link| keys.path_key(&link));
+    linked_path.is_some() && linked_path == keys.path_key(url)
 }
 
 /// The generic placeholder titles Reddit bookmarks often get from a browser.
@@ -687,6 +628,7 @@ mod tests {
 
     use super::*;
     use crate::keys::HackerNewsKeys;
+    use crate::source::UrlKey;
     use crate::test_support::{strings, url};
 
     fn norm(u: &str, domain: &str) -> Option<String> {
@@ -805,6 +747,10 @@ mod tests {
             "https://old.reddit.com/r/rust/comments/abc/title/def/?context=3"
         )));
         assert!(!is_comment_url(&url("https://old.reddit.com/r/rust/")));
+        for comment in ["/comments/abc//def/", "/comments/abc/comment/def/"] {
+            let comment = url(&format!("https://old.reddit.com{comment}"));
+            assert_eq!(own_fullname(&comment).as_deref(), Some("t1_def"));
+        }
     }
 
     #[test]
@@ -944,6 +890,17 @@ mod tests {
                 .prop_map(|(sub, id, comment)| format!("/r/{sub}/comments/{id}/x/{comment}")),
             "[A-Za-z0-9_]{3,21}".prop_map(|sub| format!("/r/{sub}")),
             "[a-z0-9]{5,7}".prop_map(|id| format!("/comments/{id}")),
+            (
+                "[a-z0-9]{5,7}",
+                "[a-z0-9]{7}",
+                prop::sample::select(vec!["", "comment"])
+            )
+                .prop_map(|(id, comment, title)| format!("/comments/{id}/{title}/{comment}")),
+            ("[A-Za-z0-9_]{3,21}", "[a-z0-9]{5,7}")
+                .prop_map(|(user, id)| format!("/user/{user}/comments/{id}")),
+            ("[A-Za-z0-9_]{3,21}", "[A-Za-z0-9]{10}")
+                .prop_map(|(sub, id)| format!("/r/{sub}/s/{id}")),
+            Just("/search".to_owned()),
         ];
         (
             prop::sample::select(vec!["http", "https"]),
@@ -957,7 +914,12 @@ mod tests {
             ]),
             path,
             prop::sample::select(vec!["", "/"]),
-            prop::sample::select(vec!["", "?utm_source=share", "?context=3#thing"]),
+            prop::sample::select(vec![
+                "",
+                "?utm_source=share",
+                "?context=3#thing",
+                "?q=b&a=1#!route",
+            ]),
         )
             .prop_map(|(scheme, host, path, slash, tail)| {
                 format!("{scheme}://{host}{path}{slash}{tail}")

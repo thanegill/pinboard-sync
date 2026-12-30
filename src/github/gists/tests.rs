@@ -321,7 +321,8 @@ proptest! {
         );
         let stored = url(&format!("https://{host}/{path}{suffix}"));
         prop_assert_eq!(gist_root_id(&stored), None, "{}", stored);
-        let own_url = format!("{GIST_HOST}/{}", path.to_ascii_lowercase());
+        let query = stored.query().map_or_else(String::new, |query| format!("?{query}"));
+        let own_url = format!("{GIST_HOST}/{}{query}", path.to_ascii_lowercase());
         prop_assert_eq!(
             GitHubKeys.dedup_key(&stored),
             Some(own_url.clone().into()),

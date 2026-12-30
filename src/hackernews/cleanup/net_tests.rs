@@ -255,6 +255,52 @@ async fn link_discussions_adds_hn_link_to_tagged_article() {
     );
 }
 
+/// Algolia ranks loosely, so its first hit can be a story on another page of the same site.
+#[tokio::test]
+async fn link_discussions_takes_no_story_on_an_article_with_another_query() {
+    let paper = |id: u32| format!("https://papers.ssrn.com/sol3/papers.cfm?abstract_id={id}");
+    let algolia = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .and(query_param("restrictSearchableAttributes", "url"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [
+                { "objectID": "98", "url": paper(222), "_tags": ["story"] },
+                { "objectID": "99", "url": paper(111), "_tags": ["story"] }
+            ]
+        })))
+        .mount(&algolia)
+        .await;
+    let tagged = |id: u32| Bookmark {
+        tags: tag_list(&["find-hn"]),
+        ..stored_at(&paper(id))
+    };
+    let pinboard = FakePinboard {
+        all: vec![tagged(111), tagged(333)],
+        ..Default::default()
+    };
+
+    run(
+        &pinboard.cleanup_store(),
+        &algolia_client(&algolia),
+        &HackerNewsCleanupOpts {
+            link_discussions: true,
+            dates: NO_DATING,
+            config: HackerNewsConfig::default(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let updated = pinboard.updated.borrow();
+    assert_eq!(updated.len(), 1, "333 has no story: {updated:?}");
+    assert_eq!(updated[0].url, paper(111));
+    assert_eq!(
+        updated[0].extended,
+        "HN Link: https://news.ycombinator.com/item?id=99"
+    );
+}
+
 /// The link pass looks up only articles carrying the marker tag: neither an untagged
 /// article nor a tagged HN item costs a URL search.
 #[tokio::test]

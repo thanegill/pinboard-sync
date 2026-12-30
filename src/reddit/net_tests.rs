@@ -172,6 +172,15 @@ async fn fetch_saved_terminates_when_after_cursor_loops() {
     let (entries, waits) = crate::http::recording_waits(client.fetch_saved()).await;
     assert_eq!(entries.unwrap().len(), 2);
     assert_eq!(waits, [REQUEST_PAUSE]);
+
+    let dump = crate::http::recording_waits(client.dump()).await.0.unwrap();
+    assert!(
+        dump.truncated
+            .as_ref()
+            .is_some_and(|why| why.contains("looped back to t3_loop")),
+        "{:?}",
+        dump.truncated
+    );
 }
 
 #[tokio::test]
@@ -452,6 +461,38 @@ async fn three_saved_pages(server: &MockServer, hits: [u64; 3]) {
             .mount(server)
             .await;
     }
+}
+
+/// Only a missing cursor ends the listing, not a page with nothing on it.
+#[tokio::test]
+async fn an_empty_saved_page_with_a_cursor_is_read_past() {
+    let server = MockServer::start().await;
+    Mock::given(path("/user/psophis/saved.json"))
+        .and(query_param_is_missing("after"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "Listing", "data": { "after": "t3_n", "children": [] }
+        })))
+        .mount(&server)
+        .await;
+    three_saved_pages(&server, [0, 1, 1]).await;
+
+    let client = reddit_client(&server);
+    let (drafts, _) = crate::http::recording_waits(client.fetch_incremental(&HashSet::new())).await;
+    assert_eq!(titles(&drafts.unwrap()), ["o", "p"]);
+}
+
+#[tokio::test]
+async fn a_listing_without_children_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {} })))
+        .mount(&server)
+        .await;
+    let error = reddit_client(&server).fetch().await.unwrap_err();
+    assert!(
+        error.to_string().contains("parsing saved listing response"),
+        "{error}"
+    );
 }
 
 /// A client reading `psophis`'s saved listing from `server`, with no cookie.

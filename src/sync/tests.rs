@@ -132,6 +132,39 @@ async fn filter_new_skips_present_then_write_adds_the_rest() {
 }
 
 #[tokio::test]
+async fn a_draft_held_at_another_url_is_named_at_debug() {
+    let reddit = FakeReddit {
+        saved: vec![
+            post("t3_a", "/r/rust/comments/a/x/"),
+            post("t3_b", "/r/rust/comments/b/y/"),
+        ],
+        ..Default::default()
+    };
+    let existing = [
+        bookmark("https://www.reddit.com/r/Rust/comments/a/x/"),
+        bookmark("https://old.reddit.com/r/rust/comments/b/y/"),
+        bookmark("https://www.reddit.com/r/rust/comments/b/y/"),
+    ];
+    let drafts = reddit.fetch().await.unwrap();
+
+    let (new, logs) =
+        crate::test_support::capturing_all_logs(async { filter_new(&reddit, drafts, &existing) })
+            .await;
+
+    assert!(new.is_empty(), "{new:?}");
+    let [log] = logs.as_slice() else {
+        panic!("expected one line, got {logs:?}");
+    };
+    assert!(
+        log.ends_with(
+            "not adding https://old.reddit.com/r/rust/comments/a/x/: \
+             already bookmarked as https://www.reddit.com/r/Rust/comments/a/x/"
+        ),
+        "{log}"
+    );
+}
+
+#[tokio::test]
 async fn present_bookmark_with_unparseable_time_still_dedups() {
     // A stored `time` that won't parse reads back as no timestamp. Missing from the dedup
     // set, the bookmark would be re-added, clobbering its date, title, tags and notes.

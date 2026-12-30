@@ -666,6 +666,7 @@ impl GitHubClient {
             }
             if !visited.insert(page) {
                 warn!("{label}: 'next' link looped back to page {page}; stopping");
+                sink.mark_truncated(format!("{label} looped back to page {page}"));
                 break;
             }
             let resp = self
@@ -686,8 +687,9 @@ impl GitHubClient {
             let next = resp
                 .headers()
                 .get(reqwest::header::LINK)
-                .and_then(|v| v.to_str().ok())
-                .and_then(parse_link_next);
+                .map_or(Ok(None), |link| {
+                    parse_link_next(&String::from_utf8_lossy(link.as_bytes()))
+                });
             if !status.is_success() {
                 return Err(self.refusal(label, resp).await);
             }
@@ -711,6 +713,12 @@ impl GitHubClient {
                 break;
             }
 
+            let next = next.map_err(|UnreadableNextLink| {
+                anyhow::anyhow!(
+                    "{label}: page {page} links to a next page with no page number, so the \
+                     rest can't be read; GitHub's paging may have changed"
+                )
+            })?;
             match next {
                 Some(p) => page = p,
                 None => break,
@@ -751,14 +759,20 @@ impl UrlKey for GitHubClient {
     }
 }
 
-/// The `page` of a `Link` header's `rel="next"`, if any.
-fn parse_link_next(link: &str) -> Option<u32> {
-    let next = link.split(',').find(|part| part.contains("rel=\"next\""))?;
-    let url = next.split('<').nth(1)?.split('>').next()?;
-    url.split(['?', '&'])
-        .find_map(|kv| kv.strip_prefix("page="))?
-        .parse()
-        .ok()
+/// A `Link` header has a `rel="next"` that names no page, such as a cursor.
+#[derive(Debug, PartialEq, Eq)]
+struct UnreadableNextLink;
+
+/// The `page` of a `Link` header's `rel="next"`, or `None` on the last page.
+fn parse_link_next(link: &str) -> Result<Option<u32>, UnreadableNextLink> {
+    let Some(next) = link.split(',').find(|part| part.contains("rel=\"next\"")) else {
+        return Ok(None);
+    };
+    next.split(['?', '&', '>'])
+        .find_map(|parameter| parameter.strip_prefix("page="))
+        .and_then(|page| page.parse().ok())
+        .map(Some)
+        .ok_or(UnreadableNextLink)
 }
 
 #[cfg(test)]

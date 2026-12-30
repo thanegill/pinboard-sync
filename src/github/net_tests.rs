@@ -202,6 +202,45 @@ async fn fetch_terminates_when_next_link_loops_back() {
     let drafts = client.fetch().await.unwrap();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].bookmark.title, "a/one");
+
+    let truncated = client.dump().await.unwrap().truncated;
+    assert!(
+        truncated
+            .as_ref()
+            .is_some_and(|why| why.contains("looped back to page 1")),
+        "{truncated:?}"
+    );
+}
+
+/// Ending the read there would pass a first page off as the whole list, and a later `sync`
+/// that finds it bookmarked would never go past it.
+#[tokio::test]
+async fn a_next_link_without_a_page_fails_a_sync_and_a_backup() {
+    let server = MockServer::start().await;
+    let next = format!("<{}/user/starred?after=abc>; rel=\"next\"", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("link", next.as_str())
+                .set_body_json(json!([
+                    { "starred_at": "2023-01-02T03:04:05Z",
+                      "repo": { "full_name": "a/one", "html_url": "https://github.com/a/one" } }
+                ])),
+        )
+        .mount(&server)
+        .await;
+    let client = github_client(&server);
+    let fetched = client.fetch_incremental(&HashSet::new()).await.map(|_| ());
+    let dumped = client.dump().await.map(|_| ());
+    for result in [fetched, dumped] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("next page with no page number"), "{error}");
+    }
+
+    let synced = client.synced_keys(&[crate::test_support::stored_at("https://github.com/a/one")]);
+    let caught_up = client.fetch_incremental(&synced).await.unwrap();
+    assert_eq!(titles(&caught_up), ["a/one"], "the next page isn't needed");
 }
 
 #[tokio::test]

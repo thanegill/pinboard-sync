@@ -7,6 +7,7 @@ use crate::test_support::{
     assert_cleanup_changes_nothing, strings, synced_account, ROUND_TRIP_DATINGS,
 };
 use serde_json::json;
+use std::future::Future;
 use std::time::Duration;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -842,5 +843,196 @@ async fn cleanup_leaves_what_sync_wrote_as_it_is() {
             })
             .await;
         }
+    }
+}
+
+/// Stories on one site's pages that differ only in the query are each saved, and none is
+/// added again once `cleanup github` has gone over them. The server answers every repo
+/// lookup 404, as GitHub does for a page that is no repo's.
+#[tokio::test]
+async fn stories_linking_github_pages_are_each_saved_and_not_re_added_after_cleanup_github() {
+    use crate::github::{cleanup, GitHubClient, GitHubConfig};
+    use crate::test_support::{replay, FakePinboard, NO_DATING};
+
+    let server = MockServer::start().await;
+    let github = GitHubClient::with_base_url("tok".into(), GitHubConfig::default(), server.uri());
+    let client = hackernews_client(UNUSED.into(), UNUSED.into());
+    let drafts = [
+        "https://www.github.com/O/R.git/?tab=readme-ov-file#readme",
+        "https://github.com/topics/rust?l=go&s=stars",
+        "https://github.com/topics/rust?l=zig&s=stars",
+        "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug",
+        "https://github.com/topics/cobol.git",
+        "https://github.com/o/r/issues?q=is%3Aclosed",
+        "https://github.com/search?q=rust&type=repositories",
+        "https://github.com/search?q=zig&type=repositories",
+        "https://example.com/paper.cfm?id=1#!page/2",
+        "https://example.com/paper.cfm?id=1#!page/3",
+    ]
+    .map(|article| client.story_draft(article));
+
+    let synced = client.sync_once(&drafts, &[]).await;
+    assert_eq!(synced.len(), drafts.len(), "{synced:?}");
+
+    let pinboard = FakePinboard {
+        all: synced.clone(),
+        ..Default::default()
+    };
+    cleanup::run(&pinboard.cleanup_store(), &github, NO_DATING, &[])
+        .await
+        .unwrap();
+    let cleaned = replay(&synced, &pinboard.ops.borrow());
+    assert_eq!(client.sync_once(&drafts, &cleaned).await, cleaned);
+}
+
+/// Two stories pages, 1 and 2 then 3, no comments, and an Algolia that answers with `hits`.
+async fn stories_answered_with(hits: serde_json::Value) -> (MockServer, MockServer) {
+    let (hn, algolia) = (MockServer::start().await, MockServer::start().await);
+    for (stream, ids, more) in [
+        (
+            Mock::given(query_param_is_missing("comments")).and(query_param_is_missing("p")),
+            &[1, 2][..],
+            Some("favorites?id=psophis&amp;p=2"),
+        ),
+        (Mock::given(query_param("p", "2")), &[3][..], None),
+        (Mock::given(query_param("comments", "t")), &[][..], None),
+    ] {
+        stream
+            .and(path("/favorites"))
+            .respond_with(favorites_page(ids, more))
+            .expect(1)
+            .mount(&hn)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(hits))
+        .mount(&algolia)
+        .await;
+    (hn, algolia)
+}
+
+/// The output of `read` and the warnings it logged, its pauses skipped.
+fn with_warnings<T>(read: impl Future<Output = T>) -> impl Future<Output = (T, Vec<String>)> {
+    let read = Box::pin(read);
+    async move {
+        let ((output, _), logs) =
+            crate::test_support::capturing_logs(crate::http::recording_waits(read)).await;
+        let warnings = crate::test_support::warnings(&logs);
+        (output, warnings.into_iter().map(str::to_owned).collect())
+    }
+}
+
+fn text_post(id: u32) -> serde_json::Value {
+    json!({ "objectID": id.to_string(), "title": "T", "author": "a", "_tags": ["story"] })
+}
+
+#[tokio::test]
+async fn a_favorite_algolia_lacks_is_left_out_with_a_warning() {
+    let answer = json!({ "hits": [text_post(1), text_post(3)] });
+
+    let (hn, algolia) = stories_answered_with(answer.clone()).await;
+    let client = hackernews_client(hn.uri(), algolia.uri());
+    let (drafts, incremental) = with_warnings(client.fetch_incremental(&HashSet::new())).await;
+    assert_eq!(drafts.unwrap().len(), 2);
+
+    let (hn, algolia) = stories_answered_with(answer).await;
+    let client = hackernews_client(hn.uri(), algolia.uri());
+    let (dump, full) = with_warnings(client.dump()).await;
+    assert_eq!(dump.unwrap().records.unwrap().len(), 2);
+
+    for (warnings, total) in [(incremental, 2), (full, 3)] {
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one warning, got {warnings:?}");
+        };
+        let named = format!("left out 1 of {total} that Algolia has no item for: 2.");
+        assert!(warning.contains(&named), "{warning}");
+        assert!(warning.contains("--limit all"), "{warning}");
+    }
+}
+
+/// An outage's empty answer: a page of which nothing came back doesn't end the read, and
+/// `sync` writes nothing without failing, as a user whose only favorite was deleted would
+/// fail for ever. A backup does fail, before anything is written.
+#[tokio::test]
+async fn algolia_returning_no_favorite_warns_in_sync_and_fails_a_backup() {
+    let (hn, algolia) = stories_answered_with(json!({ "hits": [] })).await;
+    let client = hackernews_client(hn.uri(), algolia.uri());
+    let (drafts, warnings) = with_warnings(client.fetch_incremental(&HashSet::new())).await;
+    let drafts = drafts.unwrap();
+    assert!(drafts.is_empty(), "{drafts:?}");
+    assert_eq!(warnings.len(), 2, "one a page: {warnings:?}");
+
+    let (hn, algolia) = stories_answered_with(json!({ "hits": [] })).await;
+    let client = hackernews_client(hn.uri(), algolia.uri());
+    let error = with_warnings(client.dump())
+        .await
+        .0
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("returned none of the favorites"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_algolia_answer_without_hits_is_an_error() {
+    let (hn, algolia) = stories_answered_with(json!({ "message": "index moved" })).await;
+    // Neither read gets to the second page.
+    hn.reset().await;
+    Mock::given(path("/favorites"))
+        .respond_with(favorites_page(&[1], None))
+        .mount(&hn)
+        .await;
+    let client = hackernews_client(hn.uri(), algolia.uri());
+    for read in [
+        with_warnings(client.fetch()).await.0,
+        with_warnings(client.fetch_incremental(&HashSet::new()))
+            .await
+            .0,
+    ] {
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("parsing Algolia's response"), "{error}");
+    }
+}
+
+/// A favorites walk that ends anywhere but at a last page didn't read them all, so a backup
+/// counts it as incomplete.
+#[tokio::test]
+async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
+    for (more, reason) in [
+        ("favorites?id=psophis", "looped back to an earlier page"),
+        ("https://elsewhere.example/favorites", "can't be followed"),
+        ("https://[/favorites", "can't be followed"),
+    ] {
+        let (hn, algolia) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(query_param_is_missing("comments"))
+            .and(path("/favorites"))
+            .respond_with(favorites_page(&[1], Some(more)))
+            .expect(1)
+            .mount(&hn)
+            .await;
+        Mock::given(query_param("comments", "t"))
+            .and(path("/favorites"))
+            .respond_with(favorites_page(&[], None))
+            .mount(&hn)
+            .await;
+        Mock::given(path("/api/v1/search"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "hits": [text_post(1)] })),
+            )
+            .mount(&algolia)
+            .await;
+        let client = hackernews_client(hn.uri(), algolia.uri());
+
+        let (dump, warnings) = with_warnings(client.dump()).await;
+
+        let truncated = dump.unwrap().truncated;
+        assert!(
+            truncated.as_ref().is_some_and(|why| why.contains(reason)),
+            "{more}: {truncated:?}"
+        );
+        assert_eq!(warnings.len(), 1, "{more}: {warnings:?}");
     }
 }

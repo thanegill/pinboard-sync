@@ -8,8 +8,8 @@ use log::debug;
 use url::Url;
 
 use super::{
-    hn_link_line, AlgoliaClient, HackerNewsConfig, HackerNewsItem, HackerNewsItemId,
-    HackerNewsItemKind, HN_LINK,
+    hn_link_line, links_within_page, AlgoliaClient, HackerNewsConfig, HackerNewsItem,
+    HackerNewsItemId, HackerNewsItemKind, HN_LINK,
 };
 use crate::backup::RawSink;
 use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
@@ -118,12 +118,6 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
         tag_case,
     };
     run_pass(store, &candidates, "HN discussion", opts.dates, &pass).await
-}
-
-/// Whether `url` points at a place within its page, such as one comment of a discussion
-/// (`item?id=42#101`), which the page's item says nothing of.
-fn links_within_page(url: &Url) -> bool {
-    url.fragment().is_some_and(|fragment| !fragment.is_empty())
 }
 
 /// The item id in a note's `HN Link: <url>` marker. Sync points it at the bookmark's own

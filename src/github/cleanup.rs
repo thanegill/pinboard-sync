@@ -714,13 +714,35 @@ mod tests {
             }),
             prop::sample::select(vec!["", ".git", ".GIT"]),
             prop::sample::select(vec!["", "/", "//"]),
-            prop::sample::select(vec!["", "?tab=readme-ov-file", "#readme"]),
+            prop::sample::select(vec![
+                "",
+                "?tab=readme-ov-file",
+                "#readme",
+                "?q=b&a=1#!route",
+            ]),
         )
             .prop_map(
                 |(scheme, host, lead, owner, separator, name, suffix, slash, tail)| {
                     format!("{scheme}://{host}{lead}{owner}{separator}{name}{suffix}{slash}{tail}")
                 },
             )
+    }
+
+    /// GitHub's own pages read as repo roots too, so one with no query is canonicalized.
+    #[test]
+    fn a_page_of_githubs_own_keys_the_same_once_canonicalized() {
+        for stored in [
+            "https://github.com/topics/rust.git",
+            "http://www.github.com//Stars/octocat.GIT/",
+        ] {
+            let stored = url(stored);
+            let canonical = repo_root(&stored).unwrap().canonical_url().unwrap();
+            assert_eq!(
+                GitHubKeys.dedup_key(&canonical),
+                GitHubKeys.dedup_key(&stored),
+                "{stored} -> {canonical}"
+            );
+        }
     }
 
     proptest! {

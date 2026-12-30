@@ -109,7 +109,7 @@ fn a_hackernews_job_keys_articles_on_a_configured_reddit_domain_as_reddit() {
         job.client.dedup_key(&crate::test_support::url(
             "https://reddit.mirror.example/r/rust/comments/abc/title/"
         )),
-        Some("/r/rust/comments/abc/title".into())
+        Some("/comments/abc".into())
     );
 }
 
@@ -134,7 +134,7 @@ fn a_save_on_another_reddit_accounts_mirror_is_not_re_added() {
     };
     let alices_save = BookmarkDraft {
         bookmark: stored_at("https://www.reddit.com/r/rust/comments/abc/title/"),
-        dedup_key: "/r/rust/comments/abc/title".into(),
+        dedup_key: "/comments/abc".into(),
     };
     let stored = [stored_at(
         "https://reddit.mirror.example/r/rust/comments/abc/title/",

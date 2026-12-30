@@ -1,34 +1,57 @@
-//! Dedup-key rules for non-source domains whose identity [`crate::keys::url_key`] would
-//! clobber, in the query it drops or a case-sensitive path it lowercases.
+//! What of a URL's query and fragment tells its page from another's, for the dedup keys in
+//! [`crate::keys`].
 
+use url::form_urlencoded::Serializer;
 use url::Url;
 
-/// The suffix that keeps distinct resources apart under a host+path key:
-/// - YouTube `watch?v=AAA`: the case-sensitive query value;
-/// - the `youtu.be/<id>` short link: the original-case id.
-///
-/// `None` where dropping the query and lowercasing the path is right (tracking params,
-/// GitHub `?tab=`). `host` and `path` are as `url_key` normalized them; `url` is the
-/// original, for its case.
-pub fn dedup_key_suffix(host: &str, path: &str, url: &Url) -> Option<String> {
-    if crate::urls::host_matches(host, "youtube.com") && path == "/watch" {
-        let id = youtube_video_id(url)?;
-        return Some(format!("?v={id}"));
-    }
-    if crate::urls::host_matches(host, "youtu.be") {
-        let id = url.path().trim_matches('/');
-        if !id.is_empty() {
-            return Some(format!("#{id}"));
-        }
-    }
-    None
-}
+use crate::urls::UrlExt;
 
-/// A YouTube `watch` URL's case-sensitive `v`.
-fn youtube_video_id(url: &Url) -> Option<String> {
-    url.query_pairs()
-        .find(|(key, _)| key == "v")
-        .map(|(_, value)| value.into_owned())
+/// Query parameters that only say how a reader came to a page, besides every `utm_` one.
+/// Only what is never part of a page's address belongs here: a parameter missing from the
+/// list saves an article a second time, once, but a wrong one hides a page for ever. So
+/// `ref` and `source`, which some sites read, are left out.
+const TRACKING_PARAMETERS: [&str; 7] = [
+    "dclid", "fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "msclkid",
+];
+
+/// The part of `url`'s query and fragment that names its page, as a key's end: the query
+/// decoded and sorted, less the tracking parameters, then a fragment that is a route
+/// (`#!topic/x`, `#/page`). Empty for none. Where a YouTube `watch` URL has a `v`, only that
+/// counts, as `t` and `list` say where to start the video and what to play next.
+pub fn page_suffix(url: &Url) -> String {
+    let is_short_video = url.host_is("youtu.be");
+    let is_watch_page = url.host_is("youtube.com") && url.path().trim_matches('/') == "watch";
+    let has_video_id = || {
+        url.query_pairs()
+            .any(|(parameter, id)| parameter == "v" && !id.is_empty())
+    };
+    let is_video = is_short_video || (is_watch_page && has_video_id());
+    let names_page = |parameter: &str| {
+        if is_video {
+            parameter == "v" && !is_short_video
+        } else {
+            !parameter.starts_with("utm_") && !TRACKING_PARAMETERS.contains(&parameter)
+        }
+    };
+    let mut query: Vec<_> = url
+        .query_pairs()
+        .filter(|(parameter, _)| names_page(parameter))
+        .collect();
+    query.sort_unstable();
+
+    let mut suffix = String::new();
+    if !query.is_empty() {
+        suffix.push('?');
+        suffix.push_str(&Serializer::new(String::new()).extend_pairs(query).finish());
+    }
+    if let Some(route) = url
+        .fragment()
+        .filter(|fragment| !is_video && fragment.starts_with(['!', '/']))
+    {
+        suffix.push('#');
+        suffix.push_str(route);
+    }
+    suffix
 }
 
 #[cfg(test)]
@@ -36,73 +59,52 @@ mod tests {
     use super::*;
     use crate::test_support::url;
 
-    fn suffix(s: &str) -> Option<String> {
-        let u = url(s);
-        #[expect(
-            clippy::unwrap_in_result,
-            reason = "a URL without a host is a broken test, not a `None` suffix"
-        )]
-        let host = u.host_str().unwrap().to_owned();
-        let path = u.path().trim_end_matches('/').to_ascii_lowercase();
-        dedup_key_suffix(&host, &path, &u)
+    #[test]
+    fn the_suffix_is_what_names_the_page() {
+        for (stored, suffix) in [
+            ("https://example.com/a", ""),
+            ("https://example.com/a?", ""),
+            ("https://example.com/a?id=1", "?id=1"),
+            ("https://example.com/a?b=2&&a=1&", "?a=1&b=2"),
+            ("https://example.com/a?k=2&k=1", "?k=1&k=2"),
+            ("https://example.com/a?q=%41%2fb+c", "?q=A%2Fb+c"),
+            ("https://example.com/a?q=x%26y=z", "?q=x%26y%3Dz"),
+            ("https://example.com/a?print", "?print="),
+            (
+                "https://example.com/a?utm_source=hn&id=1&utm_x=&fbclid=A&gclid=B",
+                "?id=1",
+            ),
+            ("https://example.com/a?ref=v2&source=x", "?ref=v2&source=x"),
+            ("https://example.com/a#part", ""),
+            ("https://example.com/a?id=1#!topic/x", "?id=1#!topic/x"),
+            ("https://example.com/#/page", "#/page"),
+        ] {
+            assert_eq!(page_suffix(&url(stored)), suffix, "{stored}");
+        }
     }
 
     #[test]
-    fn youtube_watch_preserves_video_id_case_sensitively() {
-        assert_eq!(
-            suffix("https://www.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
-            Some("?v=dQw4w9WgXcQ")
-        );
-        // A different-cased id is a different video and must yield a different suffix.
-        assert_ne!(
-            suffix("https://www.youtube.com/watch?v=dqw4w9wgxcq"),
-            suffix("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-        );
-    }
-
-    #[test]
-    fn youtube_watch_drops_extra_query_params() {
-        assert_eq!(
-            suffix("https://www.youtube.com/watch?v=abc123&t=42&list=PL9").as_deref(),
-            Some("?v=abc123")
-        );
-    }
-
-    #[test]
-    fn youtube_mobile_subdomain_matches() {
-        assert_eq!(
-            suffix("https://m.youtube.com/watch?v=abc123").as_deref(),
-            Some("?v=abc123")
-        );
-    }
-
-    #[test]
-    fn non_watch_youtube_path_has_no_suffix() {
-        assert_eq!(
-            suffix("https://www.youtube.com/results?search_query=x"),
-            None
-        );
-        assert_eq!(suffix("https://www.youtube.com/feed/subscriptions"), None);
-    }
-
-    #[test]
-    fn non_youtube_host_has_no_suffix() {
-        assert_eq!(suffix("https://vimeo.com/watch?v=abc123"), None);
-        assert_eq!(suffix("https://github.com/owner/repo?tab=stars"), None);
-    }
-
-    #[test]
-    fn youtu_be_short_link_preserves_id_case_sensitively() {
-        // The 11-char base64url video id lives in the path, which url_key lowercases;
-        // ids differing only in case are distinct videos and must yield distinct keys.
-        assert_ne!(
-            crate::keys::url_key(&url("https://youtu.be/AbCdEfGhIjK")),
-            crate::keys::url_key(&url("https://youtu.be/abcdefghijk"))
-        );
-        // A normal host whose path is a case-insensitive identifier still collapses.
-        assert_eq!(
-            crate::keys::url_key(&url("https://github.com/Owner/Repo")),
-            crate::keys::url_key(&url("https://github.com/owner/repo"))
-        );
+    fn a_youtube_video_is_named_by_its_id_alone() {
+        for (stored, suffix) in [
+            (
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "?v=dQw4w9WgXcQ",
+            ),
+            (
+                "https://m.youtube.com/watch/?t=42&v=abc&list=PL9#/x",
+                "?v=abc",
+            ),
+            ("https://youtu.be/AbCdEfGhIjK?si=x&t=1", ""),
+            ("https://www.youtube.com/playlist?list=PL9", "?list=PL9"),
+            (
+                "https://www.youtube.com/results?search_query=x",
+                "?search_query=x",
+            ),
+            ("https://www.youtube.com/watch?list=PL9&v=", "?list=PL9&v="),
+            ("https://www.youtube.com/watch#!v=abc", "#!v=abc"),
+            ("https://vimeo.com/watch?v=abc&t=1", "?t=1&v=abc"),
+        ] {
+            assert_eq!(page_suffix(&url(stored)), suffix, "{stored}");
+        }
     }
 }

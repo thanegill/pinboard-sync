@@ -17,7 +17,8 @@ with no credential.
   and `backup pinboard NAME` a backup.
 - `sync`, `cleanup`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user,
   with its `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
-  After a change to one of the first two, `cleanup` converts the tool's own notes.
+  After a change to one of the first two, `cleanup` converts the tool's own notes. It needs
+  linkding 1.45.0 or newer, except for `backup`.
 - `import --from NAME --to NAME` copies a Pinboard account's bookmarks into a linkding,
   leaving those it already has. The entry's `import` table, or a flag, changes what goes
   where.

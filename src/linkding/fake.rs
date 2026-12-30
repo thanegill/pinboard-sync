@@ -29,6 +29,8 @@ pub struct Held {
     /// The tags its auto-tagging adds to a bookmark on every write.
     pub auto_tags: Vec<&'static str>,
     pub faults: Vec<Fault>,
+    /// Whether it says that it ignores the date of a new bookmark, if it says.
+    pub ignores_dates: Option<bool>,
 }
 
 /// Requests it answers wrong, with a 502 unless told otherwise.
@@ -147,6 +149,13 @@ impl Held {
     }
 
     fn answer(&mut self, request: &Request) -> ResponseTemplate {
+        if request.method.as_str() == "OPTIONS" {
+            let Some(ignores_dates) = self.ignores_dates else {
+                return ResponseTemplate::new(405);
+            };
+            let date = json!({ "date_added": { "read_only": ignores_dates } });
+            return json_answer(200, &json!({ "actions": { "POST": date } }));
+        }
         let path = request.url.path().trim_start_matches("/api/bookmarks/");
         let is_for_all = request.method.as_str() == "GET"
             && matches!(path, "" | "archived/")

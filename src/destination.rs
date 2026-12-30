@@ -302,12 +302,16 @@ impl<'a> Destination<'a> {
     }
 
     /// Its client and bookmarks, read once for the whole run: `posts/all` is Pinboard's
-    /// most rate-limited call. Called within [`crate::log_context`], which names it.
+    /// most rate-limited call. Fails for a linkding too old to write to. Called within
+    /// [`crate::log_context`], which names it.
     pub async fn open(&self, flag: TokenFlag<'_>) -> Result<OpenDestination> {
         let client = self.client(flag)?;
         debug!("fetching existing bookmarks");
         let bookmarks = client.all().await.context("listing its bookmarks")?;
         info!("{} existing bookmark(s)", bookmarks.len());
+        if let DestinationClient::Linkding(linkding) = &client {
+            linkding.check_takes_dates().await?;
+        }
         Ok(OpenDestination {
             label: self.label(),
             tiers: self.tiers(),
@@ -959,6 +963,58 @@ mod net_tests {
     use crate::test_support::stored_at;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// linkding before 1.45.0 dates every new bookmark at the time of the write. A dry run
+    /// opens it too. A backup only reads, so any version will do.
+    #[tokio::test]
+    async fn a_linkding_that_ignores_dates_is_never_opened_for_writing() {
+        use crate::linkding::fake::{held, Fake, Held};
+        use crate::test_support::{capturing_logs, capturing_stdout, warnings};
+
+        const TOO_OLD: &str = "doesn't store the date it is given; update it to 1.45.0 or newer";
+        for ignores_dates in [Some(false), None, Some(true)] {
+            let fake = Fake::new(Held {
+                bookmarks: vec![held(1, "https://example.com/1")],
+                ignores_dates,
+                ..Held::default()
+            })
+            .await;
+            let config = format!(
+                "[[linkding]]\nurl = \"{}\"\ntoken = \"SECRET\"\n",
+                fake.server.uri()
+            );
+            let config = Config::parse(&config).unwrap();
+            let linkding = Destination::all(&config)[0];
+            let is_too_old = ignores_dates == Some(true);
+
+            let open = linkding.open(TokenFlag::NotTaken);
+            let open = log_context::naming_destination("linkding", open);
+            let (opened, logs) = capturing_logs(Box::pin(open)).await;
+            match opened {
+                Ok(open) => assert_eq!((open.bookmarks.len(), is_too_old), (1, false)),
+                Err(e) => assert!(is_too_old && e.to_string().contains(TOO_OLD), "{e:#}"),
+            }
+            let is_unsure = |line: &&str| line.contains("didn't say whether it stores the date");
+            let unsure = warnings(&logs).into_iter().filter(is_unsure).count();
+            assert_eq!(unsure, usize::from(ignores_dates.is_none()), "{logs:?}");
+
+            let doctor = capturing_stdout(crate::doctor::run_doctor(&config));
+            let (checked, printed) = Box::pin(doctor).await;
+            assert_eq!(checked.is_err(), is_too_old, "{printed}");
+            assert_eq!(printed.contains(TOO_OLD), is_too_old, "{printed}");
+
+            let asked = |requests: Vec<wiremock::Request>| {
+                let methods = requests.iter().map(|request| request.method.as_str());
+                methods.filter(|method| *method == "OPTIONS").count()
+            };
+            let before = asked(fake.server.received_requests().await.unwrap());
+            let client = linkding.client(TokenFlag::NotTaken).unwrap();
+            let dumped = log_context::naming_destination("linkding", client.dump()).await;
+            assert_eq!(dumped.unwrap().records.unwrap().len(), 1);
+            let after = asked(fake.server.received_requests().await.unwrap());
+            assert_eq!((before, after), (2, 2));
+        }
+    }
 
     /// Every forward reaches the Pinboard client, whose own tests cover what each does.
     #[tokio::test]

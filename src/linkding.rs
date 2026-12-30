@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,7 +18,8 @@ use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, 
 use crate::bookmark::{AddError, AddOutcome, Bookmark};
 use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, NoteTarget, QuoteStyle};
 use crate::http::{
-    client_builder, error_with_body, redact, LinearBackoff, RetryingClient, ELLIPSIS, USER_AGENT,
+    backoff_if_transient, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
+    Verdict, ELLIPSIS, USER_AGENT,
 };
 use crate::secrets::SecretSpec;
 use crate::source::SourceError;
@@ -657,6 +658,71 @@ impl LinkdingClient {
             .context("the linkding token holds characters a header can't")?;
         authorization.set_sensitive(true);
         Ok(authorization)
+    }
+
+    /// Error if linkding doesn't store the date a new bookmark is given, as before 1.45.0. It
+    /// takes the date and answers with the time of the write instead, so each bookmark would
+    /// be written with a wrong one before that shows.
+    ///
+    /// linkding is asked what a POST takes, not for its version, which a fork can number its
+    /// own way. When something before it answers instead, that is only warned of, as is a 501,
+    /// which like a 405 says that the method isn't known. Any other failure of the server's,
+    /// or no answer, may pass and is an error.
+    pub async fn check_takes_dates(&self) -> Result<()> {
+        let answer = self.ignores_dates().await.context(
+            "couldn't learn whether this linkding stores the date it is given, which one older \
+             than 1.45.0 doesn't",
+        )?;
+        match answer {
+            Ok(Some(false)) => {}
+            Ok(Some(true)) => bail!(
+                "this linkding doesn't store the date it is given; update it to 1.45.0 or newer"
+            ),
+            answer => {
+                warn!(
+                    "linkding didn't say whether it stores the date it is given; one older than \
+                     1.45.0 dates every new bookmark at the time of the run"
+                );
+                if let Err(e) = answer {
+                    debug!("asking linkding what it stores: {e:#}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether linkding ignores the date of a new bookmark, if it says: the inner error is an
+    /// answer that doesn't, the outer one no answer or a server's failure, which a 501 isn't.
+    async fn ignores_dates(&self) -> Result<Result<Option<bool>>> {
+        let is_unknown_method =
+            |resp: &reqwest::Response| resp.status() == StatusCode::NOT_IMPLEMENTED;
+        let classify = |resp: &reqwest::Response| {
+            if is_unknown_method(resp) {
+                Verdict::Done
+            } else {
+                backoff_if_transient(resp)
+            }
+        };
+        let endpoint = self.endpoint(Listing::Active)?;
+        let authorization = self.authorization()?;
+        let resp = self
+            .http
+            .send_with(endpoint.as_str(), classify, || {
+                self.http
+                    .request(Method::OPTIONS, endpoint.clone())
+                    .header(AUTHORIZATION, authorization)
+            })
+            .await?;
+        let is_failing = resp.status().is_server_error() && !is_unknown_method(&resp);
+        let taken: Result<Value> = self.answer(&endpoint, resp, Access::Read).await;
+        match taken {
+            Ok(taken) => {
+                let is_read_only = taken.pointer("/actions/POST/date_added/read_only");
+                Ok(Ok(is_read_only.and_then(Value::as_bool)))
+            }
+            Err(e) if is_failing || e.chain().any(|cause| cause.is::<reqwest::Error>()) => Err(e),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     /// How many bookmarks the user holds, without reading them.

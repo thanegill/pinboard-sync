@@ -51,7 +51,9 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
 - **HackerNews** needs only your **username**; favorites are public.
 
 **linkding** needs the server's address and an **API token**, from its Settings →
-Integrations.
+Integrations. It must be 1.45.0 or newer, as an older one ignores the date of a new bookmark:
+`doctor` and every command that writes there stop at one that says so, or that fails to
+answer. `backup` takes any.
 
 ### Where secrets come from
 

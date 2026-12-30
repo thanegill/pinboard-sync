@@ -30,7 +30,8 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
         let label = entry.label();
         let count = async {
             let client = LinkdingClient::new(entry, &config.defaults.linkding)?;
-            client.counts().await
+            let counts = client.counts().await?;
+            client.check_takes_dates().await.map(|()| counts)
         };
         match naming_destination(&label, count).await {
             Ok(Counts { active, archived }) => {

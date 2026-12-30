@@ -740,6 +740,56 @@ async fn an_add_with_no_answer_says_the_tags_may_be_missing() {
     }
 }
 
+/// Not knowing for a passing failure must stop a run, since an older linkding would date every
+/// bookmark wrong. A linkding behind something that answers for it never says.
+#[tokio::test]
+async fn a_failure_doesnt_pass_for_a_linkding_that_takes_dates() {
+    let ignoring = json!({ "actions": { "POST": { "date_added": { "read_only": true } } } });
+    for (status, failures, error, is_unsure) in [
+        (502, 1, Some("this linkding doesn't store the date"), false),
+        (502, u64::MAX, Some("couldn't learn whether"), false),
+        (403, u64::MAX, None, true),
+        (404, u64::MAX, None, true),
+        (501, u64::MAX, None, true),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("OPTIONS"))
+            .respond_with(ResponseTemplate::new(status))
+            .up_to_n_times(failures)
+            .mount(&server)
+            .await;
+        Mock::given(method("OPTIONS"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&ignoring))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let run = crate::http::recording_waits(client.check_takes_dates());
+        let ((checked, waits), logs) = capturing_logs(Box::pin(run)).await;
+
+        assert_eq!(waits.is_empty(), status != 502, "{status}: {waits:?}");
+        let checked = checked.err().map(|e| e.to_string());
+        let starts = checked
+            .as_deref()
+            .zip(error)
+            .map(|(e, start)| e.starts_with(start));
+        assert_eq!(starts, error.map(|_| true), "{status}: {checked:?}");
+        assert_eq!(checked.is_some(), error.is_some(), "{status}: {checked:?}");
+        let warned = logs.iter().any(|line| line.contains("didn't say whether"));
+        assert_eq!(warned, is_unsure, "{status}: {logs:?}");
+    }
+
+    let truncated =
+        crate::test_support::truncated_body_server("200 OK", "application/json", "{\"actions\":");
+    let account = LinkdingAccount {
+        url: truncated,
+        token: Some("SECRET".into()),
+        ..LinkdingAccount::default()
+    };
+    let client = LinkdingClient::reusing_connections(&account);
+    let error = client.check_takes_dates().await.unwrap_err().to_string();
+    assert!(error.starts_with("couldn't learn whether"), "{error}");
+}
+
 #[tokio::test]
 async fn an_add_tells_a_refused_bookmark_from_a_failing_linkding() {
     for (status, is_refusal) in [

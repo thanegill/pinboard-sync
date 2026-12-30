@@ -99,6 +99,8 @@ with no credential.
   `https://example.com` with no slash. It could add a second one beside it.
 - `cleanup` no longer replaces or empties a note that starts with a link to its own GitHub
   repo or Reddit post, if that link has a `?` or `#` part.
+- `cleanup` leaves a Pinboard bookmark alone, and names it on every run, when its note is
+  too long for Pinboard's API. Any change, even of a tag, cut off the end of the note.
 
 ## [0.7.0] - 2026-11-11
 

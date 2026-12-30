@@ -167,7 +167,8 @@ enum Refusal {
     /// ([`crate::bookmark::WriteOutcome::too_long`]), so it is still there.
     TooLong,
     /// The target holds a bookmark whose own rewrite the store declined
-    /// ([`crate::bookmark::WriteOutcome::declined`]), so it is still there.
+    /// ([`crate::bookmark::WriteOutcome::declined`]), or that would cut its note, so it is
+    /// still there.
     Declined,
 }
 
@@ -322,7 +323,7 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
     }
     let mut outcome = PassOutcome::default();
     let mut plans = plan_all(store, bookmarks, dates, pass, &mut outcome).await;
-    settle_targets(store, &mut plans).await;
+    settle_targets(store, pass, &mut plans).await;
     let Planned {
         pairs,
         mut untouchable,
@@ -403,7 +404,7 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         // Pinboard keys on URL, so what is stored at the target joins the group.
         let resident = residents.get(key);
         let stranded = match (resident, &group[..]) {
-            (None, [Member { stored, planned }]) => writer.write_single(stored, planned).await,
+            (None, [lone]) => writer.write_single(lone.stored, lone.planned).await,
             _ => writer.write_merge(key, &group, resident).await,
         };
         // A failed or refused write left its bookmarks in place, where a later group would
@@ -459,12 +460,21 @@ fn leave_alone(outcome: &mut PassOutcome, mode: WriteMode, url: &Url, why: &str)
 struct Member<'p> {
     stored: &'p Bookmark,
     planned: &'p Bookmark,
+    cut: &'p LoneCut,
 }
 
 /// A bookmark this pass planned: its stored record, and the end-state planned for it.
 struct PlannedPair<'b> {
     stored: &'b Bookmark,
     planned: Bookmark,
+    cut: LoneCut,
+}
+
+/// What a lone rewrite of a bookmark would cut from its note for good, from [`note_cuts`].
+#[derive(Default)]
+struct LoneCut {
+    /// Whether it would cut the stored note, or what is left of one cut before.
+    note: bool,
 }
 
 /// The plans beside their stored records, and the URLs the pass couldn't read.
@@ -539,23 +549,55 @@ async fn plan_all<'b, S: BookmarkStore, C: CleanupPass>(
         pairs.push(PlannedPair {
             stored: bookmark,
             planned,
+            cut: LoneCut::default(),
         });
     }
     Planned { pairs, untouchable }
 }
 
-/// Settle the URL each plan ends up with, and what depends on it: its tags, and whether
-/// anything may be written there.
-async fn settle_targets<S: BookmarkStore + AccountState>(store: &S, plans: &mut Planned<'_>) {
+/// Note what each plan, as settled, would lose for good by being written ([`fit_plan`]): the
+/// end of the stored note. It may be whole, as one saved on Pinboard's website, which has no
+/// length limit, or cut before. The tool's own ([`CleanupPass::own_note`]) may be cut.
+async fn note_cuts<S: BookmarkStore, C: CleanupPass>(
+    store: &S,
+    pass: &C,
+    pairs: &mut [PlannedPair<'_>],
+) {
+    if !store.cuts_notes() {
+        return;
+    }
+    for pair in pairs {
+        let (stored, planned) = (pair.stored, &pair.planned);
+        let written = fit_plan(store, Some(stored), planned).note;
+        let kept = kept_text(store, &stored.note);
+        if !planned.note.contains(&kept) || written.contains(&kept) {
+            continue;
+        }
+        let own = pass.own_note(stored).await;
+        pair.cut.note = !own.is_some_and(|own| own == planned.note || own.starts_with(&kept));
+    }
+}
+
+/// Settle the URL each plan ends up with, and what depends on it: its tags, whether anything
+/// may be written there, and what of its note a write would cut.
+async fn settle_targets<S: BookmarkStore + AccountState, C: CleanupPass>(
+    store: &S,
+    pass: &C,
+    plans: &mut Planned<'_>,
+) {
     settle_spellings(store, &mut plans.pairs);
     // By the settled URL: a plan only respelling its own is no change.
-    for PlannedPair { stored, planned } in &mut plans.pairs {
+    for PlannedPair {
+        stored, planned, ..
+    } in &mut plans.pairs
+    {
         planned.tags = store.planned_tags(stored, planned).await;
         if store.is_held_twice(&planned.url) {
             let target = planned.url.clone();
             plans.untouchable.insert(target, Refusal::HeldTwice);
         }
     }
+    note_cuts(store, pass, &mut plans.pairs).await;
 }
 
 /// Give plans whose URLs the store takes for one ([`BookmarkStore::url_identity`]) one
@@ -564,7 +606,10 @@ async fn settle_targets<S: BookmarkStore + AccountState>(store: &S, plans: &mut 
 /// else that of the first such plan. So a plan that only respells a URL leaves it.
 fn settle_spellings<S: BookmarkStore + AccountState>(store: &S, pairs: &mut [PlannedPair<'_>]) {
     let mut first_planned: HashMap<String, Url> = HashMap::new();
-    for PlannedPair { stored, planned } in pairs {
+    for PlannedPair {
+        stored, planned, ..
+    } in pairs
+    {
         let held = store.spellings(&planned.url);
         if held.contains(&planned.url) {
             continue;
@@ -586,7 +631,12 @@ fn group_by_target<'p>(
 ) -> (Vec<&'p Url>, HashMap<&'p Url, Vec<Member<'p>>>) {
     let mut group_order: Vec<&Url> = Vec::new();
     let mut groups: HashMap<&Url, Vec<Member<'_>>> = HashMap::new();
-    for PlannedPair { stored, planned } in pairs {
+    for PlannedPair {
+        stored,
+        planned,
+        cut,
+    } in pairs
+    {
         let key = &planned.url;
         groups
             .entry(key)
@@ -594,7 +644,11 @@ fn group_by_target<'p>(
                 group_order.push(key);
                 Vec::new()
             })
-            .push(Member { stored, planned });
+            .push(Member {
+                stored,
+                planned,
+                cut,
+            });
     }
     (group_order, groups)
 }
@@ -945,7 +999,10 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
         target: &Url,
     ) -> Vec<(Url, Result<String>)> {
         let mut objections = Vec::new();
-        for Member { stored, planned } in movers.iter().filter(|mover| mover.stored.url != *into) {
+        for Member {
+            stored, planned, ..
+        } in movers.iter().filter(|mover| mover.stored.url != *into)
+        {
             let objection = self
                 .store
                 .absorb_objection(&stored.url, &planned.note, into, target)
@@ -1037,7 +1094,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
 
     /// Hold back the plans the store could never send ([`BookmarkStore::can_write`]),
     /// marking each one's URL occupied: the store would refuse them anyway, but only after
-    /// the writes before them, a cycle of moves' included, and unseen by a dry run.
+    /// the writes before them, a cycle of moves' included, and unseen by a dry run. With
+    /// them go the plans that would cut a note that matters ([`note_cuts`]).
     ///
     /// A merge is built up from its lead as in [`Self::hold_back_cut_notes`], holding back
     /// each member whose joining would make it unsendable, so a duplicate can't freeze the
@@ -1057,10 +1115,14 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
             }
             let sendable = |merging: &[Member<'p>]| {
                 let merge = merge_members(store, key, merging, resident);
-                if !merge.rewrite {
-                    return Ok(());
+                if merge.rewrite {
+                    Unwritable::check(store, &merge.fitted)?;
                 }
-                Unwritable::check(store, &merge.fitted)
+                let cuts_a_note = |member: &Member<'p>| merge.cuts_note_of(store, member);
+                if merging.iter().any(cuts_a_note) {
+                    return Err(Unwritable::CutsNote);
+                }
+                Ok(())
             };
             let mut held: Vec<Url> = Vec::new();
             let lead = lead_of(members, key, resident.is_some());
@@ -1088,6 +1150,7 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
                     &match &why {
                         Unwritable::TooLong(..) => format!("the merge would be {why}"),
                         Unwritable::Refused(why) => format!("the merge can't be stored: {why}"),
+                        Unwritable::CutsNote => why.to_string(),
                     },
                     &format!(", {}", why.brief()),
                     why.refusal(),
@@ -1099,10 +1162,10 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     }
 
     /// Put first, in each group with no record staying, the first mover the store could
-    /// send alone ([`BookmarkStore::can_write`]). The first mover leads, so an unsendable
-    /// one would otherwise take the rest down with it, and which did would depend on
-    /// snapshot order; behind a sendable lead it may still join. Runs first: the hold-backs
-    /// build on a lead.
+    /// send alone, its note uncut ([`Self::hold_back_unwritable`]). The first mover leads,
+    /// so an unsendable one would otherwise take the rest down with it, and which did would
+    /// depend on snapshot order; behind a sendable lead it may still join. Runs first: the
+    /// hold-backs build on a lead.
     fn lead_with_a_sendable_mover(&self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
         for key in self.group_order {
             let members = members_at(groups, key);
@@ -1115,7 +1178,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
             }
             let sendable_alone = members.iter().position(|member| {
                 let alone = merge_members(self.store, key, std::slice::from_ref(member), None);
-                Unwritable::check(self.store, &alone.fitted).is_ok()
+                !alone.cuts_note_of(self.store, member)
+                    && Unwritable::check(self.store, &alone.fitted).is_ok()
             });
             if let Some(at) = sendable_alone {
                 #[expect(clippy::indexing_slicing, reason = "`at` is from `position`")]
@@ -1149,8 +1213,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
         self.untouchable.entry(mover.clone()).or_insert(reason);
     }
 
-    /// Log, preview and empty `members`, a group whose leading write to `key` could never
-    /// be sent (`why`), counting one refused write and marking each member's URL occupied.
+    /// Log, preview and empty `members`, a group whose leading write to `key` can't be made
+    /// (`why`), counting one refused write and marking each member's URL occupied.
     fn refuse_unwritable(&mut self, key: &Url, members: &mut Vec<Member<'_>>, why: &Unwritable) {
         let from: Vec<&str> = members
             .iter()
@@ -1181,6 +1245,8 @@ enum Unwritable {
     TooLong(TooLongToSend),
     /// The store's own reason ([`BookmarkStore::write_objection`]).
     Refused(String),
+    /// It would cut a note that matters ([`note_cuts`]).
+    CutsNote,
 }
 
 impl Unwritable {
@@ -1196,13 +1262,14 @@ impl Unwritable {
         match self {
             Self::TooLong(_) => format!("too long for {REQUEST_URL} even with no note"),
             Self::Refused(why) => why.clone(),
+            Self::CutsNote => format!("it would cut the end off a note to fit {REQUEST_URL}"),
         }
     }
 
     const fn refusal(&self) -> Refusal {
         match self {
             Self::TooLong(_) => Refusal::TooLong,
-            Self::Refused(_) => Refusal::Declined,
+            Self::Refused(_) | Self::CutsNote => Refusal::Declined,
         }
     }
 }
@@ -1212,7 +1279,7 @@ impl std::fmt::Display for Unwritable {
         f.write_str(&self.brief())?;
         match self {
             Self::TooLong(lengths) => write!(f, " ({lengths})"),
-            Self::Refused(_) => Ok(()),
+            Self::Refused(_) | Self::CutsNote => Ok(()),
         }
     }
 }
@@ -1622,6 +1689,31 @@ impl Merge<'_> {
             &member.planned.note,
             &alone.note,
         )
+    }
+
+    /// Whether this merge, which `member` is in, would lose what a lone rewrite of it would
+    /// cut ([`LoneCut`]). What only the merge would cut is [`Self::would_lose`]'s to
+    /// check.
+    fn cuts_note_of<S: BookmarkStore>(&self, store: &S, member: &Member<'_>) -> bool {
+        let is_written = self.rewrite || member.stored.url != self.fitted.url;
+        is_written && member.cut.note && !self.holds_stored_note(store, member)
+    }
+
+    /// Whether the target will hold all of `member`'s stored note, in one piece or, as a
+    /// merge may leave it, block by block.
+    fn holds_stored_note<S: BookmarkStore>(&self, store: &S, member: &Member<'_>) -> bool {
+        let stored = member.stored.note.as_str();
+        let fitted_from = self.fitted_from.map_or("", |record| record.note.as_str());
+        self.kept().contains(&kept_text(store, stored))
+            || holds_what_it_keeps(
+                store,
+                self.kept(),
+                [fitted_from, &self.merged.note],
+                "",
+                stored,
+                &member.planned.note,
+                stored,
+            )
     }
 }
 

@@ -536,16 +536,21 @@ couldn't read is tried again next run; resolve the others by hand.
 `/%C3%A9/`, or a host in capitals. Where Pinboard lists both, a change to one could reach
 the other. `cleanup` names both on every run; delete one by hand.
 
-**Long notes are cut.** Pinboard's API carries the note in the request URL, so a note
-too long for it is cut, with a marker, when written (and logged). Tags and other fields
-are always sent whole, which leaves the note less room; when they leave none, the note
-is cut to Pinboard's own limit or dropped. `cleanup` doesn't rewrite a note already
-stored cut, or cut a long one for a change past the cut. If Pinboard still rejects a
-`cleanup` write as too long, nothing is written or deleted for that bookmark and it
-counts as refused; `--dry-run` can't foresee this. `sync` retries a new bookmark with a
-shorter note instead. A bookmark too long even with no note is never sent: `sync` fails
-it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` shows
-(`sync`'s dry run can't).
+**Long notes are cut, but not yours.** Pinboard's API carries the note in the request URL,
+so a note too long for it is cut, with a marker, when written (and logged). Tags and other
+fields are always sent whole, which leaves the note less room; when they leave none, the
+note is cut to Pinboard's own limit or dropped. All of it together may take about 8,000
+bytes, but Pinboard's website can save a longer note. `cleanup` leaves such a bookmark
+alone, its tags and URL too, and names it on every run, `--dry-run` included, as long as it
+would change anything there. Shorten the note by hand to have it cleaned up. Only a note
+that `sync` wrote, and `cleanup` writes anew, may still be cut.
+
+`cleanup` doesn't rewrite a note already stored cut, and cuts it no further unless `sync`
+wrote it. If Pinboard still rejects a `cleanup` write as too long, nothing is written or
+deleted for that bookmark and it counts as refused; `--dry-run` can't foresee this. `sync`
+retries a new bookmark with a shorter note instead. A bookmark too long even with no note
+is never sent: `sync` fails it, and `cleanup` refuses it before writing anything, which
+`cleanup --dry-run` shows (`sync`'s dry run can't).
 
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
   `old.reddit.com`), unwrapping `over18` redirects. A bookmark already on some
@@ -634,8 +639,6 @@ With merging off:
   the other. With merging on, it is written over.
 - If Pinboard doesn't answer a move at first, the next try can't tell its own first write from
   such a bookmark, so the old copy stays. The log says so.
-- A note too long for Pinboard's API, as its website can save, is [cut](#what-cleanup-does) by
-  a move, and the whole one goes with the old copy.
 - Of several on linkding, the one left behind may have saved page copies or uploaded files.
   It can't be merged later, as that would lose them. With merging on from the start, `cleanup`
   picks the one to keep by that.

@@ -1580,3 +1580,41 @@ async fn settles_after_one_run_when_backfilling_from_a_lookup() {
     let (second_writes, _) = run_and_store(stored, Some(&reddit), &opts()).await;
     assert_eq!(second_writes, 0);
 }
+
+#[tokio::test]
+async fn cuts_a_note_the_tool_wrote_for_a_new_tag() {
+    // The whole note just fits, quoted or bare as the tool once wrote it. The flair tag
+    // takes some of its room.
+    for quoted in [true, false] {
+        let post_with = |length: usize| {
+            let selftext = "a".repeat(length);
+            let note = if quoted {
+                crate::htmltext::blockquote(&selftext)
+            } else {
+                selftext
+            };
+            self_post_bookmark("old.reddit.com", &note)
+        };
+        let pinboard = FakePinboard::trimming();
+        let longest = (0..9000)
+            .rev()
+            .find(|&length| pinboard.fit(post_with(length)) == post_with(length))
+            .expect("an empty post fits");
+        let reddit = FakeReddit {
+            info: vec![listing_entry(
+                "t3",
+                json!({ "name": "t3_a", "subreddit": "rust",
+                        "permalink": "/r/rust/comments/a/x/", "title": "A real title",
+                        "selftext": "a".repeat(longest), "link_flair_text": "discussion" }),
+            )],
+            ..Default::default()
+        };
+
+        let (writes, cleaned) = run_trimmed(vec![post_with(longest)], &reddit).await;
+        assert_eq!(writes, 1, "quoted: {quoted}");
+        assert!(cleaned[0].tags.has("reddit-flair:discussion"));
+        assert!(cleaned[0].note.ends_with(TRUNCATION_MARKER));
+        let (writes, _) = run_trimmed(cleaned, &reddit).await;
+        assert_eq!(writes, 0, "quoted: {quoted}: the cut settles");
+    }
+}

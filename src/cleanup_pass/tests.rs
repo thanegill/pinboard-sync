@@ -56,6 +56,21 @@ impl<F: Fn(&Bookmark) -> Result<Plan, SourceError>> CleanupPass for FakePass<F> 
     }
 }
 
+/// A [`FakePass`] whose every plan has the note the source gives today.
+struct FakeSourcePass<F>(FakePass<F>);
+impl<F: Fn(&Bookmark) -> Result<Plan, SourceError>> CleanupPass for FakeSourcePass<F> {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        self.0.plan(bookmark).await
+    }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        match self.plan(bookmark).await {
+            Ok(Plan::Bookmark(planned)) => Some(planned.note),
+            _ => None,
+        }
+    }
+}
+
 /// A per-item read failure: the kind that must not fail the whole run.
 fn item_error() -> SourceError {
     SourceError::Other(anyhow!("boom"))
@@ -2400,25 +2415,153 @@ async fn a_note_stored_cut_shorter_than_a_write_now_keeps_is_rewritten_once() {
     assert_eq!(after[0].note, kept_now);
 }
 
-#[tokio::test]
-async fn tags_a_plan_adds_are_written_whole_and_the_note_cut_for_them() {
-    let pinboard = FakePinboard::trimming();
-    let stored = with_note_just_under_the_budget(&pinboard, &bookmark("https://near/"));
-    let added: Vec<String> = (0..20).map(|n| format!("added-tag-{n:02}")).collect();
-    let retagged = Bookmark {
-        tags: stored.tags.iter().cloned().chain(added).collect(),
-        ..stored.clone()
-    };
-    let planned = retagged.clone();
-    let pass = FakePass(move |_: &Bookmark| Ok(Plan::Bookmark(planned.clone())));
+/// `stored` left as it is by two runs of `pass` and a dry one, each naming it as refused.
+async fn assert_left_whole<C: CleanupPass>(stored: &Bookmark, pass: &C) {
+    let books = std::slice::from_ref(stored);
+    for run_number in 1..=2 {
+        let pinboard = FakePinboard::trimming();
+        let (outcome, logs) =
+            crate::test_support::capturing_logs(run(&pinboard, books, pass)).await;
+        assert!(
+            pinboard.ops.borrow().is_empty(),
+            "run {run_number}: {:?}",
+            pinboard.updated_urls()
+        );
+        assert_eq!((outcome.changed, outcome.refused), (0, 1), "{run_number}");
+        assert_eq!(outcome.write_failed, 0);
+        assert!(
+            crate::test_support::warnings(&logs)
+                .iter()
+                .any(|line| line.contains(stored.url.as_str())
+                    && line.contains("it would cut the end off a note to fit")),
+            "run {run_number}: {logs:#?}"
+        );
+    }
+    let outcome = run_dry(&FakePinboard::trimming(), books, pass).await;
+    assert_eq!((outcome.changed, outcome.refused), (0, 1));
+    assert!(
+        outcome
+            .preview
+            .iter()
+            .any(|line| line.contains("(refused: it would cut the end off a note")),
+        "{:?}",
+        outcome.preview
+    );
+}
 
-    let (first, _, after) = run_twice(std::slice::from_ref(&stored), &pass).await;
-    assert_eq!(first.changed, 1);
-    assert_eq!(after[0].tags, retagged.tags);
-    let kept = pinboard
-        .kept_of_cut(&after[0].note)
-        .expect("the note is cut to make room");
-    assert!(stored.note.starts_with(kept), "{}", after[0].note);
+/// A bookmark with a note only Pinboard's website can save, longer than any write holds.
+fn with_a_note_too_long_to_write(url: &str) -> Bookmark {
+    Bookmark {
+        note: note_pinboard_trims(),
+        ..bookmark(url)
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_would_cut_a_whole_note_leaves_the_bookmark_alone() {
+    let retag = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            tags: tag_list(&["a", "b", "new"]),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let retitle_and_append = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            title: "New".into(),
+            note: format!("{}\n\nmore", bookmark.note),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let stored = with_a_note_too_long_to_write("https://long/");
+    assert_left_whole(&stored, &retag).await;
+    assert_left_whole(&stored, &retitle_and_append).await;
+    assert_left_whole(&stored, &onto_target()).await;
+}
+
+#[tokio::test]
+async fn tags_with_no_room_beside_a_whole_note_leave_the_bookmark_alone() {
+    let stored =
+        with_note_just_under_the_budget(&FakePinboard::trimming(), &bookmark("https://near/"));
+    let pass = FakePass(|bookmark: &Bookmark| {
+        let added = (0..20).map(|n| format!("added-tag-{n:02}"));
+        Ok(Plan::Bookmark(Bookmark {
+            tags: bookmark.tags.iter().cloned().chain(added).collect(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    assert_left_whole(&stored, &pass).await;
+}
+
+#[tokio::test]
+async fn tags_with_no_room_beside_a_note_already_cut_leave_the_bookmark_alone() {
+    let stored = FakePinboard::trimming().fit(with_a_note_too_long_to_write("https://cut/"));
+    assert!(stored.note.ends_with(TRUNCATION_MARKER));
+    let pass = FakePass(|bookmark: &Bookmark| {
+        let added = (0..20).map(|n| format!("added-tag-{n:02}"));
+        Ok(Plan::Bookmark(Bookmark {
+            tags: bookmark.tags.iter().cloned().chain(added).collect(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    assert_left_whole(&stored, &pass).await;
+}
+
+#[tokio::test]
+async fn a_rebuilt_note_is_still_cut() {
+    let stored = Bookmark {
+        note: "<blockquote>old</blockquote>".into(),
+        ..bookmark("https://rebuilt/")
+    };
+    let pass = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            note: note_pinboard_trims(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let (first, _, after) = run_twice(&[stored], &pass).await;
+    assert_eq!((first.changed, first.refused), (1, 0));
+    assert!(after[0].note.ends_with(TRUNCATION_MARKER));
+}
+
+#[tokio::test]
+async fn a_merge_leaves_out_a_bookmark_whose_whole_note_it_would_cut() {
+    // Whichever comes first, the short ones merge without the long one, which nothing at
+    // the target holds back.
+    let long = with_a_note_too_long_to_write("https://long/");
+    let short = |url: &str| Bookmark {
+        note: "short".into(),
+        ..bookmark(url)
+    };
+    let (one, two) = (short("https://one/"), short("https://two/"));
+    for books in [
+        vec![long.clone(), one.clone(), two.clone()],
+        vec![one.clone(), long.clone(), two.clone()],
+        vec![one, two, long.clone()],
+    ] {
+        let (first, second, after) = run_twice(&books, &onto_target()).await;
+        assert_eq!((first.changed, first.refused), (1, 1), "{books:?}");
+        assert_eq!((second.changed, second.refused), (0, 1), "{books:?}");
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(after.contains(&long), "{after:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_bookmark_is_not_merged_into_a_cut_copy_of_its_whole_note() {
+    let pinboard = FakePinboard::trimming();
+    let long = with_a_note_too_long_to_write("https://long/");
+    let resident = pinboard.fit(Bookmark {
+        url: u("https://target/"),
+        ..long.clone()
+    });
+    let all = vec![long.clone(), resident];
+    let outcome = run_over(&pinboard, &all, &[long], WriteMode::Live, &onto_target()).await;
+    assert!(
+        pinboard.ops.borrow().is_empty(),
+        "{:?}",
+        pinboard.ops.borrow()
+    );
+    assert_eq!((outcome.changed, outcome.refused), (0, 1));
 }
 
 #[tokio::test]
@@ -2942,16 +3085,27 @@ async fn a_held_mover_in_a_cycle_of_moves_loses_no_bookmark() {
 
 #[tokio::test]
 async fn a_merge_cuts_its_leading_note_as_a_lone_rewrite_would() {
-    // Nothing is stored at the target, so the first mover's note is the base, cut as a lone
-    // rewrite would cut it. A member whose note the kept part holds merges beside it.
+    // Nothing is stored at the target, so the first mover's rebuilt note is the base, cut as
+    // a lone rewrite would cut it. A member whose note the kept part holds merges beside it.
     let pinboard = FakePinboard::trimming();
-    let mut first = bookmark("https://first/");
-    first.note = note_pinboard_trims();
+    let first = bookmark("https://first/");
     let mut second = bookmark("https://second/");
     second.note = "block 000".into();
     let books = vec![first, second];
 
-    let outcome = run(&pinboard, &books, &onto_target()).await;
+    let pass = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            url: u("https://target/"),
+            note: if bookmark.url.as_str() == "https://first/" {
+                note_pinboard_trims()
+            } else {
+                bookmark.note.clone()
+            },
+            ..unchanged_plan(bookmark)
+        }))
+    });
+
+    let outcome = run(&pinboard, &books, &pass).await;
     assert_eq!(outcome.refused, 0);
     assert_eq!(
         *pinboard.deleted.borrow(),
@@ -3746,8 +3900,8 @@ async fn an_append_beside_a_tag_change_keeps_the_whole_stored_note() {
 }
 
 #[tokio::test]
-async fn an_append_beside_a_longer_tag_cuts_the_stored_note_once() {
-    // The longer tag leaves the stored note no room to stay whole; the cut then settles.
+async fn an_append_beside_a_longer_tag_leaves_the_bookmark_alone() {
+    // The longer tag leaves the stored note no room to stay whole.
     let pinboard = FakePinboard::trimming();
     let stored = with_note_just_under_the_budget(
         &pinboard,
@@ -3765,19 +3919,7 @@ async fn an_append_beside_a_longer_tag_cuts_the_stored_note_once() {
         retagged,
         "the new tag must overflow"
     );
-    let books = vec![stored];
-    let pass = appending_a_link(&["hackernews-discussed"]);
-
-    let first = run(&pinboard, &books, &pass).await;
-    assert_eq!(first.changed, 1);
-    let after = crate::test_support::replay(&books, &pinboard.ops.take());
-    assert!(
-        after[0].note.ends_with(TRUNCATION_MARKER),
-        "{}",
-        after[0].note
-    );
-    let again = FakePinboard::trimming();
-    assert_eq!(run(&again, &after, &pass).await.changed, 0);
+    assert_left_whole(&stored, &appending_a_link(&["hackernews-discussed"])).await;
 }
 
 #[tokio::test]
@@ -4224,7 +4366,7 @@ async fn assert_a_fragment_is_not_credited_after_a_shift(lead_url: &'static str,
                 .is_some_and(|cut| cut.starts_with("HN Link: https://") && !cut.contains("id="))
         })
         .expect("a title that cuts inside the link, before its id");
-    let pass = FakePass(move |bookmark: &Bookmark| {
+    let pass = FakeSourcePass(FakePass(move |bookmark: &Bookmark| {
         let note = if bookmark.url.as_str() == lead_url {
             lead_note.clone()
         } else {
@@ -4235,7 +4377,7 @@ async fn assert_a_fragment_is_not_credited_after_a_shift(lead_url: &'static str,
             note,
             ..unchanged_plan(bookmark)
         }))
-    });
+    }));
 
     let pinboard = FakePinboard::trimming();
     let books = [lead, mover.clone()];

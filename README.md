@@ -570,10 +570,11 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
   the title while it is still `owner/repo`; and, under `use_post_date`, the running
-  account's star date while title and notes are still the tool's. So a repo saved by
-  hand or by `sync hackernews` keeps its title, tags and date. A repo gone (404),
-  blocked (DMCA 451, ToS 403) or behind SSO the token can't use keeps only the URL fix,
-  with a warning for the last two.
+  account's star date while title and notes are still the tool's. So a repo saved by hand
+  or by `sync hackernews` keeps its title, tags and date. A repo gone (404), blocked (DMCA
+  451, ToS 403) or behind SSO the token can't use keeps only the URL fix, with a warning
+  for the last two. With a query or fragment its URL stays too, as it may be a page that
+  is no repo, such as `github.com/topics/rust?l=go`.
 
   Gists get the same treatment in a second pass, unless the running account has
   `gists = false`. Each is canonicalized to `https://gist.github.com/<owner>/<id>`,

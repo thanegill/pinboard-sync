@@ -1589,3 +1589,28 @@ async fn cleanup_leaves_the_gists_sync_wrote_as_they_are() {
         }
     }
 }
+
+#[tokio::test]
+async fn cleanup_keeps_the_query_of_a_page_that_is_no_repo() {
+    // No mocks: GitHub knows none of them as a repo and answers 404.
+    let server = MockServer::start().await;
+    let kept = [
+        "https://github.com/search/advanced?q=cli",
+        "https://github.com/topics/rust?l=go",
+        "https://github.com/topics/rust?l=c",
+        "https://github.com/features/copilot#pricing",
+        "https://github.com/gone/repo?tab=readme-ov-file",
+    ];
+    let gone = "http://www.github.com/gone/other.git";
+    let account: Vec<Bookmark> = kept
+        .iter()
+        .chain([&gone])
+        .map(|url| stored_at(url))
+        .collect();
+
+    let (_, after) = run_and_store(account, &github_client(&server), NO_DATING).await;
+
+    let urls: Vec<&str> = after.iter().map(|bookmark| bookmark.url.as_str()).collect();
+    let canonical = "https://github.com/gone/other";
+    assert_eq!(urls, [&kept[..], &[canonical]].concat());
+}

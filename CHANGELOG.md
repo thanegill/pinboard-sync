@@ -103,6 +103,8 @@ with no credential.
   too long for Pinboard's API. Any change, even of a tag, cut off the end of the note.
 - `cleanup hackernews` leaves a bookmark alone when its note has no room for the `HN Link:`
   line. It moved a story to its article, or dropped the `find-hn` tag, without the line.
+- `cleanup github` keeps the query and fragment of a GitHub page that is no repo, such as
+  `github.com/topics/rust?l=go`. Without them, two such bookmarks became one URL.
 
 ## [0.7.0] - 2026-11-11
 

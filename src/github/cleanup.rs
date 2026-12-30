@@ -32,7 +32,8 @@ mod gists;
 /// title while still `owner/repo` and, under `use_post_date`, its star date while title and
 /// notes are both the tool's. Any other bookmark of a repo, such as an HN story linking it,
 /// keeps its title, tags and date, and any note not in the tool's shape. A repo gone (404)
-/// keeps only its canonical URL.
+/// keeps only its canonical URL, unless the URL has a query or fragment: it may be a page
+/// that is no repo, such as `github.com/search/advanced?q=x`, and stays as it is.
 ///
 /// A star carrying any `configured` account's base tag counts as synced, and its tags are
 /// refreshed by each such account's config, the client's own first, so a second account's
@@ -157,6 +158,8 @@ impl CleanupPass for GitHubCleanupPass<'_> {
                 tags = refresh_tags(tags, &info, &syncing, self.tag_case);
             }
             url = Url::parse(&info.html_url).unwrap_or(url); // follows renames/transfers
+        } else if bookmark.url.query().is_some() || bookmark.url.fragment().is_some() {
+            url = bookmark.url.clone();
         }
 
         let timestamp = url_key(&url)

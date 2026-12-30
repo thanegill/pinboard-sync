@@ -240,7 +240,7 @@ impl Mapping {
         let tagged = self.toread_tag.as_ref();
         let tagged = tagged.map_or_else(String::new, |tag| format!(", and tagged `{tag}`"));
         vec![
-            "href -> url: as it is".to_owned(),
+            "href -> url: as it is, but spelled as a browser would".to_owned(),
             "description -> title: as it is".to_owned(),
             format!("extended -> {note}: {quotes}"),
             format!("tags -> tag_names: {}", self.tag_changes()),

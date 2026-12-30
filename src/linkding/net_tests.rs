@@ -4,10 +4,11 @@ use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+use super::fake::{Fake, Fault};
 use super::*;
 use crate::bookmark::{BookmarkStore, WriteMode};
 use crate::log_context::naming_destination;
-use crate::test_support::stored_at;
+use crate::test_support::{capturing_logs, stored_at};
 
 fn client(server: &MockServer) -> LinkdingClient {
     client_with(server, LinkdingAccount::default())
@@ -580,6 +581,213 @@ async fn a_failed_write_that_was_stored_is_not_written_over() {
     let error = client.add(&new).await.unwrap_err();
     assert!(matches!(error, AddError::Service(_)), "{error:?}");
     assert_eq!(client.add(&new).await.unwrap(), AddOutcome::AlreadyExists);
+}
+
+/// linkding saves a bookmark before its tags, so a failure in between leaves one without. No
+/// later run could tell that from one a user untagged.
+#[tokio::test]
+async fn a_sync_says_which_tags_a_bookmark_was_saved_without() {
+    const EVERY_ATTEMPT: usize = 5;
+    let draft = |number: i64, tags: &[&str]| crate::source::BookmarkDraft {
+        bookmark: Bookmark {
+            tags: crate::test_support::tag_list(tags),
+            timestamp: crate::timefmt::from_unix(1_000_000_000 + number),
+            ..stored_at(&format!("https://new.test/{number}"))
+        },
+        dedup_key: number.to_string().into(),
+    };
+    let both = [draft(1, &["Star", "go"]), draft(2, &["go"])];
+    let untagged = [draft(1, &[]), draft(2, &["go"])];
+    let is_named = "ERROR linkding: adding bookmark https://new.test/1: linkding saved it, but \
+                    failed before its tags; add them there: Star go";
+    let may_be = "WARN linkding: adding bookmark https://new.test/1: linkding may have saved it \
+                  without its tags: ";
+    let is_there = "INFO linkding: https://new.test/1 is already saved; left as it is";
+    for (fault, drafts, failed, wanted, unwanted) in [
+        (
+            Fault::halfway(EVERY_ATTEMPT),
+            &both[..],
+            1,
+            is_named,
+            is_there,
+        ),
+        (
+            Fault::halfway(EVERY_ATTEMPT),
+            &both[..1],
+            1,
+            may_be,
+            is_there,
+        ),
+        (
+            Fault::lost("POST", EVERY_ATTEMPT),
+            &both,
+            0,
+            is_there,
+            is_named,
+        ),
+        (
+            Fault::lost("POST", EVERY_ATTEMPT),
+            &untagged,
+            0,
+            is_there,
+            may_be,
+        ),
+    ] {
+        let fake = Fake::holding(Vec::new()).await;
+        fake.fail(fault);
+        let client = fake.client();
+        let sync = crate::sync::write_drafts(&client, drafts, WriteMode::Live);
+        let run = crate::http::recording_waits(naming_destination("linkding", sync));
+        let ((tally, _), logs) = capturing_logs(Box::pin(run)).await;
+
+        assert_eq!(tally.failed, failed, "{logs:?}");
+        let is_logged = |wanted: &str| logs.iter().any(|line| line.starts_with(wanted));
+        assert!(is_logged(wanted), "{logs:?}");
+        assert!(!is_logged(unwanted), "{logs:?}");
+    }
+}
+
+/// The bookmark found after a failed POST is that POST's only if it has the date sent, and is
+/// whole if it has the tags sent, whatever a later add of its URL brings.
+#[tokio::test]
+async fn an_add_blames_linkding_only_for_the_bookmark_it_made() {
+    const EVERY_ATTEMPT: usize = 5;
+    const URL: &str = "https://new.test/1";
+    let tagged = |tag: &str, timestamp| Bookmark {
+        tags: crate::test_support::tag_list(&[tag]),
+        timestamp,
+        ..stored_at(URL)
+    };
+    for timestamp in [None, crate::timefmt::from_unix(1_000_000_000)] {
+        for (fault, is_blamed) in [
+            (Fault::unmade("POST", EVERY_ATTEMPT), false),
+            (Fault::lost("POST", EVERY_ATTEMPT), false),
+            (Fault::halfway(EVERY_ATTEMPT), true),
+        ] {
+            let fake = Fake::holding(Vec::new()).await;
+            fake.fail(fault);
+            let client = fake.client();
+            let adds = async {
+                client.add(&tagged("sent", timestamp)).await.unwrap_err();
+                {
+                    let mut held = fake.held.lock().unwrap();
+                    if held.bookmarks.is_empty() {
+                        held.bookmarks.push(super::fake::held(9, URL));
+                    }
+                }
+                let second = client.add(&tagged("other", timestamp)).await;
+                (second, client.add(&tagged("sent", timestamp)).await)
+            };
+            let run = crate::http::recording_waits(naming_destination("linkding", adds));
+            let ((second, third), _) = Box::pin(run).await;
+
+            for added in [second, third] {
+                match added {
+                    Ok(outcome) => {
+                        assert_eq!((outcome, is_blamed), (AddOutcome::AlreadyExists, false));
+                    }
+                    Err(e) => {
+                        let ending = "failed before its tags; add them there: sent";
+                        assert!(
+                            is_blamed && e.to_string().ends_with(ending),
+                            "{fault:?}: {e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A server that drops the connection may have stored what it was sent, one never reached
+/// can't have.
+#[tokio::test]
+async fn an_add_with_no_answer_says_the_tags_may_be_missing() {
+    use std::io::Read;
+
+    for (is_listening, tags, may_be_untagged) in [
+        (true, &["go"][..], true),
+        (true, &[], false),
+        (false, &["go"], false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = LinkdingAccount {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("SECRET".into()),
+            ..LinkdingAccount::default()
+        };
+        if is_listening {
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+                }
+            });
+        } else {
+            drop(listener);
+        }
+        let client = LinkdingClient::new(&account, &LinkdingDefaults::default()).unwrap();
+        client.adds.borrow_mut().held = Some(HashMap::new());
+        let new = Bookmark {
+            tags: crate::test_support::tag_list(tags),
+            ..stored_at("https://new.test/1")
+        };
+
+        let (added, _) = crate::http::recording_waits(client.add(&new)).await;
+
+        let error = format!("{:#}", anyhow::Error::from(added.unwrap_err()));
+        let is_said = error.starts_with("linkding may have saved it without its tags: ");
+        assert_eq!(is_said, may_be_untagged, "{error}");
+    }
+}
+
+/// Not knowing for a passing failure must stop a run, since an older linkding would date every
+/// bookmark wrong. A linkding behind something that answers for it never says.
+#[tokio::test]
+async fn a_failure_doesnt_pass_for_a_linkding_that_takes_dates() {
+    let ignoring = json!({ "actions": { "POST": { "date_added": { "read_only": true } } } });
+    for (status, failures, error, is_unsure) in [
+        (502, 1, Some("this linkding doesn't store the date"), false),
+        (502, u64::MAX, Some("couldn't learn whether"), false),
+        (403, u64::MAX, None, true),
+        (404, u64::MAX, None, true),
+        (501, u64::MAX, None, true),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("OPTIONS"))
+            .respond_with(ResponseTemplate::new(status))
+            .up_to_n_times(failures)
+            .mount(&server)
+            .await;
+        Mock::given(method("OPTIONS"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&ignoring))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let run = crate::http::recording_waits(client.check_takes_dates());
+        let ((checked, waits), logs) = capturing_logs(Box::pin(run)).await;
+
+        assert_eq!(waits.is_empty(), status != 502, "{status}: {waits:?}");
+        let checked = checked.err().map(|e| e.to_string());
+        let starts = checked
+            .as_deref()
+            .zip(error)
+            .map(|(e, start)| e.starts_with(start));
+        assert_eq!(starts, error.map(|_| true), "{status}: {checked:?}");
+        assert_eq!(checked.is_some(), error.is_some(), "{status}: {checked:?}");
+        let warned = logs.iter().any(|line| line.contains("didn't say whether"));
+        assert_eq!(warned, is_unsure, "{status}: {logs:?}");
+    }
+
+    let truncated =
+        crate::test_support::truncated_body_server("200 OK", "application/json", "{\"actions\":");
+    let account = LinkdingAccount {
+        url: truncated,
+        token: Some("SECRET".into()),
+        ..LinkdingAccount::default()
+    };
+    let client = LinkdingClient::reusing_connections(&account);
+    let error = client.check_takes_dates().await.unwrap_err().to_string();
+    assert!(error.starts_with("couldn't learn whether"), "{error}");
 }
 
 #[tokio::test]

@@ -85,16 +85,18 @@ source looks healthy (`Plan`'s doc).
 
 **`fit` and `post_add` must share `fitted_note`**, so the cleanup driver diffs a plan
 exactly as Pinboard will store it; a note cut differently from how the store cuts it is
-rewritten every run (`BookmarkStore::fit`, `PinboardClient::measured`).
+rewritten every run (`BookmarkStore::fit`, `PinboardClient::measured`). The one exception is
+a blank title: `post_add` sends the address in its place and `fit` doesn't show it, or every
+untitled bookmark would be rewritten for that alone (`PinboardClient::add_params`).
 
 **`cleanup github` refreshes only what the tool wrote**: notes in `github_note`'s shape, the
 base, language and owner tags of bookmarks with a configured account's base tag (by that
-account's tag config), the title while it is still `owner/repo`, and the star date while the
-title and notes are both still the tool's (`github::cleanup::run`). Never widen that: a repo
-root may be another source's bookmark, like an HN story, or one a rename merged a star into.
-A synced star's or gist's lone `<blockquote>` is the tool's whatever it says; a Markdown
-quote, which only linkding stores and a user may have typed, only while it is the current
-description (`github::cleanup::html_quotes`).
+account's tag config), the title while it is still `owner/repo`, blank or its address, and
+the star date while the title and notes are both still the tool's (`github::cleanup::run`).
+Never widen that: a repo root may be another source's bookmark, like an HN story, or one a
+rename merged a star into. A synced star's or gist's lone `<blockquote>` is the tool's
+whatever it says; a Markdown quote, which only linkding stores and a user may have typed,
+only while it is the current description (`github::cleanup::html_quotes`).
 
 **A linkding bookmark is written by id, never re-added.** linkding has no conditional write,
 so `linkding::cleanup` makes the read of a bookmark the last request before its PATCH or

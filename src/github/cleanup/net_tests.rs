@@ -731,6 +731,34 @@ async fn run_and_store(
     (writes, stored)
 }
 
+/// A write gave an untitled one its address of then as title, before its repo was renamed.
+#[tokio::test]
+async fn cleanup_titles_a_star_or_gist_whose_title_is_its_address() {
+    let server = MockServer::start().await;
+    mount_repo(
+        &server,
+        "old/name",
+        json!({ "full_name": "new/name", "html_url": "https://github.com/new/name" }),
+    )
+    .await;
+    mount_gist(&server, "2020-01-02T03:04:05Z").await;
+    let titled_by_address = |url: &str, tags: &[&str]| Bookmark {
+        title: url.into(),
+        tags: tag_list(tags),
+        ..stored_at(url)
+    };
+    let seed = vec![
+        titled_by_address("http://www.github.com/old/name", &["github-star"]),
+        titled_by_address(&gist_url(None), &["github-star", "github-gist"]),
+    ];
+
+    let (_, stored) = run_and_store(seed, &github_client(&server), NO_DATING).await;
+
+    let mut titles: Vec<&str> = stored.iter().map(|b| b.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Fresh", "new/name"]);
+}
+
 #[tokio::test]
 async fn cleanup_keeps_entity_text_in_a_stored_title() {
     let server = MockServer::start().await;

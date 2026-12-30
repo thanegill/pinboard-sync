@@ -51,7 +51,9 @@ from your [settings](https://pinboard.in/settings/password)). Each source adds i
 - **HackerNews** needs only your **username**; favorites are public.
 
 **linkding** needs the server's address and an **API token**, from its Settings →
-Integrations.
+Integrations. It must be 1.45.0 or newer, as an older one ignores the date of a new bookmark:
+`doctor` and every command that writes there stop at one that says so, or that fails to
+answer. `backup` takes any.
 
 ### Where secrets come from
 
@@ -238,6 +240,10 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
   just before its first write and skips every URL linkding counts as the same, which
   ignores the host's case, a trailing slash and the order of the query. If one is saved
   there while the writes are going on, `sync` can only report that it was replaced.
+- **A bookmark saved without its tags**, when linkding fails halfway through, is an error. It
+  names the tags if linkding works again during the run, and otherwise says that they may be
+  missing. Check the bookmark and add them by hand: the next `sync` finds it there and says
+  nothing.
 - **Notes** go in linkding's Markdown notes, with quotes as `>` lines. `note_field =
   "description"` puts them in the plain text under the title, and `quote_style = "html"`
   keeps `<blockquote>`. linkding doesn't render a fenced code block inside a quote. After
@@ -248,14 +254,17 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
   in or not.
 - **Saving pages.** linkding isn't asked to fetch titles, nor to save a copy of each page;
   `page_copies = true` lets it, if its own settings have it on. Its Internet Archive
-  setting can't be held back this way: when on, it applies to every bookmark `sync` adds.
+  setting can't be held back this way: when on, it applies to every bookmark `sync` adds, and
+  to each whose URL `cleanup` changes.
 - **Limits.** A title over 512 characters is cut, and so is a tag over 64, such as one made
   from a long Reddit flair; the log names the tag. A longer one that a bookmark in linkding
   already has stays whole. With a `[[linkding]]` entry, a tag or prefix over 64 in a source's
   own settings is a config error, as `cleanup` knows some bookmarks by those. A bookmark with
   a URL over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as
   a host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
-  turns that off). Each counts as a failed write.
+  turns that off). On PostgreSQL, linkding also fails (500) on some shorter URLs, from about
+  1,000 characters, when the query holds many that it encodes, such as `/`. Each counts as a
+  failed write.
 
 ### Moving from Pinboard to linkding
 
@@ -263,8 +272,8 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
 or not `sync` has already written some there. It changes nothing on Pinboard, so both can
 stay in use until you have checked the result. It goes in this direction only.
 
-Pinboard asks to be read in full at most once every five minutes, and most of these steps
-do. One started too soon can fail before it writes anything; wait and run it again.
+Most of these steps read all of Pinboard, which it allows once every five minutes. One started
+too soon waits, up to five minutes, and says so.
 
 With the NixOS module, see [On NixOS](#on-nixos) for how to do steps 1 and 2 and run the
 commands.
@@ -383,8 +392,11 @@ of a new connection for each.
   [Syncing to linkding](#syncing-to-linkding). Two Pinboard URLs that are one to linkding,
   such as with and without a trailing slash, become one bookmark: the older is imported and
   the other named, which doesn't fail the run. An entry whose URL can't be read is named too,
-  and counts as failed. A dry run finds all of these but an address linkding itself thinks
-  invalid.
+  and counts as failed. A dry run finds all of these but two: an address linkding itself
+  thinks invalid, which every `javascript:`, `mailto:` and `file:` bookmark is, and one too
+  long for the index of linkding's PostgreSQL, which answers 500.
+- **URLs** are written as a browser spells them: with a `/` after a bare host, without `:443`
+  or `:80` where that is the default, and with a host in another alphabet as `xn--…`.
 - **A tag over 64 characters** is cut to its first 64, and the log names it and the bookmark,
   in a dry run too. To choose a shorter name instead, use `rename_tags` before you import.
 - **Duplicates** that `cleanup` left alone on Pinboard are imported each under its own URL,
@@ -409,7 +421,7 @@ of the `[[linkding]]` entry changes that, and a flag beats its key for one run:
 
 | Pinboard | linkding | Key | Flag | Values, the default first |
 | --- | --- | --- | --- | --- |
-| `href` | `url` | | | always as it is |
+| `href` | `url` | | | always as it is, but spelled as a browser would |
 | `description` | `title` | | | always as it is |
 | `extended` | `notes`, `description` | `note_field` | `--note-field` | the entry's own `note_field`; `notes`, `description`, `both` |
 | `tags` | `tag_names` | `drop_tags` | `--drop-tag TAG` | none; a list |
@@ -552,6 +564,11 @@ retries a new bookmark with a shorter note instead. A bookmark too long even wit
 is never sent: `sync` fails it, and `cleanup` refuses it before writing anything, which
 `cleanup --dry-run` shows (`sync`'s dry run can't).
 
+**A Pinboard bookmark with no title gets its address as one** when `cleanup` changes
+something else about it, as Pinboard requires a title. The log says so; `--dry-run` doesn't.
+When a bookmark whose title is only its address moves, the old address goes: Pinboard gets the
+new one as title, and linkding none, for which it shows the address.
+
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
   `old.reddit.com`), unwrapping `over18` redirects. One on a site of Reddit's that isn't
   the forum, such as `developers.reddit.com`, is left alone. A bookmark already on some
@@ -571,12 +588,12 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   capitals stays as it is spelled. It refreshes only what `sync github` wrote: notes when
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
-  the title while it is still `owner/repo`; and, under `use_post_date`, the running
-  account's star date while title and notes are still the tool's. So a repo saved by hand
-  or by `sync hackernews` keeps its title, tags and date. A repo gone (404), blocked (DMCA
-  451, ToS 403) or behind SSO the token can't use keeps only the URL fix, with a warning
-  for the last two. With a query or fragment its URL stays too, as it may be a page that
-  is no repo, such as `github.com/topics/rust?l=go`.
+  the title while it is still `owner/repo`, blank or the bookmark's address; and, under
+  `use_post_date`, the running account's star date while title and notes are still the
+  tool's. So a repo saved by hand or by `sync hackernews` keeps its title, tags and date.
+  A repo gone (404), blocked (DMCA 451, ToS 403) or behind SSO the token can't use keeps
+  only the URL fix, with a warning for the last two. With a query or fragment its URL stays
+  too, as it may be a page that is no repo, such as `github.com/topics/rust?l=go`.
 
   Gists get the same treatment in a second pass, unless the running account has
   `gists = false`. Each is canonicalized to `https://gist.github.com/<owner>/<id>`,
@@ -627,9 +644,10 @@ INFO  pinboard: hackernews: 1 bookmark(s) left alone because of duplicates, each
 `[defaults.pinboard]` or `[defaults.linkding]`, has `cleanup` merge them there, on scheduled
 runs too. `--merge-duplicates` does it for one run on every destination it covers, and
 `--merge-duplicates=false` turns it off for one. Tags are unioned, notes concatenated, and
-the bookmark already there keeps its title, date and to-read state. **The absorbed bookmark
-is then deleted**, and when the merge adds nothing, that delete is all it does. So read the
-`absorb <url>` lines first, one per bookmark a merge would delete:
+the bookmark already there keeps its title, date and to-read state, but takes the other's
+title when its own is blank or only its address. **The absorbed bookmark is then deleted**,
+and when the merge adds nothing, that delete is all it does. So read the `absorb <url>` lines
+first, one per bookmark a merge would delete:
 
 ```sh
 saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
@@ -794,7 +812,8 @@ notes Pinboard stores cut.
 (when one is configured) and every configured account, by fetching each source. It
 prints a ✓ or ✗ line per check and exits non-zero if any failed. It checks only the
 accounts in the config, so an account given only by flags isn't checked. With
-`[[linkding]]` entries and no `[[pinboard]]` one, it leaves Pinboard out.
+`[[linkding]]` entries and no `[[pinboard]]` one, it leaves Pinboard out. Right after another
+run it can wait up to five minutes for Pinboard, and says so.
 
 ## Config file
 
@@ -991,6 +1010,9 @@ needs a package providing `bin/sh` on each unit's `path`.
   The run exits 0 with one warning saying how many bookmarks took each path. It fails if
   the listing can't be read or no username is set, and a refused cookie still fires the
   hook.
+- **"Pinboard lists the bookmarks once in five minutes"**: a run that starts too soon after
+  another waits up to that long and goes on. If Pinboard still refuses then, or asks for a
+  longer wait, the run fails.
 - **GitHub SSO or blocked-repo warnings**: the repo gets only its URL fix. For SSO,
   authorize the token for that organization.
 - **A refused cleanup rewrite** leaves the bookmark and its duplicate as they are, for

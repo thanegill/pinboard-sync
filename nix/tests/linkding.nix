@@ -187,6 +187,10 @@ in
           same(stored["tag_names"], ["one", "two"])
           same((stored["unread"], stored["shared"]), (True, True))
 
+      with subtest("linkding says that it takes the date of a new bookmark"):
+          taken = expect(200, "OPTIONS")["actions"]["POST"]["date_added"]
+          same(taken["read_only"], False)
+
       with subtest("creating a normalized duplicate keeps id, URL and date and resets the rest"):
           first = create(
               "https://example.com/dup/?b=2&a=1",

@@ -5,8 +5,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use log::{debug, warn};
+use log::{debug, info, warn};
+use reqwest::StatusCode;
 use serde::Deserialize;
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
@@ -15,16 +17,21 @@ use crate::bookmark::{
     UpdateOutcome,
 };
 use crate::http::{
-    answered_a_retry, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
-    REDACTED, USER_AGENT,
+    answered_a_retry, backoff_if_transient, client_builder, error_with_body, redact, retry_after,
+    LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
 };
 use crate::source::SourceError;
 use crate::tags::Tags;
 
 const PINBOARD_BASE: &str = "https://api.pinboard.in/v1";
 
-/// The wait between `posts/add` calls, a 414's retry included (Pinboard asks for ~3s).
+/// The wait between writes, a 414's retry included (Pinboard asks for ~3s between calls).
 pub const RATE_LIMIT: Duration = Duration::from_secs(3);
+/// Pinboard answers `posts/all` once in this time, and refuses it with a 429 until then.
+const POSTS_ALL_INTERVAL: Duration = Duration::from_mins(5);
+/// The least wait before asking for a refused `posts/all` again, however soon Pinboard's
+/// `Retry-After` allows it.
+const POSTS_ALL_MIN_WAIT: Duration = Duration::from_secs(30);
 /// 5 tries, each retry waiting at least the ~3s Pinboard asks for.
 const BACKOFF: LinearBackoff = LinearBackoff::new(5, RATE_LIMIT);
 
@@ -76,6 +83,10 @@ const ALREADY_EXISTS: &str = "item already exists";
 /// says what is wrong with the bookmark.
 const UNEXPLAINED: &str = "something went wrong";
 
+fn is_untitled(b: &Bookmark) -> bool {
+    b.title.trim().is_empty()
+}
+
 /// Half of `budget`, or `None` below [`MIN_URL_BYTES`].
 fn halved(budget: usize) -> Option<usize> {
     let half = budget / 2;
@@ -117,20 +128,38 @@ impl AddResponse {
 pub struct PinboardBookmark {
     #[serde(rename = "href")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub extended: String,
     /// Space-separated.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub tags: String,
     /// ISO 8601.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub time: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub shared: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub toread: String,
+}
+
+/// Pinboard has answered `false` and `null` for an empty text.
+fn text_or_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "expected a string, `false` or `null`")]
+    enum Answered {
+        Text(String),
+        Flag(bool),
+        Nothing(()),
+    }
+    match Answered::deserialize(deserializer)? {
+        Answered::Text(text) => Ok(text),
+        Answered::Flag(false) | Answered::Nothing(()) => Ok(String::new()),
+        Answered::Flag(true) => Err(serde::de::Error::custom(
+            "expected a string, `false` or `null`",
+        )),
+    }
 }
 
 /// A wire bookmark whose `href` doesn't parse as a URL.
@@ -183,7 +212,7 @@ pub struct PinboardClient {
     http: RetryingClient,
     /// `username:TOKEN`.
     auth_token: String,
-    /// The pause between successive `posts/add` writes.
+    /// The pause between successive `posts/add` and `posts/delete` calls.
     rate_limit: Duration,
     /// Set by the first write, so [`Self::pace`] spaces only later ones. The futures aren't
     /// `Send`, so a `Cell` is enough.
@@ -231,8 +260,8 @@ impl PinboardClient {
         format!("{}/{path}", self.base)
     }
 
-    /// Pause before each `posts/add` after the first, a 414's retry included: a failed
-    /// attempt still hit the API.
+    /// Pause before each `posts/add` and `posts/delete` after the first, a 414's retry
+    /// included: a failed attempt still hit the API.
     async fn pace(&self) {
         if self.wrote.get() {
             crate::http::sleep(self.rate_limit).await;
@@ -309,7 +338,7 @@ impl PinboardClient {
                 .send(&endpoint, || self.http.get(&endpoint).query(&params))
                 .await?;
 
-            if resp.status() == reqwest::StatusCode::URI_TOO_LONG {
+            if resp.status() == StatusCode::URI_TOO_LONG {
                 match (purpose, halved(budget)) {
                     (Purpose::Update | Purpose::Move, _) => {
                         debug!(
@@ -362,12 +391,20 @@ impl PinboardClient {
             // Once the trim is final: a warning per halved budget would read like several
             // notes were cut. `cleanup` warns itself of notes `fit` already cut.
             warn_note_cut(self, &b.url, &b.note, &extended);
+            if is_untitled(b) {
+                info!(
+                    "{} has no title, which Pinboard requires: written with its address as one",
+                    b.url
+                );
+            }
             return Ok(posted);
         }
     }
 
     /// Every `posts/add` param except `extended` and `replace`, none of them trimmed. `href`,
-    /// `tags` and `dt` are `b`'s, rendered; with no `dt` the param is left out.
+    /// `tags` and `dt` are `b`'s, rendered; with no `dt` the param is left out. With no title,
+    /// which Pinboard requires, `b` gets its `href` as one. [`Self::fit`] leaves that out, or
+    /// `cleanup` would rewrite every untitled bookmark for that alone.
     fn add_params<'a>(
         &'a self,
         b: &'a Bookmark,
@@ -375,9 +412,10 @@ impl PinboardClient {
         tags: &'a str,
         dt: Option<&'a str>,
     ) -> Vec<(&'a str, &'a str)> {
+        let title = if is_untitled(b) { href } else { &b.title };
         let mut fixed = vec![
             ("url", href),
-            ("description", b.title.as_str()),
+            ("description", title),
             ("tags", tags),
             ("shared", if b.public { "yes" } else { "no" }),
             ("toread", if b.read_later { "yes" } else { "no" }),
@@ -479,14 +517,39 @@ impl PinboardClient {
         }
     }
 
-    /// GET `posts/all`; `meta = "yes"` adds each entry's `meta`/`hash`.
+    /// GET `posts/all`; `meta = "yes"` adds each entry's `meta`/`hash`. A 429 is waited out
+    /// for up to [`POSTS_ALL_INTERVAL`] in all, unless its `Retry-After` is longer.
     async fn get_posts_all(&self, meta: &str) -> Result<reqwest::Response> {
         let params = [
             ("auth_token", self.auth_token.as_str()),
             ("format", "json"),
             ("meta", meta),
         ];
-        self.get_with_backoff(&self.url("posts/all"), &params).await
+        let endpoint = self.url("posts/all");
+        let but_429 = |resp: &reqwest::Response| match resp.status() {
+            StatusCode::TOO_MANY_REQUESTS => Verdict::Done,
+            _ => backoff_if_transient(resp),
+        };
+        let mut patience = POSTS_ALL_INTERVAL;
+        loop {
+            let get = || self.http.get(&endpoint).query(&params);
+            let resp = self.http.send_with(&endpoint, but_429, get).await?;
+            if resp.status().is_success() {
+                return Ok(resp);
+            }
+            let asked = retry_after(resp.headers(), OffsetDateTime::now_utc());
+            let wait = asked.unwrap_or(patience).max(POSTS_ALL_MIN_WAIT);
+            if resp.status() != StatusCode::TOO_MANY_REQUESTS || wait > patience {
+                return Err(self.status_error(&endpoint, resp).await);
+            }
+            info!(
+                "Pinboard lists the bookmarks once in five minutes and refuses to do it yet (429); \
+                 trying again in {} seconds",
+                wait.as_secs()
+            );
+            crate::http::sleep(wait).await;
+            patience -= wait;
+        }
     }
 
     /// GET a Pinboard endpoint, failing on a non-success final status.
@@ -554,7 +617,7 @@ impl PinboardClient {
 
 impl BackupSource for PinboardClient {
     /// One `posts/all` call feeds both halves, so they describe one instant: the endpoint
-    /// allows one call per five minutes, so a second would 429 and fail the target.
+    /// allows one call per five minutes, so a second would wait that long.
     async fn dump(&self) -> Result<BackupDump, SourceError> {
         let body = self.export_all().await?;
         // Not `?`: a shape break (a renamed `href`) is when the raw half is most needed.
@@ -589,6 +652,7 @@ impl BookmarkStore for PinboardClient {
             ("auth_token", self.auth_token.as_str()),
             ("format", "json"),
         ];
+        self.pace().await;
         let resp = self
             .get_with_backoff(&self.url("posts/delete"), &params)
             .await?;
@@ -950,11 +1014,12 @@ mod tests {
         let c = test_client();
         let titled = |len: usize, timestamp| {
             let mut b = Bookmark {
+                title: "t".into(),
                 note: "a long note ".repeat(800),
                 timestamp,
                 ..crate::test_support::stored_at("https://example.com/long")
             };
-            b.title = "t".repeat(len - c.sent_without_note(&b));
+            b.title = "t".repeat(1 + len - c.sent_without_note(&b));
             assert_eq!(c.sent_without_note(&b), len);
             b
         };

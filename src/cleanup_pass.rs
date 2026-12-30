@@ -40,7 +40,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend, WriteMode,
+    is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend,
+    WriteMode,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -611,6 +612,10 @@ async fn settle_targets<S: BookmarkStore + AccountState, C: CleanupPass>(
         stored, planned, ..
     } in &mut plans.pairs
     {
+        if planned.url != stored.url && is_no_title(&planned.title, &stored.url) {
+            // The old address would pass for a title a user gave once it is moved again.
+            planned.title.clear();
+        }
         planned.tags = store.planned_tags(stored, planned).await;
         if store.is_held_twice(&planned.url) {
             let target = planned.url.clone();
@@ -1991,6 +1996,18 @@ fn merge_members<'p, S: BookmarkStore>(
         rest.insert(0, lead);
         active
     });
+    // Else the address an untitled one was given would beat the real title of a duplicate.
+    let says_nothing = |planned: &Bookmark| {
+        let member = members.iter().find(|m| std::ptr::eq(m.planned, planned));
+        let url = member.map_or(&planned.url, |member| &member.stored.url);
+        is_no_title(&planned.title, url)
+    };
+    let title = std::iter::once(lead)
+        .chain(rest.iter().copied())
+        .find(|planned| !says_nothing(planned))
+        .unwrap_or(lead)
+        .title
+        .clone();
     let lead_note = lead.note.clone();
     let mut noted = lead_note.clone();
     let rest: Vec<Bookmark> = rest
@@ -2006,6 +2023,7 @@ fn merge_members<'p, S: BookmarkStore>(
         })
         .collect();
     let mut merged = merge_bookmarks(lead, &rest.iter().collect::<Vec<_>>());
+    merged.title = title;
     if survivor.is_none() {
         // None is stored at the target to keep its own, but the archived ones still don't
         // decide the date and flag of an active one.

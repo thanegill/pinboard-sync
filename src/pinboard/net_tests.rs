@@ -808,6 +808,52 @@ mod between_the_budget_and_the_limit {
         );
     }
 
+    /// Pinboard requires a title. One is added only to a bookmark written for another reason.
+    #[tokio::test]
+    async fn an_untitled_bookmark_gets_its_address_as_title_once_it_is_rewritten() {
+        let server = MockServer::start().await;
+        Mock::given(path("/posts/add"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result_code": "done"})))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        for (title, note) in [("", "short".to_owned()), (" ", "a long note ".repeat(800))] {
+            let before = sent_urls(&server).await.len();
+            let stored = client.fit(Bookmark {
+                title: title.into(),
+                note,
+                ..post()
+            });
+            let same = cleanup(&client, &stored, &stored, WriteMode::Live).await;
+            assert_eq!((same.changed, same.write_failed), (0, 0));
+            assert_eq!(sent_urls(&server).await.len(), before);
+
+            let retagged = Bookmark {
+                tags: tag_list(&["retagged"]),
+                ..stored.clone()
+            };
+            let run = cleanup(&client, &stored, &retagged, WriteMode::Live);
+            let (first, logs) = capturing_logs(Box::pin(run)).await;
+            assert_eq!((first.changed, first.write_failed), (1, 0));
+            let named = format!("{} has no title", stored.url);
+            assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+            let sent = sent_urls(&server).await.remove(before);
+            let sent_as = |name| {
+                let mut pairs = sent.query_pairs();
+                let value = pairs.find(|(key, _)| key == name).map(|(_, value)| value);
+                value.unwrap().into_owned()
+            };
+            assert_eq!(sent_as("description"), stored.url.as_str());
+            let rewritten = Bookmark {
+                title: sent_as("description"),
+                note: sent_as("extended"),
+                ..retagged.clone()
+            };
+            assert_eq!(rewritten.note, client.fit(retagged.clone()).note);
+            assert_eq!(client.fit(rewritten.clone()), rewritten);
+        }
+    }
+
     #[tokio::test]
     async fn a_rewrite_over_the_limit_is_refused_up_front_dry_run_included() {
         let server = MockServer::start().await;
@@ -957,6 +1003,62 @@ async fn all_parses_bookmarks() {
     assert_eq!(all[1].timestamp, None); // empty time -> no timestamp
 }
 
+/// Pinboard has answered both for an empty title.
+#[tokio::test]
+async fn false_and_null_are_read_as_empty_text() {
+    let server = MockServer::start().await;
+    let fields = [
+        "description",
+        "extended",
+        "tags",
+        "time",
+        "shared",
+        "toread",
+    ];
+    let whole = json!({ "href": "https://example.com/", "description": "E", "extended": "n",
+        "tags": "t", "time": "2020-01-01T00:00:00Z", "shared": "yes", "toread": "yes" });
+    let mut answered = Vec::new();
+    let mut wanted = Vec::new();
+    for field in fields {
+        for empty in [json!(false), json!(null)] {
+            let with = |value| {
+                let mut bookmark = whole.clone();
+                bookmark[field] = value;
+                bookmark
+            };
+            answered.push(with(empty));
+            wanted.push(with(json!("")));
+        }
+    }
+    let body = json!(answered).to_string();
+    Mock::given(path("/posts/all"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body.clone()))
+        .mount(&server)
+        .await;
+    let wanted = wire_to_bookmarks(serde_json::from_value(json!(wanted)).unwrap());
+
+    assert_eq!(client(&server).all().await.unwrap(), wanted);
+    let dump = client(&server).dump().await.unwrap();
+    assert_eq!(dump.raw[0].body, body, "the raw half is byte-for-byte");
+    assert_eq!(dump.records.unwrap().len(), wanted.len());
+}
+
+#[test]
+fn any_other_type_in_a_text_field_is_an_error() {
+    for wrong in [json!(true), json!(0), json!([]), json!({})] {
+        let answered = json!([{ "href": "https://example.com/", "description": wrong }]);
+        let error = serde_json::from_value::<Vec<PinboardBookmark>>(answered).unwrap_err();
+        assert!(error.to_string().contains("expected a string"), "{error}");
+    }
+    let cut_off = r#"[{ "href": "https://example.com/", "description": "ti"#;
+    let error = serde_json::from_str::<Vec<PinboardBookmark>>(cut_off).unwrap_err();
+    assert!(error.is_eof(), "{error}");
+    for href in [json!(false), json!(null)] {
+        let answered = json!([{ "href": href }]);
+        assert!(serde_json::from_value::<Vec<PinboardBookmark>>(answered).is_err());
+    }
+}
+
 #[tokio::test]
 async fn all_skips_bookmark_with_unparseable_href() {
     let server = MockServer::start().await;
@@ -1000,6 +1102,80 @@ async fn all_keeps_bookmark_with_unparseable_time() {
     assert_eq!(all[1].timestamp, crate::timefmt::from_unix(1_577_836_800));
 }
 
+/// Pinboard lists an account once in five minutes. Each case is what the 429s carry as
+/// `Retry-After` before the list comes, if it does, and the waits wanted.
+#[tokio::test]
+async fn a_refused_listing_is_waited_for_up_to_five_minutes() {
+    let (listed, refused) = (true, false);
+    for (asked, comes, wanted) in [
+        (&[None][..], listed, &[300][..]),
+        (&[Some(300)], listed, &[300]),
+        (&[Some(90), Some(200)], listed, &[90, 200]),
+        (&[Some(0), None], listed, &[30, 270]),
+        (&[None, None], refused, &[300]),
+        (&[Some(200), Some(101)], refused, &[200]),
+        (&[Some(301)], refused, &[]),
+    ] {
+        let server = MockServer::start().await;
+        for asked in asked {
+            let mut answer = ResponseTemplate::new(429);
+            if let Some(seconds) = asked {
+                answer = answer.insert_header("Retry-After", seconds.to_string());
+            }
+            Mock::given(path("/posts/all"))
+                .respond_with(answer)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(path("/posts/all"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .expect(u64::from(comes))
+            .mount(&server)
+            .await;
+
+        let pinboard = client(&server);
+        let run = crate::http::recording_waits(pinboard.all());
+        let ((result, waits), logs) = capturing_logs(run).await;
+
+        let waits: Vec<u64> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(waits, wanted, "{asked:?}");
+        for seconds in wanted {
+            let named = format!("trying again in {seconds} seconds");
+            assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+        }
+        assert_eq!(result.is_ok(), comes, "{asked:?}: {result:?}");
+        if let Err(error) = result {
+            assert!(error.to_string().contains("429"), "{error}");
+        }
+    }
+}
+
+/// Only a refused listing is worth minutes.
+#[tokio::test]
+async fn any_other_failure_keeps_the_short_waits() {
+    for (status, failing) in [(503, "/posts/all"), (429, "/posts/delete")] {
+        let server = MockServer::start().await;
+        Mock::given(path(failing))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "60"))
+            .expect(5)
+            .mount(&server)
+            .await;
+        let pinboard = client(&server);
+        let run = async {
+            if failing == "/posts/all" {
+                pinboard.all().await.map(drop)
+            } else {
+                pinboard.delete(&post().url).await
+            }
+        };
+        let (result, waits) = crate::http::recording_waits(run).await;
+        result.unwrap_err();
+        assert_eq!(waits, [3, 6, 9, 12].map(Duration::from_secs), "{failing}");
+    }
+}
+
 #[tokio::test]
 async fn export_all_returns_body_verbatim() {
     let server = MockServer::start().await;
@@ -1027,7 +1203,7 @@ async fn dump_hits_posts_all_exactly_once() {
     Mock::given(method("GET"))
         .and(path("/posts/all"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
-        // `posts/all` allows one call per five minutes; a second would fail the target.
+        // `posts/all` allows one call per five minutes; a second would wait that long.
         .expect(1)
         .mount(&server)
         .await;
@@ -1111,12 +1287,11 @@ async fn a_first_delete_that_finds_no_item_fails() {
 }
 
 #[tokio::test]
-async fn successive_adds_wait_out_the_rate_limit_between_them() {
+async fn successive_writes_wait_out_the_rate_limit_between_them() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/posts/add"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result_code": "done"})))
-        .expect(2)
+        .expect(4)
         .mount(&server)
         .await;
     let rate_limit = Duration::from_secs(7);
@@ -1130,12 +1305,14 @@ async fn successive_adds_wait_out_the_rate_limit_between_them() {
 
     let (written, waits) = crate::http::recording_waits(async {
         pinboard.add(&post()).await?;
-        pinboard.add(&post()).await
+        pinboard.add(&post()).await?;
+        pinboard.delete(&post().url).await?;
+        pinboard.delete(&post().url).await
     })
     .await;
 
     written.unwrap();
-    assert_eq!(waits, [rate_limit], "a pause before the second add only");
+    assert_eq!(waits, [rate_limit; 3], "none before the first");
 }
 
 /// Cleanup runs over the real client against a Pinboard whose limit is below the budget:

@@ -12,7 +12,7 @@ use super::{
     HackerNewsItemKind, HN_LINK,
 };
 use crate::backup::RawSink;
-use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
+use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, PassOutcome, Plan};
 use crate::htmltext::collapse_whitespace;
 use crate::keys::HackerNewsKeys;
@@ -222,7 +222,7 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         };
         let is_untitled = item.kind != HackerNewsItemKind::Comment
             && item.title.as_deref().is_none_or(str::is_empty);
-        if is_untitled && !bookmark.title.trim().is_empty() {
+        if is_untitled && !is_no_title(&bookmark.title, &bookmark.url) {
             new.title = collapse_whitespace(&bookmark.title, " ");
         }
         let mut tags = bookmark.tags.clone();
@@ -516,6 +516,9 @@ mod tests {
 
     #[tokio::test]
     async fn plan_keeps_the_title_of_an_item_without_one() {
+        const ADDRESS: &str = "https://news.ycombinator.com/item?id=42";
+        const GENERATED: &str = "HN: story by alice";
+
         let config = HackerNewsConfig::default();
         for untitled in [
             json!({ "id": 42, "type": "story", "by": "alice" }),
@@ -525,10 +528,16 @@ mod tests {
                 items: HashMap::from([(HackerNewsItemId::from(42u64), item(untitled))]),
                 config: &config,
             };
-            for (stored, kept) in [("my  title", "my title"), ("", "HN: story by alice")] {
+            for (stored, kept) in [
+                ("my  title", "my title"),
+                ("https://example.com/", "https://example.com/"),
+                ("", GENERATED),
+                (ADDRESS, GENERATED),
+                (GENERATED, GENERATED),
+            ] {
                 let stored = Bookmark {
                     title: stored.into(),
-                    ..stored_at("https://news.ycombinator.com/item?id=42")
+                    ..stored_at(ADDRESS)
                 };
                 let planned = pass.plan(&stored).await.unwrap().bookmark().unwrap();
                 assert_eq!(planned.title, kept);

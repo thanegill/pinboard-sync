@@ -20,8 +20,9 @@ pub(super) fn incumbent_of(members: &[Member<'_>], target: &Url) -> Option<usize
 
 /// Field-merge the plans of a collision group, `lead` then `rest`, into one bookmark: tags
 /// an ordered, case-sensitive union; the note `lead`'s verbatim plus, of each of the rest in
-/// turn, the blank-line blocks it lacks by then; the first non-empty title; the earliest
-/// timestamp. Privacy never widens: `public` only if every member is, `read_later` if any is.
+/// turn, the blank-line blocks it lacks by then; the first non-empty title, which
+/// `merge_members` replaces where that is only an address; the earliest timestamp. Privacy
+/// never widens: `public` only if every member is, `read_later` if any is.
 pub(super) fn merge_bookmarks(lead: &Bookmark, rest: &[&Bookmark]) -> Bookmark {
     let group = || std::iter::once(lead).chain(rest.iter().copied());
     let url = lead.url.clone();

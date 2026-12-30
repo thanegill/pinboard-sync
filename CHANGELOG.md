@@ -17,7 +17,8 @@ with no credential.
   and `backup pinboard NAME` a backup.
 - `sync`, `cleanup`, `backup` and `doctor` cover linkding: a `[[linkding]]` entry per user,
   with its `url`, token, and `note_field`, `quote_style` and `page_copies` for how to write.
-  After a change to one of the first two, `cleanup` converts the tool's own notes.
+  After a change to one of the first two, `cleanup` converts the tool's own notes. It needs
+  linkding 1.45.0 or newer, except for `backup`.
 - `import --from NAME --to NAME` copies a Pinboard account's bookmarks into a linkding,
   leaving those it already has. The entry's `import` table, or a flag, changes what goes
   where.
@@ -68,6 +69,8 @@ with no credential.
 - A failed run's last line names the accounts and destinations.
 - An account with no name is `github`, no longer `github[default]`, in the log and in the
   `failed` list of a backup's manifest.
+- When Pinboard refuses to list an account, as it does within five minutes of the last time,
+  a run waits up to five minutes and goes on. It gave up after 30 seconds.
 - `config check`, and the log line for a loaded config, also count the `[[pinboard]]` and
   `[[linkding]]` entries.
 - A config error about a value names its key as well as its line.
@@ -81,6 +84,14 @@ with no credential.
 
 ### Fixed
 
+- A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
+  title, no longer fails every command.
+- `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it
+  changes one, it gives it its address as title. Such a write failed on every run. A merge
+  prefers a duplicate's real title to such an address, and `cleanup github` replaces it on a
+  star or gist that `sync` wrote.
+- `cleanup` waits `rate_limit_secs` before a delete on Pinboard too, as Pinboard asks, so a
+  run that moves or merges many bookmarks takes longer.
 - A redirect from Pinboard's API is an error. It was followed, which told the server it led
   to the token, and that server's answer to a write passed for Pinboard's.
 - `sync` no longer overwrites a bookmark saved by hand while it was running.

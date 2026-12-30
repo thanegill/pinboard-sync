@@ -97,6 +97,28 @@ async fn a_move_changes_the_url_alone_and_keeps_the_bookmark() {
     assert_eq!(fake.changes(), [format!("PATCH 1 {{\"url\":\"{B}\"}}")]);
 }
 
+/// linkding shows the address of a bookmark with no title, and a PATCH has it fetch none.
+#[tokio::test]
+async fn an_address_as_title_goes_when_the_bookmark_moves() {
+    for (title, moved) in [(A, ""), ("", ""), ("Mine", "Mine"), (C, C)] {
+        let fake = Fake::holding(vec![with(held(1, A), &json!({ "title": title }))]).await;
+
+        for changed in [1, 0] {
+            let outcome = fake.clean(&Moves(&[(A, B), (B, B)]), WriteMode::Live).await;
+            assert_eq!(counts(&outcome), (changed, 0, 0), "{title:?}");
+        }
+        assert_eq!(fake.bookmark(1)["url"], B);
+        assert_eq!(fake.bookmark(1)["title"], moved);
+
+        let real = with(held(2, C), &json!({ "title": "Real" }));
+        fake.held.lock().unwrap().bookmarks.push(real);
+        let outcome = fake.clean(&Moves(&[(C, B)]), WriteMode::Live).await;
+        assert_eq!(counts(&outcome), (1, 0, 0), "{title:?}");
+        let merged = if moved.is_empty() { "Real" } else { moved };
+        assert_eq!(fake.bookmark(1)["title"], merged);
+    }
+}
+
 #[tokio::test]
 async fn a_merge_fills_the_bookmark_there_and_deletes_the_other() {
     let fake = Fake::holding(vec![held(1, A), held(2, B)]).await;

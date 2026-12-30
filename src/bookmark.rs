@@ -63,6 +63,13 @@ impl Bookmark {
     }
 }
 
+/// Whether `title` says nothing of the bookmark at `url`: it is blank, or the address, which
+/// an untitled one gets when it is written to Pinboard.
+pub fn is_no_title(title: &str, url: &Url) -> bool {
+    let title = title.trim();
+    title.is_empty() || Url::parse(title).is_ok_and(|address| address == *url)
+}
+
 /// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
 /// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
@@ -181,7 +188,8 @@ pub trait BookmarkStore {
     }
 
     /// `b` as a write would store it, its note cut to fit the request URL. The driver diffs
-    /// in this form, so a note stored cut reads as unchanged, not rewritten every run.
+    /// in this form, so a note stored cut reads as unchanged, not rewritten every run. A blank
+    /// title stays blank here, though Pinboard stores the address in its place.
     fn fit(&self, b: Bookmark) -> Bookmark;
 
     /// The part [`Self::fit`] kept of `note`, when `note` ends in the store's cut marker;

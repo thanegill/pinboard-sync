@@ -12,7 +12,7 @@ use url::Url;
 
 use super::{github_note, repo_path, GitHubClient, GitHubConfig, GitHubRepo, HOMEPAGE_SEPARATOR};
 use crate::backup::RawSink;
-use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
+use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, Plan};
 use crate::config::own_then_configured;
 use crate::htmltext::{collapse_whitespace, html_to_plain, is_lone_blockquote};
@@ -29,11 +29,12 @@ mod gists;
 /// root (`github.com/owner/repo`) is looked up and a moved one rewritten to its current
 /// URL. Only what the tool wrote is refreshed: notes in its shape
 /// ([`note_is_tool_generated`]), and on a synced star ([`is_synced_star`]) its tags, its
-/// title while still `owner/repo` and, under `use_post_date`, its star date while title and
-/// notes are both the tool's. Any other bookmark of a repo, such as an HN story linking it,
-/// keeps its title, tags and date, and any note not in the tool's shape. A repo gone (404)
-/// keeps only its canonical URL, unless the URL has a query or fragment: it may be a page
-/// that is no repo, such as `github.com/search/advanced?q=x`, and stays as it is.
+/// title while still `owner/repo`, blank or its address and, under `use_post_date`, its star
+/// date while title and notes are both the tool's. Any other bookmark of a repo, such as an
+/// HN story linking it, keeps its title, tags and date, and any note not in the tool's
+/// shape. A repo gone (404) keeps only its canonical URL, unless the URL has a query or
+/// fragment: it may be a page that is no repo, such as `github.com/search/advanced?q=x`, and
+/// stays as it is.
 ///
 /// A star carrying any `configured` account's base tag counts as synced, and its tags are
 /// refreshed by each such account's config, the client's own first, so a second account's
@@ -137,7 +138,8 @@ impl CleanupPass for GitHubCleanupPass<'_> {
         let names = repo_names(&bookmark.url, lookup.as_ref());
         // A rename can merge a star into another source's bookmark, leaving the base tag on
         // that source's title or notes, which are not the star's to change.
-        let star_owns_title = synced && title_is_tool_generated(&title, &names);
+        let star_owns_title = synced
+            && (is_no_title(&title, &bookmark.url) || title_is_tool_generated(&title, &names));
         let may_quote_old_text = synced && self.html_quotes.contains(&bookmark.url);
         let note_is_tools = lookup.as_ref().is_some_and(|info| {
             note_is_tool_generated(&bookmark.note, info, &names, may_quote_old_text)

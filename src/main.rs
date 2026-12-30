@@ -160,7 +160,11 @@ fn print_man() -> Result<()> {
 /// the TOML file); absent = defaults. Unlike secrets, the config takes no `_FILE` form
 /// -- it is already a file path.
 fn load_config(flag: Option<String>) -> Result<Config> {
-    let Some(path) = config_path(flag, secrets::env_var("SAVED_BOOKMARK_SYNC_CONFIG")) else {
+    let from_env = match flag {
+        Some(_) => None,
+        None => secrets::env_var("SAVED_BOOKMARK_SYNC_CONFIG")?,
+    };
+    let Some(path) = config_path(flag, from_env) else {
         debug!("no --config / SAVED_BOOKMARK_SYNC_CONFIG; using built-in defaults");
         return Ok(Config::default());
     };
@@ -281,6 +285,19 @@ mod tests {
             None,
             "`--config ''` turns the env var off"
         );
+    }
+
+    /// Going on would run on the built-in defaults, as if it named no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_path_that_is_not_text_is_an_error_unless_the_flag_outranks_it() {
+        let _env = secrets::FakeSecretEnv::set_not_unicode("SAVED_BOOKMARK_SYNC_CONFIG");
+        let error = load_config(None).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "the environment variable SAVED_BOOKMARK_SYNC_CONFIG is not valid UTF-8"
+        );
+        load_config(Some(String::new())).expect("runs on the defaults, as asked");
     }
 
     #[test]

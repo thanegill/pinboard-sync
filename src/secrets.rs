@@ -3,6 +3,8 @@
 //! stand in for several accounts. Each source has a name, so a message points at the setting
 //! a credential came from without quoting it.
 
+use std::ffi::OsString;
+
 use log::warn;
 
 use crate::config::{GitHubAccount, RedditAccount};
@@ -193,16 +195,18 @@ impl SecretSpec {
             return None;
         }
         let (var, key) = (self.retired_var?, self.key);
-        if env_var(var).is_some_and(|value| self.accepts(value.trim())) {
+        let is_given = |var: &str, accepts: fn(&str) -> bool| match env_var(var) {
+            Ok(value) => value.is_some_and(|value| accepts(value.trim())),
+            Err(NotUnicode(_)) => true,
+        };
+        if is_given(var, self.accepts) {
             return Some(format!(
                 "${var} is set, but only read if the config says `{key}_env = \"{var}\"`"
             ));
         }
-        env_var(&format!("{var}_FILE"))
-            .is_some_and(|path| is_nonblank(&path))
-            .then(|| {
-                format!("${var}_FILE is set, but no longer read: give its path as `{key}_file`")
-            })
+        is_given(&format!("{var}_FILE"), is_nonblank).then(|| {
+            format!("${var}_FILE is set, but no longer read: give its path as `{key}_file`")
+        })
     }
 
     /// Error unless `setting`, from the table `at`, sets the secret at most one way and
@@ -270,15 +274,19 @@ impl SecretSpec {
     }
 
     fn configured(self, setting: SecretSetting) -> [(SecretRung, Option<String>); 3] {
-        let named = setting.env.and_then(|name| {
-            let value = env_var(name).filter(|value| is_nonblank(value));
-            if value.is_none() {
+        let named = setting.env.and_then(|name| match env_var(name) {
+            Ok(Some(value)) if is_nonblank(&value) => Some(value),
+            Ok(_) => {
                 warn!(
                     "the variable that {} names is not set, or is blank",
                     self.config_env
                 );
+                None
             }
-            value
+            Err(e) => {
+                warn!("{} names one that can't be read: {e}", self.config_env);
+                None
+            }
         });
         let read = |path| {
             let secret = read_file_secret(path);
@@ -318,7 +326,10 @@ impl SecretSpec {
         };
         let rungs = [
             (SecretRung::ConfigInline, setting.inline.map(str::to_owned)),
-            (SecretRung::ConfigEnv, setting.env.and_then(env_var)),
+            (
+                SecretRung::ConfigEnv,
+                setting.env.and_then(|name| env_var(name).ok().flatten()),
+            ),
             (SecretRung::ConfigFile, setting.file.and_then(read)),
         ];
         self.first_accepted(rungs).map(|secret| secret.value)
@@ -360,8 +371,23 @@ pub fn require_github_token(
     )
 }
 
+/// An environment variable is set to something other than text.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the environment variable {0} is not valid UTF-8")]
+pub struct NotUnicode(String);
+
 /// An environment variable the run reads: the config path, the hook, or a secret whose
 /// `x_env` names it.
+pub fn env_var(var: &str) -> Result<Option<String>, NotUnicode> {
+    let value = env_var_os(var).map(OsString::into_string).transpose();
+    value.map_err(|_value| NotUnicode(var.to_owned()))
+}
+
+/// Whether the environment sets `var`, even to nothing or to what isn't text.
+pub fn is_set(var: &str) -> bool {
+    env_var_os(var).is_some()
+}
+
 #[cfg(not(test))]
 #[expect(
     clippy::cfg_not_test,
@@ -371,13 +397,13 @@ pub fn require_github_token(
     clippy::disallowed_methods,
     reason = "the one reader of environment variables; tests read a `FakeSecretEnv` instead"
 )]
-pub fn env_var(var: &str) -> Option<String> {
-    std::env::var(var).ok()
+fn env_var_os(var: &str) -> Option<OsString> {
+    std::env::var_os(var)
 }
 
 #[cfg(test)]
 thread_local! {
-    static FAKE_SECRET_ENV: std::cell::RefCell<std::collections::HashMap<String, String>> =
+    static FAKE_SECRET_ENV: std::cell::RefCell<std::collections::HashMap<String, OsString>> =
         std::cell::RefCell::default();
 }
 
@@ -385,7 +411,7 @@ thread_local! {
 /// that builds a job, resolves a secret or picks a hook can't pick up, or depend on, the
 /// developer's real environment.
 #[cfg(test)]
-pub fn env_var(var: &str) -> Option<String> {
+fn env_var_os(var: &str) -> Option<OsString> {
     FAKE_SECRET_ENV.with(|env| env.borrow().get(var).cloned())
 }
 
@@ -438,15 +464,26 @@ pub struct FakeSecretEnv {
 #[cfg(test)]
 impl FakeSecretEnv {
     pub fn set(vars: &[(&str, &str)]) -> Self {
+        Self::set_os(vars.iter().map(|&(var, value)| (var, value.into())))
+    }
+
+    /// Sets `var` to `SECRET` and a byte that isn't UTF-8.
+    #[cfg(unix)]
+    pub fn set_not_unicode(var: &str) -> Self {
+        use std::os::unix::ffi::OsStringExt;
+        Self::set_os([(var, OsString::from_vec(b"SECRET\xFF".to_vec()))])
+    }
+
+    fn set_os<'a>(vars: impl IntoIterator<Item = (&'a str, OsString)>) -> Self {
+        let mut names = Vec::new();
         FAKE_SECRET_ENV.with(|env| {
             let mut env = env.borrow_mut();
             for (var, value) in vars {
-                env.insert(var.to_string(), value.to_string());
+                env.insert(var.to_owned(), value);
+                names.push(var.to_owned());
             }
         });
-        Self {
-            vars: vars.iter().map(|(var, _)| var.to_string()).collect(),
-        }
+        Self { vars: names }
     }
 }
 
@@ -707,6 +744,39 @@ mod tests {
             .await,
             "WARN the config's `token_file` names a file that is empty"
         );
+    }
+
+    /// It is set, so it must not be taken for one that isn't.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_variable_that_is_not_text_is_named_without_its_value() {
+        let _env = FakeSecretEnv::set_not_unicode("GITHUB_TOKEN");
+        let problem = "the environment variable GITHUB_TOKEN is not valid UTF-8";
+        assert!(is_set("GITHUB_TOKEN") && !is_set("REDDIT_COOKIE"));
+        assert_eq!(env_var("GITHUB_TOKEN").unwrap_err().to_string(), problem);
+
+        let setting = SecretSetting {
+            env: Some("GITHUB_TOKEN"),
+            ..Default::default()
+        };
+        let (token, logs) = crate::test_support::capturing_logs(async {
+            SecretSpec::GITHUB_TOKEN.resolve(None, setting)
+        })
+        .await;
+        assert!(token.is_none());
+        assert_eq!(
+            logs,
+            [format!(
+                "WARN the config's `token_env` names one that can't be read: {problem}"
+            )]
+        );
+
+        let missing = SecretSpec::GITHUB_TOKEN.missing(SecretSetting::default());
+        assert!(
+            missing.contains("$GITHUB_TOKEN is set, but only read if"),
+            "{missing}"
+        );
+        assert!(!missing.contains("SECRET"), "{missing}");
     }
 
     #[tokio::test]

@@ -18,6 +18,7 @@ use crate::hackernews::cleanup::HackerNewsCleanupOverrides;
 use crate::import::mapping::{Date, ImportSettings, Sharing, Unread};
 use crate::jobs::SyncOverrides;
 use crate::reddit::cleanup::RedditCleanupOverrides;
+use crate::secrets;
 
 #[derive(Parser)]
 #[command(
@@ -46,13 +47,24 @@ impl Cli {
 }
 
 /// Parse `argv` against `command`, refusing a flag given at more than one level. `-v`
-/// counts at every level instead, so `-v sync -vv` is `-vvv`.
+/// counts at every level instead, so `-v sync -vv` is `-vvv`. When no argument is to blame
+/// for text that isn't UTF-8, the error names the variable that is.
 pub fn parse_with<T: Into<OsString> + Clone>(
     command: clap::Command,
     argv: impl IntoIterator<Item = T>,
 ) -> Result<Cli, clap::Error> {
     let mut command = with_globals_at_every_level(command);
-    let matches = command.try_get_matches_from_mut(argv)?;
+    let argv: Vec<OsString> = argv.into_iter().map(Into::into).collect();
+    let is_text = argv.iter().skip(1).all(|arg| arg.to_str().is_some());
+    let matches =
+        command.try_get_matches_from_mut(argv).map_err(|error| {
+            match secrets::env_var("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE") {
+                Err(not_text) if is_text && error.kind() == ErrorKind::InvalidUtf8 => {
+                    command.error(ErrorKind::InvalidUtf8, not_text)
+                }
+                _ => error,
+            }
+        })?;
     refuse_flags_given_twice(&mut command, &matches)?;
     let mut cli = Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))?;
     let levels = levels_of(&matches);
@@ -1356,6 +1368,45 @@ mod tests {
             env_vars(&with_globals_at_every_level(Cli::command())),
             BTreeSet::from(["SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE".to_owned()])
         );
+    }
+
+    /// clap's own message says neither what isn't UTF-8 nor where it came from.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_variable_that_is_not_text_is_named_and_a_bad_argument_is_not_blamed_on_it() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        const NOT_TEXT: &[u8] = b"SECRET\xFF";
+        let _env = secrets::FakeSecretEnv::set_not_unicode("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE");
+        let error = |program: &[u8], hook: &'static [u8], account: &[u8]| {
+            // Stands in for the variable, which clap reads from the real environment.
+            let from_env = |arg: clap::Arg| arg.env(None).default_value(OsStr::from_bytes(hook));
+            let command = Cli::command().mut_subcommand("sync", |sync| {
+                sync.mut_subcommand("reddit", |reddit| {
+                    reddit.mut_arg("on_auth_failure", from_env)
+                })
+            });
+            let argv = [program, b"sync", b"reddit", account];
+            parse_with(command, argv.map(OsStr::from_bytes)).err()
+        };
+        for program in [&b"saved-bookmark-sync"[..], b"/\xFF/saved-bookmark-sync"] {
+            let named = error(program, NOT_TEXT, b"main").expect("refused");
+            assert_eq!(
+                (named.kind(), named.exit_code()),
+                (ErrorKind::InvalidUtf8, 2)
+            );
+            let named = named.to_string();
+            assert!(
+                named.contains("variable SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE is not valid UTF-8"),
+                "{named}"
+            );
+            assert!(!named.contains("SECRET"), "{named}");
+        }
+
+        let typed = error(b"x", b"hook", b"\xFF").expect("refused").to_string();
+        assert!(typed.contains("in one or more arguments"), "{typed}");
+        assert!(error(b"x", b"hook", b"main").is_none());
     }
 
     /// `sync --help` tells the user what the hook flag does and where else it comes from,

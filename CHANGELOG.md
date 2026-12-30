@@ -196,6 +196,9 @@ with no credential.
   it came from.
 - `sync hackernews` no longer adds an item beside a link to it with leading zeros, such as
   `item?id=0042`, and `cleanup hackernews` handles that link as any other.
+- An environment variable that isn't valid UTF-8 is named in an error or a warning. It
+  passed for one that isn't set, so a `.env` could replace it, and the config it named was
+  left out.
 
 ## [0.7.0] - 2026-11-11
 

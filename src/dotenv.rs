@@ -21,17 +21,25 @@ const PARSE_HINT: &str = "look for a missing `=`, a key that doesn't start with 
 /// whole file is parsed before anything is set, so a `$KEY` naming a key the file gives
 /// twice reads the last value given before it, where `dotenvy::dotenv` reads the first.
 pub fn load() -> Result<()> {
-    for (key, value) in entries_above(env::current_dir())? {
-        if crate::secrets::env_var(&key).is_none() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "loading a `.env` is setting the process environment, which clap's env \
-                          fallbacks and `secrets::env_var` then read"
-            )]
-            env::set_var(key, value);
+    let entries = entries_above(env::current_dir())?;
+    set_missing(entries, |key, value| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "loading a `.env` is setting the process environment, which clap's env \
+                      fallbacks and `secrets::env_var` then read"
+        )]
+        env::set_var(key, value);
+    });
+    Ok(())
+}
+
+/// Pass each of `entries` whose variable isn't set by then to `set`.
+fn set_missing(entries: Vec<(String, String)>, mut set: impl FnMut(&str, &str)) {
+    for (key, value) in entries {
+        if !crate::secrets::is_set(&key) {
+            set(&key, &value);
         }
     }
-    Ok(())
 }
 
 /// The entries of the first `.env` in `working_dir` or an ancestor, or none when there is
@@ -149,6 +157,7 @@ impl Read for LineAtATime<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::FakeSecretEnv;
     use crate::test_support::scratch_dir;
 
     const SECRET: &str = "s3cret-value";
@@ -227,6 +236,24 @@ mod tests {
             read_text("A=1\n# not a value: \0\nB=2\n").unwrap(),
             entries(&[("A", "1"), ("B", "2")])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_set_is_left_alone_even_if_it_is_not_text() {
+        let _env = FakeSecretEnv::set(&[("SET", "x"), ("EMPTY", "")]);
+        let _not_text = FakeSecretEnv::set_not_unicode("NOT_TEXT");
+        let from_file = entries(&[
+            ("SET", "1"),
+            ("EMPTY", "2"),
+            ("NOT_TEXT", "3"),
+            ("NEW", "4"),
+        ]);
+        let mut set = Vec::new();
+        set_missing(from_file, |key, value| {
+            set.push((key.to_owned(), value.to_owned()));
+        });
+        assert_eq!(set, entries(&[("NEW", "4")]));
     }
 
     #[test]

@@ -34,7 +34,7 @@ fn with_nothing_set_a_bookmark_stays_as_it_is() {
     assert_eq!(
         mapping.lines(QuoteStyle::Markdown),
         [
-            "href -> url: as it is",
+            "href -> url: as it is, but spelled as a browser would",
             "description -> title: as it is",
             "extended -> notes: quotes as Markdown",
             "tags -> tag_names: as they are",

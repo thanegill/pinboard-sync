@@ -391,6 +391,8 @@ of a new connection for each.
   the other named, which doesn't fail the run. An entry whose URL can't be read is named too,
   and counts as failed. A dry run finds all of these but an address linkding itself thinks
   invalid.
+- **URLs** are written as a browser spells them: with a `/` after a bare host, without `:443`
+  or `:80` where that is the default, and with a host in another alphabet as `xn--…`.
 - **A tag over 64 characters** is cut to its first 64, and the log names it and the bookmark,
   in a dry run too. To choose a shorter name instead, use `rename_tags` before you import.
 - **Duplicates** that `cleanup` left alone on Pinboard are imported each under its own URL,
@@ -415,7 +417,7 @@ of the `[[linkding]]` entry changes that, and a flag beats its key for one run:
 
 | Pinboard | linkding | Key | Flag | Values, the default first |
 | --- | --- | --- | --- | --- |
-| `href` | `url` | | | always as it is |
+| `href` | `url` | | | always as it is, but spelled as a browser would |
 | `description` | `title` | | | always as it is |
 | `extended` | `notes`, `description` | `note_field` | `--note-field` | the entry's own `note_field`; `notes`, `description`, `both` |
 | `tags` | `tag_names` | `drop_tags` | `--drop-tag TAG` | none; a list |

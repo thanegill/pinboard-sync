@@ -257,7 +257,7 @@ async fn a_run_prints_its_mapping_before_it_reads_anything() {
     let logs = log_of_run(config, &["--add-tag", "flag", "--toread", "never"]).await;
     let wanted = [
         "importing from pinboard, each field so:",
-        "  href -> url: as it is",
+        "  href -> url: as it is, but spelled as a browser would",
         "  description -> title: as it is",
         "  extended -> description: quotes as HTML",
         "  tags -> tag_names: with `flag` added",

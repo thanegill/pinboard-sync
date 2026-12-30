@@ -153,34 +153,101 @@
                 renderedConfig =
                   (pkgs.formats.toml { }).generate "saved-bookmark-sync.toml"
                     nixos.config.services.saved-bookmark-sync.renderedSettings;
+                configWith =
+                  options:
+                  (nixpkgs.lib.nixosSystem {
+                    modules = [
+                      self.nixosModules.default
+                      {
+                        nixpkgs.hostPlatform = "x86_64-linux";
+                        services.saved-bookmark-sync = options // {
+                          enable = true;
+                        };
+                      }
+                    ];
+                  }).config;
+                isOurs = lib.hasPrefix "services.saved-bookmark-sync";
                 # How many of the module's own assertions refuse these options.
                 refusals =
                   options:
-                  let
-                    system = nixpkgs.lib.nixosSystem {
-                      modules = [
-                        self.nixosModules.default
-                        {
-                          nixpkgs.hostPlatform = "x86_64-linux";
-                          services.saved-bookmark-sync = options // {
-                            enable = true;
-                          };
-                        }
-                      ];
-                    };
-                    isOurs = { assertion, message }: !assertion && lib.hasPrefix "services.saved-bookmark-sync" message;
-                  in
-                  toString (lib.count isOurs system.config.assertions);
+                  toString (
+                    lib.count ({ assertion, message }: !assertion && isOurs message) (configWith options).assertions
+                  );
+                warningsFor = options: toString (lib.count isOurs (configWith options).warnings);
                 settingsExample = import (
                   builtins.toFile "settings-example.nix" nixos.options.services.saved-bookmark-sync.settings.example.text
                 );
-                linkdingWithoutToken.linkding = [ { url = "https://links.example.com"; } ];
-                linkdingAlone.linkding = [
-                  {
-                    url = "https://links.example.com";
-                    token_file = "/run/secrets/linkding-token";
-                  }
-                ];
+                hackernews = [ { username = "example"; } ];
+                linkdingWithoutToken = {
+                  inherit hackernews;
+                  linkding = [ { url = "https://links.example.com"; } ];
+                };
+                linkdingAlone = {
+                  inherit hackernews;
+                  linkding = [
+                    {
+                      url = "https://links.example.com";
+                      token_file = "/run/secrets/linkding-token";
+                    }
+                  ];
+                };
+                noSource = removeAttrs linkdingAlone [ "hackernews" ];
+                # Each is refused, by one assertion.
+                refusedOnce = {
+                  "an inline token" = {
+                    settings = linkdingAlone // {
+                      github = [ { token = "made-up"; } ];
+                    };
+                  };
+                  "an inline cookie" = {
+                    settings = linkdingAlone // {
+                      reddit = [
+                        {
+                          username = "example";
+                          cookie = "made-up";
+                        }
+                      ];
+                    };
+                  };
+                  "a source that is no list" = {
+                    settings = linkdingAlone // {
+                      reddit.username = "example";
+                    };
+                  };
+                  "sync with no source" = {
+                    settings = noSource;
+                  };
+                  "cleanup with only a disabled source" = {
+                    sync.enable = false;
+                    cleanup.enable = true;
+                    settings = noSource // {
+                      hackernews = [
+                        {
+                          enable = false;
+                          username = "example";
+                        }
+                      ];
+                    };
+                  };
+                  "a backup directory in settings" = {
+                    settings = linkdingAlone // {
+                      backup.directory = "/var/lib/saved-bookmark-sync/backup";
+                    };
+                  };
+                  "a backup directory that leaves the state directory" = {
+                    backup.enable = true;
+                    backup.directory = "/var/lib/saved-bookmark-sync/../elsewhere";
+                    settings = linkdingAlone;
+                  };
+                  "the state directory itself" = {
+                    backup.enable = true;
+                    backup.directory = "/var/lib/saved-bookmark-sync/";
+                    settings = linkdingAlone;
+                  };
+                };
+                variableWithoutFile.settings = linkdingAlone // {
+                  github = [ { token_env = "GITHUB_TOKEN"; } ];
+                };
                 unitFile =
                   name:
                   pkgs.writeText name (builtins.unsafeDiscardStringContext nixos.config.systemd.units.${name}.text);
@@ -235,6 +302,24 @@
                       settings = linkdingWithoutToken;
                     }
                   } == 0 ]]
+                  [[ ${
+                    refusals {
+                      sync.enable = false;
+                      backup.enable = true;
+                      settings = noSource;
+                    }
+                  } == 0 ]]
+                  ${lib.concatStrings (
+                    lib.mapAttrsToList (what: options: ''
+                      if [[ ${refusals options} != 1 ]]; then
+                        echo "${refusals options} assertions refuse ${what}, not 1" >&2
+                        exit 1
+                      fi
+                    '') refusedOnce
+                  )}
+                  [[ ${refusals variableWithoutFile} == 0 ]]
+                  [[ ${warningsFor variableWithoutFile} == 1 ]]
+                  [[ ${warningsFor (variableWithoutFile // { environmentFile = "/run/secrets/env"; })} == 0 ]]
                   echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
                 '';
           }

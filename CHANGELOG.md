@@ -72,6 +72,12 @@ with no credential.
   `sync <source> --all` and `backup <source> --all` refuse them then.
 - **Breaking:** `tag_media_types` takes only `image` and `video`. Anything else is a config
   error; it was ignored.
+- **Breaking:** the NixOS module refuses a `token` or `cookie` written in `settings`, which
+  puts it in the world-readable Nix store. Use `*_file` or `*_env`, and replace that secret.
+- **Breaking:** the NixOS module refuses `settings.backup.directory`, which it ignored: set
+  `backup.directory`. It also refuses `sync` or `cleanup` with no enabled source account,
+  whose every run failed, and a `backup.directory` with `..` in it.
+- The NixOS module warns of a source's `*_env` key when `environmentFile` isn't set.
 - Every log line about a destination or a source's account starts with its name, such as
   `pinboard:` or `linkding[home]: github[work]:`.
 - A dry run's listing has the destination as a heading.

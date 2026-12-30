@@ -1013,7 +1013,8 @@ command by hand, see [On NixOS](#on-nixos).
 
 With one env file for every secret, set `environmentFile` to its path and name each
 variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The
-module requires a token, from one of the two, for every `pinboard` and `linkding` entry.
+module requires a token, from one of the two, for every `pinboard` and `linkding` entry,
+and refuses a token or cookie written in `settings` itself.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call

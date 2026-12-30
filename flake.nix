@@ -42,7 +42,14 @@
           };
         in
         {
-          packages.default = pkgs.callPackage ./nix/package.nix { };
+          packages = {
+            default = pkgs.callPackage ./nix/package.nix { };
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            # What a release ships: linked against musl, so it needs nothing of the system it
+            # runs on, where the default one needs this very glibc from the Nix store.
+            static = pkgs.pkgsStatic.callPackage ./nix/package.nix { };
+          };
 
           formatter = pkgs.nixfmt-tree;
 

@@ -183,6 +183,8 @@ with no credential.
   to the config in every command. `sync` and `backup` ran no hook with it.
 - The auth-failure hook's shell is stopped after 60 seconds. A hook that hung kept the run
   going for good. A program the shell started may go on, except on NixOS.
+- The release's Linux binary runs on any x86_64 distribution. It needed a library from the
+  Nix store, so it started almost nowhere.
 - `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11

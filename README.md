@@ -28,6 +28,10 @@ nix build            # ./result/bin/saved-bookmark-sync
 nix run . -- --help
 ```
 
+Each [release](https://github.com/thanegill/saved-bookmark-sync/releases) has a binary for
+x86_64 Linux that runs on any distribution. It needs the CA certificates most have
+installed (the `ca-certificates` package).
+
 Or with Cargo, which needs OpenSSL and pkg-config on Linux:
 
 ```sh

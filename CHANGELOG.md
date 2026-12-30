@@ -107,6 +107,8 @@ with no credential.
   `github.com/topics/rust?l=go`. Without them, two such bookmarks became one URL.
 - `cleanup reddit` leaves bookmarks on Reddit's other sites alone, such as
   `developers.reddit.com`. It moved them to `old.reddit.com`, where the pages don't exist.
+- `cleanup hackernews` keeps the title of a story that Hacker News gives none for. It wrote
+  `HN: story by <user>` over it.
 
 ## [0.7.0] - 2026-11-11
 

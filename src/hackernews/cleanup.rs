@@ -8,7 +8,8 @@ use log::debug;
 use url::Url;
 
 use super::{
-    hn_link_line, AlgoliaClient, HackerNewsConfig, HackerNewsItem, HackerNewsItemId, HN_LINK,
+    hn_link_line, AlgoliaClient, HackerNewsConfig, HackerNewsItem, HackerNewsItemId,
+    HackerNewsItemKind, HN_LINK,
 };
 use crate::backup::RawSink;
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
@@ -211,6 +212,11 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         else {
             return Ok(Plan::Skipped);
         };
+        let is_untitled = item.kind != HackerNewsItemKind::Comment
+            && item.title.as_deref().is_none_or(str::is_empty);
+        if is_untitled && !bookmark.title.trim().is_empty() {
+            new.title = collapse_whitespace(&bookmark.title, " ");
+        }
         let mut tags = bookmark.tags.clone();
         tags.push_all(&new.tags);
         new.tags = tags;
@@ -498,6 +504,28 @@ mod tests {
             planned.note,
             "HN Link: https://news.ycombinator.com/item?id=42"
         );
+    }
+
+    #[tokio::test]
+    async fn plan_keeps_the_title_of_an_item_without_one() {
+        let config = HackerNewsConfig::default();
+        for untitled in [
+            json!({ "id": 42, "type": "story", "by": "alice" }),
+            json!({ "id": 42, "type": "story", "by": "alice", "title": "" }),
+        ] {
+            let pass = HackerNewsCleanupPass {
+                items: HashMap::from([(HackerNewsItemId::from(42u64), item(untitled))]),
+                config: &config,
+            };
+            for (stored, kept) in [("my  title", "my title"), ("", "HN: story by alice")] {
+                let stored = Bookmark {
+                    title: stored.into(),
+                    ..stored_at("https://news.ycombinator.com/item?id=42")
+                };
+                let planned = pass.plan(&stored).await.unwrap().bookmark().unwrap();
+                assert_eq!(planned.title, kept);
+            }
+        }
     }
 }
 

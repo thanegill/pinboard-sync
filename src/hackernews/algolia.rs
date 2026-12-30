@@ -11,8 +11,8 @@ use url::Url;
 use super::{HackerNewsItem, HackerNewsItemId, HackerNewsItemKind, NotHnItemId};
 use crate::backup::{RawKind, RawSink, PRIMARY_STREAM};
 use crate::http::RetryingClient;
-use crate::keys::url_key;
-use crate::source::SourceError;
+use crate::keys::HackerNewsKeys;
+use crate::source::{SourceError, UrlKey};
 
 const ALGOLIA_BASE: &str = "https://hn.algolia.com";
 /// Item IDs per `objectID:... OR ...` query, well under the ~200 clauses Algolia rejects.
@@ -144,7 +144,10 @@ impl AlgoliaClient {
         Ok(out)
     }
 
-    /// The story discussing `url`: a hit whose URL matches it, never a loose match.
+    /// The story discussing `url`: a hit whose URL has the key `sync` gives it, never a loose
+    /// match, which Algolia's own ranking allows. The keys here don't know the accounts'
+    /// `reddit_domain`s, so a post on one that isn't Reddit's own host can miss its story, but
+    /// never gets another's.
     pub(super) async fn search_by_url(
         &self,
         url: &Url,
@@ -163,13 +166,14 @@ impl AlgoliaClient {
         let resp = algolia_success(resp, "Algolia's URL search").await?;
         let search: AlgoliaSearchResponse =
             resp.json().await.context("parsing Algolia's response")?;
-        let want = url_key(url);
+        let keys = HackerNewsKeys::default();
+        let want = keys.dedup_key(url);
         Ok(search.hits.into_iter().find_map(|h| {
             let hit_key = h
                 .url
                 .as_deref()
                 .and_then(|s| Url::parse(s).ok())
-                .and_then(|u| url_key(&u));
+                .and_then(|u| keys.dedup_key(&u));
             if want.is_none() || hit_key != want {
                 return None;
             }

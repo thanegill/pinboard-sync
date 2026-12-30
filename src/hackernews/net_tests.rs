@@ -844,3 +844,42 @@ async fn cleanup_leaves_what_sync_wrote_as_it_is() {
         }
     }
 }
+
+/// Stories on one site's pages that differ only in the query are each saved, and none is
+/// added again once `cleanup github` has gone over them. The server answers every repo
+/// lookup 404, as GitHub does for a page that is no repo's.
+#[tokio::test]
+async fn stories_linking_github_pages_are_each_saved_and_not_re_added_after_cleanup_github() {
+    use crate::github::{cleanup, GitHubClient, GitHubConfig};
+    use crate::test_support::{replay, FakePinboard, NO_DATING};
+
+    let server = MockServer::start().await;
+    let github = GitHubClient::with_base_url("tok".into(), GitHubConfig::default(), server.uri());
+    let client = hackernews_client(UNUSED.into(), UNUSED.into());
+    let drafts = [
+        "https://www.github.com/O/R.git/?tab=readme-ov-file#readme",
+        "https://github.com/topics/rust?l=go&s=stars",
+        "https://github.com/topics/rust?l=zig&s=stars",
+        "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug",
+        "https://github.com/topics/cobol.git",
+        "https://github.com/o/r/issues?q=is%3Aclosed",
+        "https://github.com/search?q=rust&type=repositories",
+        "https://github.com/search?q=zig&type=repositories",
+        "https://example.com/paper.cfm?id=1#!page/2",
+        "https://example.com/paper.cfm?id=1#!page/3",
+    ]
+    .map(|article| client.story_draft(article));
+
+    let synced = client.sync_once(&drafts, &[]).await;
+    assert_eq!(synced.len(), drafts.len(), "{synced:?}");
+
+    let pinboard = FakePinboard {
+        all: synced.clone(),
+        ..Default::default()
+    };
+    cleanup::run(&pinboard.cleanup_store(), &github, NO_DATING, &[])
+        .await
+        .unwrap();
+    let cleaned = replay(&synced, &pinboard.ops.borrow());
+    assert_eq!(client.sync_once(&drafts, &cleaned).await, cleaned);
+}

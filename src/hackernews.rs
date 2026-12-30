@@ -405,6 +405,12 @@ pub struct NotHnItemUrl;
 #[error("not a HackerNews item id")]
 pub struct NotHnItemId;
 
+/// Whether `url` points at a place within its page, such as one comment of a discussion
+/// (`item?id=42#101`), which the page's item says nothing of.
+pub fn links_within_page(url: &Url) -> bool {
+    url.fragment().is_some_and(|fragment| !fragment.is_empty())
+}
+
 /// The slug of a `Show/Ask/Tell/Launch HN:` title prefix (`Show HN:` -> `show-hn`).
 fn special_type(title: &str) -> Option<String> {
     ["Show HN", "Ask HN", "Tell HN", "Launch HN"]

@@ -84,6 +84,15 @@ with no credential.
 
 ### Fixed
 
+- `sync hackernews` no longer skips a story whose article differs from a saved one only in
+  the query, such as `?id=1` and `?id=2`, the case of its path, the port or a `#!` route. The
+  first runs add the skipped ones they come across; `sync hackernews --limit all` adds all,
+  and brings back favorites you deleted, so look at its `--dry-run` first. An article you
+  saved yourself under another such spelling is added once more.
+- `sync hackernews` no longer takes a saved link to one comment within a discussion, such as
+  `item?id=42#101`, for the discussion.
+- `cleanup hackernews --link-discussions` no longer links the discussion of another page of
+  the same site.
 - A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
   title, no longer fails every command.
 - `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it

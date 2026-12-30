@@ -1,36 +1,90 @@
 //! How each source keys a URL, so `sync` can tell a draft from a bookmark already on
-//! Pinboard: a [`UrlKey`] type per source, built on the host+path [`url_key`]. A key must
-//! survive `cleanup`'s canonicalization, or `sync` re-adds what `cleanup` moved.
+//! Pinboard: a [`UrlKey`] type per source. A page of a site nothing is known about keys by
+//! [`article_key`]; the host+path [`url_key`] is only for a site that ignores its paths'
+//! case and its query, or two pages share a key and one is never saved. A key must survive
+//! `cleanup`'s canonicalization, or `sync` re-adds what `cleanup` moved.
 
 use url::Url;
 
+use crate::domains::page_suffix;
 use crate::github::gists::{gist_root_id, GIST_HOST};
 use crate::github::repo_path;
-use crate::hackernews::HackerNewsItemId;
+use crate::hackernews::{links_within_page, HackerNewsItemId};
 use crate::reddit::model::unwrap_over18;
 use crate::source::{DedupKey, UrlKey};
 use crate::urls::{host_matches, UrlExt};
 
 /// A host+path key: no scheme, query or fragment, the path lowercased without its trailing
-/// slash (`https://GitHub.com/Owner/Repo/?tab=x` -> `github.com/owner/repo`), plus
-/// [`crate::domains::dedup_key_suffix`]'s suffix for a domain whose identity this would
-/// lose. `None` for a URL without a host.
+/// slash (`https://GitHub.com/Owner/Repo/?tab=x` -> `github.com/owner/repo`), for a site
+/// that reads its paths so. `None` for a URL without a host.
 pub fn url_key(url: &Url) -> Option<String> {
     let host = url.host_str()?;
     let path = url.path().trim_end_matches('/').to_ascii_lowercase();
-    let mut key = format!("{host}{path}");
-    if let Some(suffix) = crate::domains::dedup_key_suffix(host, &path, url) {
-        key.push_str(&suffix);
-    }
-    Some(key)
+    Some(format!("{host}{path}"))
 }
+
+/// The key of an article on a site nothing is known about: its host and port, its path in
+/// its own case without trailing slashes, and what of the rest [names the
+/// page](page_suffix). When in doubt it tells two URLs apart: that can save an article
+/// twice, once, where a key two articles share hides one for ever.
+///
+/// But it must be one for any two URLs a destination takes for one, as linkding does by
+/// `linkding::url_identity`: `sync` would try the bookmark again on every run.
+fn article_key(url: &Url) -> Option<String> {
+    let port = url
+        .port()
+        .filter(|port| *port != 0)
+        .map_or_else(String::new, |port| format!(":{port}"));
+    let path = url.path().trim_end_matches('/');
+    Some(format!(
+        "{}{port}{path}{}",
+        url.host_str()?,
+        page_suffix(url)
+    ))
+}
+
+/// First path segments of github.com that are GitHub's own pages, never an owner, so
+/// `topics/rust` is no repo, though `cleanup github` reads it as one until the lookup,
+/// and its query names the page. From the names that
+/// <https://github.com/Mottie/github-reserved-names> lists, those known for pages two
+/// segments deep. A page under a name missing here loses its query as a repo's does, so
+/// a second one that differs only there is not saved.
+const GITHUB_SITE_PAGES: [&str; 26] = [
+    "about",
+    "advisories",
+    "apps",
+    "collections",
+    "customer-stories",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "issues",
+    "login",
+    "marketplace",
+    "notifications",
+    "organizations",
+    "orgs",
+    "pulls",
+    "readme",
+    "resources",
+    "search",
+    "security",
+    "settings",
+    "site",
+    "sponsors",
+    "stars",
+    "topics",
+    "trending",
+];
 
 /// GitHub's key: [`url_key`] on github.com hosts, `www.` folded onto the bare host, empty
 /// segments dropped, and a repo root read as its [`repo_path`], `.git` suffixes and all:
 /// the forms `cleanup github` canonicalizes, so a bookmark keys the same before and after.
 /// A gist root keys by its id alone (`gist.github.com/<id>`), matching the
 /// `gist.github.com/<owner>/<id>` form cleanup moves it to. Anything else, which cleanup
-/// never moves, keeps its host and path less empty segments (`o//r/x` keys as `o/r/x`).
+/// never moves, keeps its host and path less empty segments (`o//r/x` keys as `o/r/x`), and
+/// what of the rest [names the page](page_suffix), such as an issue search's `?q=`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitHubKeys;
 
@@ -49,10 +103,15 @@ impl UrlKey for GitHubKeys {
             None
         };
         if let Some((owner, name)) = repo_root {
-            return Some(format!("github.com/{owner}/{name}").into());
+            let suffix = if GITHUB_SITE_PAGES.contains(&owner) {
+                page_suffix(url)
+            } else {
+                String::new()
+            };
+            return Some(format!("github.com/{owner}/{name}{suffix}").into());
         }
         let collapsed: Vec<&str> = std::iter::once(host).chain(segments).collect();
-        Some(collapsed.join("/").into())
+        Some(format!("{}{}", collapsed.join("/"), page_suffix(url)).into())
     }
 }
 
@@ -95,10 +154,12 @@ impl UrlKey for RedditKeys {
     }
 }
 
-/// HackerNews' key. An HN item permalink keys on its id (`hn:<id>`), even as a meta post's
-/// article URL, since a host+path key drops the id query. An article on Reddit or GitHub
-/// keys as that source does, so it still matches after `cleanup reddit` or `cleanup github`
-/// moves it; any other falls back to [`url_key`].
+/// HackerNews' key. An HN item permalink keys on its id (`hn:<id>`), even as a meta
+/// post's article URL, however the rest of the URL is spelled, but a link to a place
+/// [within its page](links_within_page) is another thing, as it is to `cleanup
+/// hackernews`. An article on Reddit or GitHub keys as that source does, so it still
+/// matches after `cleanup reddit` or `cleanup github` moves it; any other keys by
+/// [`article_key`].
 ///
 /// An `over18` interstitial keys as its `dest`, and the bare Reddit root, which
 /// [`RedditKeys`] leaves unkeyed, as `/`, the path cleanup keeps when it moves it.
@@ -122,7 +183,11 @@ impl UrlKey for HackerNewsKeys {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey> {
         let url = &unwrap_over18(url);
         if let Ok(id) = HackerNewsItemId::try_from(url) {
-            return Some(id.dedup_key());
+            let place = url.fragment().filter(|_| links_within_page(url));
+            return Some(place.map_or_else(
+                || id.dedup_key(),
+                |place| format!("{}#{place}", id.dedup_key().as_str()).into(),
+            ));
         }
         if self.reddit.is_reddit_host(url) {
             let key = self.reddit.dedup_key(url);
@@ -130,7 +195,7 @@ impl UrlKey for HackerNewsKeys {
         }
         self.github
             .dedup_key(url)
-            .or_else(|| url_key(url).map(DedupKey::from))
+            .or_else(|| article_key(url).map(DedupKey::from))
     }
 }
 
@@ -159,17 +224,87 @@ mod tests {
     }
 
     #[test]
-    fn url_key_delegates_to_domains_for_query_significant_hosts() {
-        // Two YouTube videos differing only in `?v=` must not collapse to one key
-        // (the domains rule appends the id); a GitHub `?tab=` still drops the query.
-        assert_ne!(
-            url_key(&url("https://www.youtube.com/watch?v=AAAAAAAAAAA")),
-            url_key(&url("https://www.youtube.com/watch?v=BBBBBBBBBBB"))
-        );
-        assert_eq!(
-            url_key(&url("https://github.com/owner/repo?tab=stars")),
-            url_key(&url("https://github.com/owner/repo?tab=issues"))
-        );
+    fn articles_that_differ_in_what_names_a_page_have_keys_of_their_own() {
+        let key = |stored: &str| HackerNewsKeys::default().dedup_key(&url(stored));
+        for (one, other) in [
+            (
+                "https://example.com/paper?id=1",
+                "https://example.com/paper?id=2",
+            ),
+            ("https://example.com/?p=1", "https://example.com/"),
+            ("https://example.com/AbC", "https://example.com/abc"),
+            ("https://example.com/#!a", "https://example.com/#!b"),
+            (
+                "https://youtu.be/AbCdEfGhIjK",
+                "https://youtu.be/abcdefghijk",
+            ),
+            (
+                "https://github.com/o/r/issues?q=a",
+                "https://github.com/o/r/issues?q=b",
+            ),
+            (
+                "https://github.com/topics/rust?l=go",
+                "https://github.com/Topics/rust?l=zig",
+            ),
+            ("http://example.com:8080/", "http://example.com:9090/"),
+            ("http://example.com:8080/", "http://example.com/"),
+            (
+                "https://www.youtube.com/watch?list=A",
+                "https://www.youtube.com/watch?list=B",
+            ),
+            (
+                "https://news.ycombinator.com/item?id=42#101",
+                "https://news.ycombinator.com/item?id=42",
+            ),
+            (
+                "https://news.ycombinator.com/item?id=42#101",
+                "https://news.ycombinator.com/item?id=42#102",
+            ),
+        ] {
+            assert_ne!(key(one), key(other), "{one} {other}");
+        }
+        for (one, other) in [
+            (
+                "https://example.com/a?id=1",
+                "http://EXAMPLE.com/a/?id=1#part",
+            ),
+            (
+                "https://example.com/a",
+                "https://example.com/a?utm_source=hn",
+            ),
+            ("https://github.com/o/r?tab=stars", "https://github.com/O/R"),
+            ("http://example.com:80/a", "http://example.com:0/a"),
+            (
+                "https://news.ycombinator.com/item?id=42&p=2",
+                "https://news.ycombinator.com/item?id=42#",
+            ),
+        ] {
+            assert_eq!(key(one), key(other), "{one} {other}");
+        }
+    }
+
+    /// A key that tells apart two URLs linkding takes for one has `sync` try the bookmark
+    /// again on every run. The spellings with a `;`, a space, a password or port 0 are left
+    /// out: no article's URL has them.
+    #[test]
+    fn urls_linkding_takes_for_one_have_one_key() {
+        let pairs: serde_json::Value =
+            serde_json::from_str(include_str!("linkding/url_pairs.json")).unwrap();
+        let groups: Vec<Vec<String>> = serde_json::from_value(pairs["same"].clone()).unwrap();
+        let is_odd = |stored: &String| stored.contains([';', ' ', '@']) || stored.contains(":0/");
+        let mut compared = 0;
+        for group in &groups {
+            let mut keys = group
+                .iter()
+                .filter(|stored| !is_odd(stored))
+                .map(|stored| HackerNewsKeys::default().dedup_key(&url(stored)));
+            let Some(first) = keys.next() else { continue };
+            for key in keys {
+                assert_eq!(key, first, "{group:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 12, "only {compared} compared");
     }
 
     #[test]

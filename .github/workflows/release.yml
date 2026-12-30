@@ -14,7 +14,8 @@ name: Release
 # master and that Cargo.toml and Cargo.lock at it carry the tag's version, and fails
 # before anything is published otherwise. It then takes the release notes from the
 # changelog's [0.7.0] section, failing if it is missing or empty, and builds the binary
-# through the flake (which also runs the test suite), all with a read-only token. The
+# through the flake (which also runs the test suite) and runs it in an empty root
+# directory, where nothing of Nix is there to help it, all with a read-only token. The
 # `publish` job, the only one that can write, creates the GitHub release with that
 # binary and notes and then moves the rolling `latest` tag forward to the tagged commit.
 # It never moves the version tag itself.
@@ -155,7 +156,7 @@ jobs:
 
       # Builds the binary and runs the (sandbox-safe) test suite via doCheck.
       - name: Build the release binary
-        run: nix build .#default --print-build-logs
+        run: nix build .#static --print-build-logs
 
       - name: Stage the binary artifact
         env:
@@ -163,6 +164,24 @@ jobs:
         run: |
           mkdir -p dist
           cp result/bin/saved-bookmark-sync "dist/saved-bookmark-sync-v$VERSION-x86_64-linux"
+
+      # Not only that it starts: it must also resolve a name and verify a certificate with
+      # nothing but this runner's own /etc. The 404 is GitHub's, which has no such page.
+      - name: Run the binary where there is no Nix store
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          root=$(mktemp -d)
+          install -m 0755 "dist/saved-bookmark-sync-v$VERSION-x86_64-linux" "$root/saved-bookmark-sync"
+          install -D -m 0644 -t "$root/etc/ssl/certs" /etc/ssl/certs/ca-certificates.crt
+          install -D -m 0644 -t "$root/etc" /etc/resolv.conf
+          printf '[[linkding]]\nurl = "https://github.com"\ntoken = "made-up"\n' > "$root/config.toml"
+          run() { sudo chroot "$root" /saved-bookmark-sync "$@"; }
+
+          [[ $(run --version) == "saved-bookmark-sync $VERSION" ]]
+          checked=$(run --config /config.toml doctor 2>&1 || true)
+          echo "$checked"
+          [[ $checked == *"https://github.com/api/bookmarks/ returned 404"* ]]
 
       - name: Upload the binary and notes for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

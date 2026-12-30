@@ -308,6 +308,24 @@ async fn run_sync_refuses_all_with_no_configured_account() {
     );
 }
 
+/// It would sync one account once for each entry, under each entry's settings.
+#[tokio::test]
+async fn a_secret_flag_with_several_accounts_is_refused_by_sync_all() {
+    let config = Config::parse(
+        "[[github]]\nname = \"work\"\ntoken = \"a\"\n[[github]]\nname = \"home\"\ntoken = \"b\"\n",
+    )
+    .unwrap();
+    let plan = |args: &[&str]| build_sync_plan(parse_sync(args), &config);
+    let error = plan(&["github", "--all", "--github-token", "SECRET"]).err();
+    assert_eq!(
+        error.expect("refused").to_string(),
+        "--github-token is for one account, and there are 2 `[[github]]` entries; name the one \
+         it is for, like `github NAME`"
+    );
+    plan(&["github", "--github-token", "SECRET"]).expect("the first account's settings");
+    plan(&["github", "home", "--github-token", "SECRET"]).expect("plans");
+}
+
 /// `sync <source> --all` names the source it found no account of, as `backup` does.
 #[tokio::test]
 async fn run_sync_refuses_a_source_all_with_no_account_of_that_source() {

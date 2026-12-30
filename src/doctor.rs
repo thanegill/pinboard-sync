@@ -49,7 +49,7 @@ pub async fn run_doctor(config: &Config) -> Result<()> {
     if let Some(dir) = &config.backup.directory {
         match backup::probe_writable(Path::new(dir)) {
             Ok(backup::DirProbe::Writable) => outln!("✓ backup — {dir} is writable"),
-            // `backup` creates it on its first run; only a bad parent is a problem.
+            // `backup` creates it on its first run; only a parent it can't is a problem.
             Ok(backup::DirProbe::WillBeCreated) => {
                 outln!("✓ backup — {dir} will be created on the first run");
             }

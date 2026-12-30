@@ -1915,3 +1915,41 @@ async fn no_dependency_logs_a_secret_or_a_query() {
         }
     }
 }
+
+/// A run killed at any point must not leave the last run's claim to a complete snapshot.
+#[tokio::test]
+async fn a_backup_takes_back_the_last_manifests_claim_before_it_fetches() {
+    let github = MockServer::start().await;
+    let scratch = crate::test_support::scratch_dir("backup-claim");
+    let manifest = scratch.path().join("manifest.json");
+    let claims = Arc::new(Mutex::new(Vec::new()));
+    let (seen, read_during_fetch) = (Arc::clone(&claims), manifest.clone());
+    Mock::given(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            let text = std::fs::read_to_string(&read_during_fetch).unwrap_or_default();
+            seen.lock()
+                .unwrap()
+                .push(text.contains("\"complete\": true"));
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([]))
+        })
+        .mount(&github)
+        .await;
+    let config = Config::default();
+    let backup = async || {
+        let job = stars_job(&github, &config);
+        let job = BackupJob {
+            client: BackupClient::Source(Box::new(job.client)),
+            stem: "github-default".into(),
+            label: job.label,
+            hook: None,
+        };
+        back_up(vec![job], Vec::new(), scratch.path(), WriteMode::Live)
+            .await
+            .unwrap();
+        std::fs::read_to_string(&manifest).unwrap()
+    };
+
+    assert!(backup().await.contains("\"complete\": true"));
+    assert!(backup().await.contains("\"complete\": true"));
+    assert_eq!(*claims.lock().unwrap(), [false, false]);
+}

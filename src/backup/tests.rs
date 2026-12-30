@@ -287,6 +287,83 @@ fn a_partial_run_is_marked_incomplete_in_the_manifest() {
     assert_eq!(partial["failed"][0], "github[work]");
 }
 
+fn manifest_in(dir: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_run_that_never_ends_leaves_the_manifest_incomplete() {
+    let scratch = scratch_dir("backup-start-run");
+    let dir = scratch.path().join("new");
+
+    start_run(&dir).unwrap();
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a first run has no claim to take back"
+    );
+
+    touch(&dir, "raw/pinboard.json");
+    let entry = ManifestEntry {
+        path: "raw/pinboard.json".into(),
+        items: Some(3),
+        pages: None,
+        bytes: 2,
+        generated_at: String::new(),
+        unusable: None,
+    };
+    write_manifest(&dir, &[entry], &[], &[], "2026-08-01T00:00:00Z").unwrap();
+    assert_eq!(manifest_in(&dir)["complete"], true);
+
+    start_run(&dir).unwrap();
+    let interrupted = manifest_in(&dir);
+    assert_eq!(interrupted["complete"], false);
+    assert_eq!(interrupted["generated_at"], "2026-08-01T00:00:00Z");
+    assert_eq!(interrupted["files"][0]["items"], 3, "the entries stay");
+}
+
+#[test]
+fn a_run_clears_the_leftovers_of_killed_ones_from_every_directory() {
+    let scratch = scratch_dir("backup-start-leftovers");
+    let dir = scratch.path();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    let leftovers = [
+        ".manifest.json.tmp.12.ab",
+        "raw/.pinboard.json.tmp.12.ab",
+        "normalized/.pinboard.json.tmp.12.ab",
+    ];
+    for leftover in leftovers {
+        touch(dir, leftover);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(leftover));
+        file.unwrap().set_modified(hours_ago).unwrap();
+    }
+
+    start_run(dir).unwrap();
+    for leftover in leftovers {
+        assert!(!dir.join(leftover).exists(), "{leftover}");
+    }
+}
+
+#[test]
+fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
+    let scratch = scratch_dir("backup-start-corrupt");
+    std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();
+    start_run(scratch.path()).unwrap();
+}
+
+#[test]
+fn a_run_takes_back_the_claim_of_a_manifest_with_a_malformed_entry() {
+    let scratch = scratch_dir("backup-start-malformed");
+    let dir = scratch.path();
+    let malformed = r#"{"complete": true, "failed": ["x"], "files": [{"path": 7}]}"#;
+    std::fs::write(dir.join("manifest.json"), malformed).unwrap();
+    start_run(dir).unwrap();
+    let expected = serde_json::json!({ "complete": false, "files": [{ "path": 7 }] });
+    assert_eq!(manifest_in(dir), expected);
+}
+
 fn json_file(path: &str, body: &str) -> BackupFile {
     BackupFile {
         path: path.into(),
@@ -470,12 +547,12 @@ async fn a_truncated_dump_is_written_but_reported_failed() {
     let scratch = scratch_dir("backup-truncated");
     let dir = scratch.path();
 
-    // The files are still written, as a partial snapshot beats none, but the target is
-    // reported failed, so a truncated snapshot never silently replaces a complete one.
+    // With no earlier snapshot the files are still written, as a partial one beats none,
+    // but the target is reported failed.
     let outcome = run_job(&TruncatedSource, "github-main", dir, WriteMode::Live)
         .await
         .unwrap();
-    let msg = format!("{:#}", outcome.unusable.expect("reported unusable"));
+    let msg = format!("{:#}", outcome.failure.expect("reported unusable"));
     assert!(msg.contains("100-page cap"), "{msg}");
     assert!(msg.contains("incomplete"), "{msg}");
     assert!(dir.join("raw/github-main.json").exists());
@@ -488,6 +565,283 @@ async fn a_truncated_dump_is_written_but_reported_failed() {
             .any(|e| e.path == "raw/github-main.json"),
         "a written-but-untrustworthy target still reports its files"
     );
+}
+
+/// Run `source` for `stem` and record it in the manifest, as `commands::back_up` does.
+async fn back_up_once(source: &impl BackupSource, stem: &str, dir: &Path) -> JobOutcome {
+    let outcome = run_job(source, stem, dir, WriteMode::Live).await.unwrap();
+    write_manifest(
+        dir,
+        &outcome.written,
+        &outcome.removed,
+        &[],
+        "2026-08-01T00:00:00Z",
+    )
+    .unwrap();
+    outcome
+}
+
+/// Every snapshot file under `dir` with its text, sorted by path.
+fn snapshot(dir: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for half in [
+        "raw",
+        "normalized",
+        "incomplete/raw",
+        "incomplete/normalized",
+    ] {
+        for entry in std::fs::read_dir(dir.join(half)).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            found.push((
+                format!("{half}/{name}"),
+                text.replace(char::is_whitespace, ""),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+fn files(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = expected
+        .iter()
+        .map(|(path, text)| ((*path).into(), (*text).into()));
+    owned.collect()
+}
+
+#[tokio::test]
+async fn an_unusable_read_is_set_aside_while_there_is_a_good_snapshot() {
+    let scratch = scratch_dir("backup-set-aside");
+    let dir = scratch.path();
+    let good = [
+        ("normalized/github-main.json", "[]"),
+        ("raw/github-main.json", "[1,2,3]"),
+    ];
+    back_up_once(&FakeSource("[1,2,3]"), "github-main", dir).await;
+    assert_eq!(snapshot(dir), files(&good));
+
+    let outcome = back_up_once(&TruncatedSource, "github-main", dir).await;
+    let reason = outcome.failure.unwrap();
+    assert!(reason.contains("100-page cap"), "{reason}");
+    assert!(reason.contains("the last good snapshot stays"), "{reason}");
+    let mut with_partial = files(&[
+        ("incomplete/normalized/github-main.json", "[]"),
+        ("incomplete/raw/github-main.json", "[1]"),
+    ]);
+    with_partial.extend(files(&good));
+    assert_eq!(snapshot(dir), with_partial);
+    for entry in manifest_in(dir)["files"].as_array().unwrap() {
+        let path = entry["path"].as_str().unwrap();
+        let set_aside = path.starts_with("incomplete/");
+        assert_eq!(entry.get("unusable").is_some(), set_aside, "{path}");
+    }
+
+    // A changed shape has no normalized half, and one set aside before would not match it.
+    back_up_once(&ShapeBrokenSource, "github-main", dir).await;
+    let mut with_broken = files(&[("incomplete/raw/github-main.json", "[1]")]);
+    with_broken.extend(files(&good));
+    assert_eq!(snapshot(dir), with_broken);
+
+    back_up_once(&FakeSource("[1,2,3,4]"), "github-main", dir).await;
+    let newer = [good[0], ("raw/github-main.json", "[1,2,3,4]")];
+    assert_eq!(snapshot(dir), files(&newer));
+    assert!(!dir.join("incomplete").exists());
+    assert_eq!(manifest_in(dir)["files"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_good_read_of_one_target_keeps_what_another_set_aside() {
+    let scratch = scratch_dir("backup-set-aside-two");
+    let dir = scratch.path();
+    for stem in ["github-main", "github-work"] {
+        back_up_once(&FakeSource("[1,2]"), stem, dir).await;
+        back_up_once(&TruncatedSource, stem, dir).await;
+    }
+    back_up_once(&FakeSource("[1,2]"), "github-main", dir).await;
+    assert!(!dir.join("incomplete/raw/github-main.json").exists());
+    assert!(dir.join("incomplete/raw/github-work.json").exists());
+}
+
+/// A source with this many bookmarks.
+struct Holding(usize);
+
+impl BackupSource for Holding {
+    async fn dump(&self) -> Result<BackupDump, SourceError> {
+        let body = serde_json::to_string(&vec![0; self.0]).unwrap();
+        Ok(BackupDump {
+            raw: vec![page("", RawKind::Json, &body)],
+            records: Ok(vec![ExportBookmark::from(&bookmark()); self.0]),
+            truncated: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_answer_with_no_bookmarks_does_not_replace_a_snapshot_that_has_some() {
+    let scratch = scratch_dir("backup-emptied");
+    let dir = scratch.path();
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    back_up_once(&Holding(2), "pinboard", dir).await;
+    let kept = snapshot(dir);
+
+    let normalized = dir.join("normalized/pinboard.json");
+    for mode in [WriteMode::DryRun, WriteMode::Live] {
+        let error = run_job(&Holding(0), "pinboard", dir, mode).await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains("the last snapshot has 2"), "{error}");
+        assert!(error.contains(&normalized.display().to_string()), "{error}");
+        assert_eq!(snapshot(dir), kept);
+    }
+
+    back_up_once(&Holding(1), "pinboard", dir).await;
+    std::fs::remove_file(normalized).unwrap();
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    let emptied = [
+        ("normalized/pinboard.json", "[]"),
+        ("raw/pinboard.json", "[]"),
+    ];
+    assert_eq!(snapshot(dir), files(&emptied));
+}
+
+#[tokio::test]
+async fn an_empty_answer_replaces_nothing_after_a_first_run_that_died_between_the_halves() {
+    let scratch = scratch_dir("backup-died-between");
+    let dir = scratch.path();
+    // Dies after the first file, and so before `write_manifest`.
+    run_with_no_room_for_raw(&Holding(1), dir).await;
+    let landed = snapshot(dir);
+
+    let refused = run_job(&Holding(0), "pinboard", dir, WriteMode::Live).await;
+    assert!(refused.is_err());
+    assert_eq!(snapshot(dir), landed);
+}
+
+#[tokio::test]
+async fn an_unusable_read_replaces_an_unusable_one() {
+    let scratch = scratch_dir("backup-partial-twice");
+    let dir = scratch.path();
+    for source in [&TruncatedSource, &TruncatedSource] {
+        back_up_once(source, "github-main", dir).await;
+        assert!(dir.join("raw/github-main.json").exists());
+        assert!(!dir.join("incomplete").exists());
+    }
+}
+
+#[tokio::test]
+async fn good_files_of_a_run_that_died_survive_the_next_unusable_read() {
+    let scratch = scratch_dir("backup-died-after-good");
+    let dir = scratch.path();
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+
+    // As long as the bad file, so that size can't tell them apart. The run dies before
+    // `write_manifest`.
+    let good = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live).await;
+    assert!(good.unwrap().failure.is_none());
+
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    back_up_once(&ShapeBrokenSource, "github-main", dir).await;
+    let kept = files(&[
+        ("incomplete/raw/github-main.json", "[1]"),
+        ("normalized/github-main.json", "[]"),
+        ("raw/github-main.json", "[2]"),
+    ]);
+    assert_eq!(snapshot(dir), kept);
+}
+
+#[tokio::test]
+async fn good_files_a_killed_older_version_left_marked_survive_the_next_unusable_read() {
+    let scratch = scratch_dir("backup-died-older");
+    let dir = scratch.path();
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    std::fs::write(dir.join("raw/github-main.json"), "[1,2,3,4,5]").unwrap();
+
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let kept = std::fs::read_to_string(dir.join("raw/github-main.json"));
+    assert_eq!(kept.unwrap(), "[1,2,3,4,5]");
+}
+
+/// Run `source` for `pinboard` with a disk that takes the normalized half and no raw one.
+async fn run_with_no_room_for_raw(source: &impl BackupSource, dir: &Path) -> JobOutcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    let raw = dir.join("raw");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::set_permissions(&raw, PermissionsExt::from_mode(0o500)).unwrap();
+    let outcome = run_job(source, "pinboard", dir, WriteMode::Live).await;
+    std::fs::set_permissions(&raw, PermissionsExt::from_mode(0o700)).unwrap();
+    outcome.unwrap()
+}
+
+fn record(outcome: &JobOutcome, dir: &Path) {
+    let failed = strings(&["pinboard"]);
+    write_manifest(dir, &outcome.written, &[], &failed, "2026-08-01T00:00:00Z").unwrap();
+}
+
+#[tokio::test]
+async fn a_good_file_that_landed_before_the_disk_was_full_survives_an_unusable_read() {
+    let scratch = scratch_dir("backup-full-disk");
+    let dir = scratch.path();
+    let outcome = run_with_no_room_for_raw(&FakeSource("[1,2]"), dir).await;
+    assert!(outcome.failure.is_some());
+    record(&outcome, dir);
+    let landed = snapshot(dir);
+    assert_eq!(landed.len(), 1);
+    assert_eq!(manifest_in(dir)["files"][0].get("unusable"), None);
+
+    back_up_once(&TruncatedSource, "pinboard", dir).await;
+    let mut kept = snapshot(dir);
+    kept.retain(|(path, _)| !path.starts_with("incomplete/"));
+    assert_eq!(kept, landed);
+}
+
+#[tokio::test]
+async fn an_unusable_read_keeps_its_mark_when_a_write_fails() {
+    let scratch = scratch_dir("backup-full-disk-partial");
+    let dir = scratch.path();
+    let outcome = run_with_no_room_for_raw(&TruncatedSource, dir).await;
+    record(&outcome, dir);
+
+    let failure = outcome.failure.unwrap();
+    assert!(failure.contains("100-page cap"), "{failure}");
+    assert!(failure.contains("raw"), "{failure}");
+    let manifest = manifest_in(dir);
+    assert_eq!(manifest["files"][0]["path"], "normalized/pinboard.json");
+    let mark = manifest["files"][0]["unusable"].as_str().unwrap();
+    assert!(mark.contains("100-page cap"), "{mark}");
+}
+
+#[tokio::test]
+async fn good_files_are_not_written_while_the_manifest_cannot_stop_calling_them_bad() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_dir("backup-manifest-stuck");
+    let dir = scratch.path();
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let before = snapshot(dir);
+
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o500)).unwrap();
+    let refused = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live).await;
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+
+    assert!(refused.is_err());
+    assert_eq!(snapshot(dir), before);
+}
+
+#[tokio::test]
+async fn a_file_the_manifest_does_not_describe_is_not_replaced_by_an_unusable_read() {
+    let scratch = scratch_dir("backup-undescribed");
+    let dir = scratch.path();
+    std::fs::create_dir(dir.join("raw")).unwrap();
+    std::fs::write(dir.join("raw/github-main.json"), "[1,2]").unwrap();
+
+    let dry = run_job(&TruncatedSource, "github-main", dir, WriteMode::DryRun).await;
+    let live = run_job(&TruncatedSource, "github-main", dir, WriteMode::Live).await;
+    assert_eq!(dry.unwrap().failure, live.unwrap().failure);
+    let kept = std::fs::read_to_string(dir.join("raw/github-main.json"));
+    assert_eq!(kept.unwrap(), "[1,2]");
 }
 
 #[test]
@@ -505,8 +859,8 @@ fn a_failed_target_updates_its_manifest_entry_rather_than_keeping_the_old_one() 
     };
     write_manifest(dir, &[big], &[], &[], "2026-08-01T00:00:00Z").unwrap();
 
-    // A page cap replaces the file with a much smaller one. Since the manifest merges,
-    // dropping this entry would leave the old one vouching for 3000 items in a file of one.
+    // A smaller read replaces the file. Since the manifest merges, dropping this entry would
+    // leave the old one vouching for 3000 items in a file of one.
     let small = ManifestEntry {
         path: "raw/github-main.json".into(),
         items: Some(1),
@@ -667,7 +1021,7 @@ async fn a_dry_run_reports_the_same_verdict_as_the_real_run() {
         .await
         .unwrap();
     assert!(
-        dry.unusable.is_some(),
+        dry.failure.is_some(),
         "a dry run must surface the same verdict"
     );
     assert!(!dir.join("raw").exists(), "and still write nothing");
@@ -675,11 +1029,11 @@ async fn a_dry_run_reports_the_same_verdict_as_the_real_run() {
     let real = run_job(&TruncatedSource, "github-main", dir, WriteMode::Live)
         .await
         .unwrap();
-    assert_eq!(dry.unusable, real.unusable);
+    assert_eq!(dry.failure, real.failure);
 }
 
-/// A source whose normalization failed, so `run_job` goes on to remove the stale
-/// normalized half.
+/// A source whose normalization failed, so `run_job` goes on to remove the normalized half
+/// an earlier unusable read left.
 struct ShapeBrokenSource;
 
 impl BackupSource for ShapeBrokenSource {
@@ -696,8 +1050,7 @@ impl BackupSource for ShapeBrokenSource {
 async fn a_stale_removal_never_costs_the_report_of_what_was_written() {
     let scratch = scratch_dir("backup-stale-removal");
     let dir = scratch.path();
-    std::fs::create_dir_all(dir.join("normalized")).unwrap();
-    std::fs::write(dir.join("normalized/reddit-main.json"), "[]").unwrap();
+    back_up_once(&TruncatedSource, "reddit-main", dir).await;
 
     let outcome = run_job(&ShapeBrokenSource, "reddit-main", dir, WriteMode::Live)
         .await
@@ -712,7 +1065,8 @@ async fn a_stale_removal_never_costs_the_report_of_what_was_written() {
             .any(|e| e.path == "raw/reddit-main.json"),
         "the written raw half is always reported"
     );
-    assert!(outcome.unusable.is_some(), "the shape break is reported");
+    assert!(outcome.failure.is_some(), "the shape break is reported");
+    assert!(!dir.join("normalized/reddit-main.json").exists());
 }
 
 #[tokio::test]
@@ -722,8 +1076,7 @@ async fn a_stale_removal_that_fails_reports_it_without_losing_the_write() {
     let scratch = scratch_dir("backup-stale-removal-fails");
     let dir = scratch.path();
     let normalized = dir.join("normalized");
-    std::fs::create_dir_all(&normalized).unwrap();
-    std::fs::write(normalized.join("reddit-main.json"), "[]").unwrap();
+    back_up_once(&TruncatedSource, "reddit-main", dir).await;
     // A read-only parent makes the unlink fail while leaving the file readable.
     std::fs::set_permissions(&normalized, PermissionsExt::from_mode(0o500)).unwrap();
 
@@ -739,7 +1092,7 @@ async fn a_stale_removal_that_fails_reports_it_without_losing_the_write() {
             .any(|e| e.path == "raw/reddit-main.json"),
         "the raw half is still reported"
     );
-    let reason = outcome.unusable.expect("the removal failure is reported");
+    let reason = outcome.failure.expect("the removal failure is reported");
     assert!(reason.contains("removing stale"), "{reason}");
     // The file is still there, so its entry must not be dropped.
     assert!(outcome.removed.is_empty(), "{:?}", outcome.removed);
@@ -843,6 +1196,38 @@ fn probe_creates_nothing_and_reports_a_missing_directory() {
 
     // A typo'd path, whose parent is missing too, is a real failure.
     probe_writable(&dir.join("no/such/parent")).unwrap_err();
+}
+
+#[test]
+fn a_directory_path_that_is_something_else_is_refused() {
+    let scratch = scratch_dir("backup-not-a-dir");
+    let file = scratch.path().join("file");
+    std::fs::write(&file, "in the way").unwrap();
+    let dangling = scratch.path().join("dangling");
+    std::os::unix::fs::symlink(scratch.path().join("gone"), &dangling).unwrap();
+
+    for path in [file, dangling] {
+        for result in [check_backup_dir(&path), probe_writable(&path).map(drop)] {
+            let err = result.unwrap_err();
+            assert!(format!("{err:#}").contains("is not a directory"), "{err:#}");
+        }
+    }
+}
+
+#[test]
+fn probe_refuses_a_directory_its_parent_would_not_let_backup_create() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_dir("backup-probe-parent");
+    let parent = scratch.path().join("read-only");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o500)).unwrap();
+    let probed = probe_writable(&parent.join("backup"));
+    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o700)).unwrap();
+
+    let err = probed.unwrap_err();
+    assert!(format!("{err:#}").contains("cannot be created"), "{err:#}");
+    scratch.close().unwrap();
 }
 
 #[test]

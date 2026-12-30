@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{bail, Context, Result};
 use log::warn;
@@ -26,7 +27,7 @@ use crate::stdout::outln;
 
 mod fs;
 
-use fs::{create_backup_tmp, create_private_dir, write_atomically};
+use fs::{create_backup_tmp, create_private_dir, remove_leftovers, write_atomically};
 
 /// A captured body's media kind: its file's extension, and the check it must pass before
 /// replacing a good snapshot.
@@ -89,7 +90,7 @@ impl RawSink {
         }
     }
 
-    /// Record that the walk stopped early: a warning for `sync`, but here a partial
+    /// Record that the read isn't the whole account: a warning for `sync`, but here a partial
     /// snapshot would replace a complete one, so it can't quietly pass.
     pub fn mark_truncated(&mut self, reason: impl Into<String>) {
         if self.enabled && self.truncated.is_none() {
@@ -161,7 +162,7 @@ pub struct BackupDump {
     /// break is when it is worth having; the normalized half is skipped, not emptied, and
     /// the job fails.
     pub records: Result<Vec<ExportBookmark>>,
-    /// Set when pagination stopped at a page cap: not a complete snapshot.
+    /// Set when the read isn't the whole account, such as one stopped at a page cap.
     pub truncated: Option<String>,
 }
 
@@ -401,11 +402,17 @@ impl From<&BackupFile> for ManifestEntry {
     }
 }
 
-/// Fail before the fetch when the snapshot directory's parent is missing, so a bad path
-/// doesn't spend a rate-limited run.
+/// Fail before the fetch when `dir` is something else or its parent is missing, so a bad
+/// path doesn't spend a rate-limited run.
 pub fn check_backup_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
+    }
+    if dir.symlink_metadata().is_ok() {
+        bail!(
+            "backup directory {} exists but is not a directory",
+            dir.display()
+        );
     }
     match dir.parent() {
         Some(parent) if parent.as_os_str().is_empty() || parent.is_dir() => Ok(()),
@@ -419,21 +426,29 @@ pub fn check_backup_dir(dir: &Path) -> Result<()> {
 }
 
 /// Whether a snapshot could be written to `dir`, for `doctor`: a file is created and
-/// removed, since permission bits get `DynamicUser`, ACLs and read-only mounts wrong.
+/// removed, since permission bits get `DynamicUser`, ACLs and read-only mounts wrong. For a
+/// `dir` that `backup` has yet to create, that is in its parent.
 ///
 /// It creates no directory: `mkdir -p` would pass a typo'd path, and as root would leave a
 /// real `/var/lib/saved-bookmark-sync` where systemd manages a symlink into
 /// `/var/lib/private`.
 pub fn probe_writable(dir: &Path) -> Result<DirProbe> {
-    if !dir.is_dir() {
-        // `backup` creates it; only the parent must exist, which catches a typo'd path.
-        check_backup_dir(dir)?;
-        return Ok(DirProbe::WillBeCreated);
+    if dir.is_dir() {
+        probe_file_in(dir)?;
+        return Ok(DirProbe::Writable);
     }
-    let (tmp, _file) = create_backup_tmp(dir, "doctor")?;
-    std::fs::remove_file(&tmp)
-        .with_context(|| format!("removing the probe file {}", tmp.display()))?;
-    Ok(DirProbe::Writable)
+    check_backup_dir(dir)?;
+    let parent = dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    probe_file_in(parent).context("it cannot be created")?;
+    Ok(DirProbe::WillBeCreated)
+}
+
+fn probe_file_in(dir: &Path) -> Result<()> {
+    let (tmp, _file) = create_backup_tmp(dir, "probe")?;
+    std::fs::remove_file(&tmp).with_context(|| format!("removing the probe file {}", tmp.display()))
 }
 
 /// The outcome of [`probe_writable`]. A directory not yet created is no error: `backup` may
@@ -444,23 +459,24 @@ pub enum DirProbe {
     WillBeCreated,
 }
 
-/// What one target did: the files it wrote and deleted, and why what it wrote can't be
-/// vouched for. `written`/`removed` are reported even then: the manifest merges over the
-/// last run, whose entries would otherwise describe the replaced files.
+/// What one target did: the files it wrote and deleted, and why it failed all the same.
+/// `written`/`removed` are reported even then: the manifest merges over the last run, whose
+/// entries would otherwise describe the replaced files.
 #[derive(Debug, Default)]
 pub struct JobOutcome {
+    /// Each marked `unusable` when the read it came from is.
     pub written: Vec<ManifestEntry>,
     /// Relative paths deleted, whose manifest entries go too.
     pub removed: Vec<String>,
-    /// Set when the files landed but are untrustworthy: a truncated fetch, a shape break or
-    /// a write failed partway. Recorded on each entry too.
-    pub unusable: Option<String>,
+    /// Set when the read can't be vouched for (a truncated fetch or a shape break) or a
+    /// write failed partway. The second says nothing against the files that landed whole.
+    pub failure: Option<String>,
 }
 
 impl JobOutcome {
     /// Add a reason, keeping any already recorded: each describes different damage.
-    fn note_unusable(&mut self, reason: String) {
-        self.unusable = Some(match self.unusable.take() {
+    fn note_failure(&mut self, reason: String) {
+        self.failure = Some(match self.failure.take() {
             Some(prior) => format!("{prior}; {reason}"),
             None => reason,
         });
@@ -468,8 +484,9 @@ impl JobOutcome {
 }
 
 /// Back up one target under `dir`, or in [`WriteMode::DryRun`] print what would be written.
-/// `Err` means nothing was written; a target that wrote files it can't vouch for returns
-/// `Ok` with `unusable` set, so the caller records both.
+/// `Err` means nothing was written; a target that fails with files written returns `Ok` with
+/// `failure` set, so the caller records both. Files it can't vouch for go under
+/// [`INCOMPLETE_DIR`] while there is a snapshot of the target to vouch for.
 pub async fn run_job<S: BackupSource>(
     source: &S,
     stem: &str,
@@ -477,10 +494,14 @@ pub async fn run_job<S: BackupSource>(
     mode: WriteMode,
 ) -> Result<JobOutcome, SourceError> {
     let dump = source.dump().await?;
-    let files = layout(stem, &dump)?;
+    let mut files = layout(stem, &dump)?;
     // Checked in both modes, so a dry run can't report a plan the real run would refuse.
     for file in &files {
         check_writable(file)?;
+    }
+
+    if dump.truncated.is_none() && dump.records.as_ref().is_ok_and(Vec::is_empty) {
+        check_was_empty(&dir.join(normalized_path(stem)))?;
     }
 
     // Before the dry-run branch too. Neither is an `Err`: a schema break is when the
@@ -494,9 +515,25 @@ pub async fn run_job<S: BackupSource>(
             "{reason} — the snapshot for this target is incomplete"
         ));
     }
+
+    let mut in_place: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    if dump.records.is_err() {
+        in_place.push(normalized_path(stem));
+    }
+    let set_aside = !unusable.is_empty() && holds_a_snapshot(dir, &in_place);
+    if set_aside {
+        for file in &mut files {
+            file.path = set_aside_path(&file.path);
+        }
+        unusable.push(format!(
+            "the last good snapshot stays, and this read is under {}",
+            dir.join(INCOMPLETE_DIR).display()
+        ));
+    }
+    let unusable = (!unusable.is_empty()).then(|| unusable.join("; "));
     let mut outcome = JobOutcome {
         written: files.iter().map(ManifestEntry::from).collect(),
-        unusable: (!unusable.is_empty()).then(|| unusable.join("; ")),
+        failure: unusable.clone(),
         ..JobOutcome::default()
     };
 
@@ -510,37 +547,214 @@ pub async fn run_job<S: BackupSource>(
         return Ok(outcome);
     }
 
+    if unusable.is_none() {
+        forget_unusable(dir, &in_place)?;
+    }
+    // First, as `check_was_empty` goes by it: a run killed after the raw half alone would
+    // leave that to be replaced by an empty answer.
+    let normalized = normalized_path(stem);
+    files.sort_by_key(|file| file.path != normalized);
+
     // What actually reached the disk: a failure partway still replaced the earlier files.
     let mut written = Vec::new();
     let write_result = write_files(dir, &files, &mut written);
+    for entry in &mut written {
+        entry.unusable.clone_from(&unusable);
+    }
     outcome.written = written;
     if let Err(e) = write_result {
-        outcome.note_unusable(format!("{e:#}"));
+        outcome.note_failure(format!("{e:#}"));
         return Ok(outcome);
     }
 
     // Last run's normalized half would disagree with this raw half; absent says "unknown".
     if dump.records.is_err() {
-        let relative = normalized_path(stem);
-        let stale = dir.join(&relative);
-        if stale.exists() {
+        let relative = if set_aside {
+            set_aside_path(&normalized)
+        } else {
+            normalized
+        };
+        if let Err(e) = remove_if_present(&dir.join(&relative)) {
             // Not `?`: past the write, `Err` would drop the entries of files already on
             // disk. Problems past it ride on the outcome: `Err` means nothing was written.
-            if let Err(e) = std::fs::remove_file(&stale) {
-                outcome.note_unusable(format!("removing stale {}: {e}", stale.display()));
-                return Ok(outcome);
-            }
+            outcome.note_failure(format!("removing stale {relative}: {e}"));
+            return Ok(outcome);
         }
         // Even when already absent: the manifest may still carry an entry for it.
         outcome.removed.push(relative);
+    }
+    if !set_aside {
+        remove_set_aside(dir, &in_place);
     }
 
     Ok(outcome)
 }
 
+/// Error if the snapshot half at `normalized` holds bookmarks, for a read that found none: a
+/// service that wrongly answers with an empty list looks like an emptied account, and only
+/// the user can tell the two apart.
+fn check_was_empty(normalized: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(normalized) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read.with_context(|| format!("reading {}", normalized.display()))?,
+    };
+    let held = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text).map_or(0, |b| b.len());
+    if held > 0 {
+        bail!(
+            "it answered with no bookmarks, and the last snapshot has {held}, so that one \
+             stays; if they really are all gone, delete {} and run this again",
+            normalized.display()
+        );
+    }
+    Ok(())
+}
+
+/// Where a read that can't be vouched for goes, in the layout of the directory it is in,
+/// while a good snapshot of its target is there to keep.
+const INCOMPLETE_DIR: &str = "incomplete";
+
+fn set_aside_path(relative: &str) -> String {
+    format!("{INCOMPLETE_DIR}/{relative}")
+}
+
+/// Whether any of a target's files `in_place` under `dir` is one the manifest vouches for.
+/// One it doesn't describe counts: whatever it is, it isn't known to be bad. So does one of
+/// another size than its entry, which 0.7.0 leaves when it is killed after a good read.
+fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
+    let entries = match read_manifest(dir) {
+        Ok(Some(manifest)) => manifest.files,
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    in_place.iter().any(|path| {
+        let Ok(metadata) = dir.join(path).metadata() else {
+            return false;
+        };
+        !entries.iter().any(|entry| {
+            entry.path == *path
+                && entry.unusable.is_some()
+                && u64::try_from(entry.bytes) == Ok(metadata.len())
+        })
+    })
+}
+
+/// Drop the manifest's entries that call a target's files `in_place` bad, before good ones
+/// replace them. A run that dies before [`write_manifest`] would leave those entries, and
+/// the next unusable read would overwrite the good files.
+fn forget_unusable(dir: &Path, in_place: &[String]) -> Result<()> {
+    let Ok(Some(mut manifest)) = read_manifest(dir) else {
+        return Ok(());
+    };
+    let described = manifest.files.len();
+    manifest
+        .files
+        .retain(|entry| entry.unusable.is_none() || !in_place.contains(&entry.path));
+    if manifest.files.len() == described {
+        return Ok(());
+    }
+    manifest.write(dir)
+}
+
+/// Remove what an earlier read of a target set aside, now that its files `in_place` are
+/// newer, and the directories that leaves empty. A failure is only warned about: it says
+/// nothing against the snapshot just written, and the manifest still describes the file.
+fn remove_set_aside(dir: &Path, in_place: &[String]) {
+    for path in in_place {
+        let path = dir.join(set_aside_path(path));
+        if let Err(e) = remove_if_present(&path) {
+            warn!("removing the outdated {}: {e}", path.display());
+        }
+    }
+    for emptied in ["incomplete/raw", "incomplete/normalized", INCOMPLETE_DIR] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails for a directory still in use, which is to stay"
+        )]
+        let _ = std::fs::remove_dir(dir.join(emptied));
+    }
+}
+
+/// Remove the file at `path`, if there is one.
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// The normalized half's relative path, shared by [`layout`] and [`run_job`]'s removal.
 fn normalized_path(stem: &str) -> String {
     format!("normalized/{stem}.json")
+}
+
+/// `manifest.json`, a snapshot directory's description of itself.
+#[derive(Serialize, serde::Deserialize)]
+struct Manifest {
+    generated_at: String,
+    version: String,
+    /// Whether the last run finished every target it attempted, and nothing about the rest:
+    /// each entry's `generated_at` tells that. False from [`start_run`] on.
+    complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<String>,
+    files: Vec<ManifestEntry>,
+}
+
+impl Manifest {
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("manifest.json")
+    }
+
+    fn write(&self, dir: &Path) -> Result<()> {
+        let body = serde_json::to_string_pretty(self).context("serializing backup manifest")?;
+        // A first run whose every target failed created no `dir`, and ENOENT would hide why.
+        create_private_dir(dir)?;
+        write_atomically(&Self::path(dir), &body)
+    }
+}
+
+/// The last run's manifest, or `None` when there is none to read. One that can't be parsed
+/// is an error.
+fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
+    let path = Manifest::path(dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("{} exists but could not be parsed", path.display()))
+}
+
+/// Every directory a run writes files in, relative to the snapshot's.
+const SNAPSHOT_DIRS: [&str; 5] = [
+    "",
+    "raw",
+    "normalized",
+    "incomplete/raw",
+    "incomplete/normalized",
+];
+
+/// Prepare `dir` for a run that writes, before its first fetch: check that it takes files,
+/// clear the temp files of killed runs, and take back the last manifest's `complete`, which
+/// a run that is killed or finds the disk full would leave vouching for a mix of two runs'
+/// files.
+pub fn start_run(dir: &Path) -> Result<()> {
+    create_private_dir(dir)?;
+    probe_file_in(dir)?;
+    for written in SNAPSHOT_DIRS {
+        remove_leftovers(&dir.join(written), SystemTime::now());
+    }
+    // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
+    let path = Manifest::path(dir);
+    let Some(mut manifest) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
+    else {
+        return Ok(());
+    };
+    manifest.insert("complete".to_owned(), Value::Bool(false));
+    manifest.remove("failed");
+    let body = serde_json::to_string_pretty(&manifest).context("serializing backup manifest")?;
+    write_atomically(&path, &body)
 }
 
 /// Write the run's manifest, last, so a reader can tell a complete snapshot from a failed
@@ -557,36 +771,18 @@ pub fn write_manifest(
     failed: &[String],
     generated_at: &str,
 ) -> Result<()> {
-    #[derive(Serialize, serde::Deserialize)]
-    struct Manifest {
-        generated_at: String,
-        version: String,
-        /// Whether this run finished every target it attempted, and nothing about the rest:
-        /// each entry's `generated_at` tells that.
-        complete: bool,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        failed: Vec<String>,
-        files: Vec<ManifestEntry>,
-    }
-
     // Merged, not replaced: a narrowed run (`backup pinboard`) would otherwise leave the
     // other targets' files undescribed.
-    let path = dir.join("manifest.json");
-    let mut files: Vec<ManifestEntry> = std::fs::read_to_string(&path).map_or_else(
-        |_| Vec::new(),
-        |text| match serde_json::from_str::<Manifest>(&text) {
-            Ok(m) => m.files,
-            // Never silent: this undoes the merge.
-            Err(e) => {
-                warn!(
-                    "{} exists but could not be parsed ({e}); its entries are being \
-                     dropped and the manifest rebuilt from this run only",
-                    path.display()
-                );
-                Vec::new()
-            }
-        },
-    );
+    let mut files = match read_manifest(dir) {
+        Ok(manifest) => manifest.map(|m| m.files).unwrap_or_default(),
+        // Never silent: this undoes the merge.
+        Err(e) => {
+            warn!(
+                "{e:#}; its entries are being dropped and the manifest rebuilt from this run only"
+            );
+            Vec::new()
+        }
+    };
     files.retain(|f| !removed.contains(&f.path));
     for entry in entries {
         let mut entry = entry.clone();
@@ -601,17 +797,14 @@ pub fn write_manifest(
     files.retain(|f| dir.join(&f.path).try_exists().unwrap_or(true));
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let body = serde_json::to_string_pretty(&Manifest {
+    Manifest {
         generated_at: generated_at.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         complete: failed.is_empty(),
         failed: failed.to_vec(),
         files,
-    })
-    .context("serializing backup manifest")?;
-    // A first run whose every target failed created no `dir`, and ENOENT would hide why.
-    create_private_dir(dir)?;
-    write_atomically(&path, &body)
+    }
+    .write(dir)
 }
 
 /// The absolute path each file is written to.

@@ -97,11 +97,36 @@ let
   # Every command leaves Pinboard out when only linkding is configured.
   linkdingAlone = pinboardEntries == [ ] && linkdingEntries != [ ];
 
+  sourceLists = [
+    "reddit"
+    "github"
+    "hackernews"
+  ];
+  hasSource = lib.any (table: lib.toList (configSettings.${table} or [ ]) != [ ]) sourceLists;
+
+  # Each `key` that `keysOf table` lists and an account of `table` sets, as "table.key".
+  settingsSet =
+    tables: keysOf:
+    lib.unique (
+      lib.concatMap (
+        table:
+        lib.concatMap (
+          account: map (key: "${table}.${key}") (lib.filter (key: account ? ${key}) (keysOf table))
+        ) (lib.toList (configSettings.${table} or [ ]))
+      ) tables
+    );
+  secretKeys = table: map (lib.removeSuffix "_file") secretFiles.${table};
+  # Usernames may be public; the store would publish the others.
+  inlineSecrets = settingsSet (lib.attrNames secretFiles) (
+    table: lib.remove "username" (secretKeys table)
+  );
+  sourceVariables = settingsSet sourceLists (table: map (key: "${key}_env") (secretKeys table));
+
   # "table.key" of each secret set more than one way, which the binary refuses.
   secretsSetTwice = lib.unique (
     lib.concatLists (
-      lib.mapAttrsToList (
-        table: keys:
+      map (
+        table:
         lib.concatMap (
           account:
           let
@@ -113,16 +138,18 @@ let
                 "${key}_file"
               ];
           in
-          map (key: "${table}.${key}") (
-            lib.filter (key: lib.length (ways key) > 1) (map (lib.removeSuffix "_file") keys)
-          )
+          map (key: "${table}.${key}") (lib.filter (key: lib.length (ways key) > 1) (secretKeys table))
         ) (lib.toList (configSettings.${table} or [ ]))
-      ) secretFiles
+      ) (lib.attrNames secretFiles)
     )
   );
 
   # Must match the backup unit's `StateDirectory`, its only persistent writable path.
   stateDir = "/var/lib/saved-bookmark-sync";
+
+  # Holds every unit, so that they run one at a time. Its name has no `-` of its own, which
+  # would make it several nested slices.
+  slice = "system-savedbookmarksync";
 
   # A hardened oneshot service `name` and its timer, running `saved-bookmark-sync <args>`.
   # The unit environment holds the config path and the hook, never a credential value.
@@ -141,6 +168,8 @@ let
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       startAt = schedule;
+      # A rebuild must not stop a run halfway. The next one has the new settings.
+      restartIfChanged = false;
       environment = {
         SAVED_BOOKMARK_SYNC_CONFIG = toString (tomlFormat.generate "${name}.toml" (settingsFor name));
       }
@@ -149,6 +178,7 @@ let
       };
       serviceConfig = {
         Type = "oneshot";
+        Slice = "${slice}.slice";
         ExecStart = utils.escapeSystemdExecArgs ([ (lib.getExe cfg.package) ] ++ args);
         DynamicUser = true;
         NoNewPrivileges = true;
@@ -174,6 +204,7 @@ let
       }
       // extraServiceConfig;
     };
+  apart = "Keep it more than five minutes from the other timers: Pinboard lists all bookmarks only once in five minutes, and a run that starts sooner waits for that.";
   removedFileOption =
     option: setting:
     lib.mkRemovedOptionModule [ "services" "saved-bookmark-sync" option ]
@@ -252,9 +283,9 @@ in
       enable = lib.mkEnableOption "a second timer running `cleanup` over the configured sources";
       schedule = lib.mkOption {
         type = lib.types.str;
-        default = "weekly";
-        example = "*-*-* 03:00:00";
-        description = "systemd OnCalendar schedule for the cleanup timer.";
+        default = "Mon *-*-* 00:20:00";
+        example = "*-*-* 03:20:00";
+        description = "systemd OnCalendar schedule for the cleanup timer (default: Mondays at 00:20). ${apart}";
       };
     };
 
@@ -262,9 +293,9 @@ in
       enable = lib.mkEnableOption "a timer snapshotting every account to disk";
       schedule = lib.mkOption {
         type = lib.types.str;
-        default = "daily";
-        example = "*-*-* 04:00:00";
-        description = "systemd OnCalendar schedule for the backup timer.";
+        default = "*-*-* 00:10:00";
+        example = "*-*-* 04:10:00";
+        description = "systemd OnCalendar schedule for the backup timer (default: every day at 00:10). ${apart}";
       };
       directory = lib.mkOption {
         type = lib.types.str;
@@ -276,7 +307,8 @@ in
 
           Must be under `${stateDir}`, the only path the service's `DynamicUser` can
           write. Only root can read the snapshot, since the state directory sits under
-          the 0700 `/var/lib/private`.
+          the 0700 `/var/lib/private`. The service creates the directory itself but not
+          its parents, so make those of a deeper path yourself.
         '';
       };
     };
@@ -321,6 +353,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    warnings =
+      lib.optional (cfg.environmentFile == null && sourceVariables != [ ])
+        "services.saved-bookmark-sync: `settings` names variables in ${lib.concatStringsSep ", " sourceVariables}, and `environmentFile` is not set. Unless you set them on the units another way, those accounts have no such secret.";
+
     assertions = [
       {
         assertion = lib.isList (cfg.settings.pinboard or [ ]);
@@ -329,6 +365,25 @@ in
       {
         assertion = lib.isList (cfg.settings.linkding or [ ]);
         message = "services.saved-bookmark-sync: `settings.linkding` is a list, one entry per linkding user: write `settings.linkding = [ { ... } ];`.";
+      }
+    ]
+    ++ map (table: {
+      assertion = lib.isList (cfg.settings.${table} or [ ]);
+      message = "services.saved-bookmark-sync: `settings.${table}` is a list, one entry per account: write `settings.${table} = [ { ... } ];`.";
+    }) sourceLists
+    ++ [
+      {
+        assertion = inlineSecrets == [ ];
+        message = "services.saved-bookmark-sync: `settings` is written to the world-readable Nix store, so give a secret by `_file` or `_env` and not inline: ${lib.concatStringsSep ", " inlineSecrets}. One that was in the store already may have been read: replace it.";
+      }
+      {
+        # Every run would fail.
+        assertion = hasSource || !(cfg.sync.enable || cfg.cleanup.enable);
+        message = "services.saved-bookmark-sync: `sync` and `cleanup` need an enabled account in `settings.reddit`, `settings.github` or `settings.hackernews`: add one, or set `sync.enable` and `cleanup.enable` to false.";
+      }
+      {
+        assertion = !((cfg.settings.backup or { }) ? directory);
+        message = "services.saved-bookmark-sync: set `backup.directory` and not `settings.backup.directory`, which the backup unit doesn't use.";
       }
       {
         # Every command covers every entry, so one without a token fails every run.
@@ -343,15 +398,26 @@ in
       }
       {
         assertion = secretsSetTwice == [ ];
-        message = "services.saved-bookmark-sync: set each secret in `settings` one way, inline, by `_env` or by `_file`: ${lib.concatStringsSep ", " secretsSetTwice}.";
+        message = "services.saved-bookmark-sync: set each secret in `settings` one way, by `_env` or by `_file` (or a username inline): ${lib.concatStringsSep ", " secretsSetTwice}.";
       }
       {
-        assertion = !cfg.backup.enable || lib.hasPrefix "${stateDir}/" cfg.backup.directory;
-        message = "services.saved-bookmark-sync: backup.directory must be under ${stateDir}, the only path the service's DynamicUser can write.";
+        assertion =
+          !cfg.backup.enable
+          || (
+            lib.hasPrefix "${stateDir}/" cfg.backup.directory
+            && lib.path.subpath.isValid (lib.removePrefix "${stateDir}/" cfg.backup.directory)
+          );
+        message = "services.saved-bookmark-sync: backup.directory must be under ${stateDir}, the only path the service's DynamicUser can write, with no `..` in it.";
       }
     ];
 
     systemd = {
+      slices.${slice} = {
+        description = "saved-bookmark-sync, one unit at a time";
+        # systemd before 258 warns of the setting and goes on without it.
+        sliceConfig.ConcurrencySoftMax = 1;
+      };
+
       services = {
         # SAVED_BOOKMARK_SYNC_CONFIG supplies `--config`; `--all` covers enabled accounts.
         saved-bookmark-sync = lib.mkIf cfg.sync.enable (

@@ -17,7 +17,7 @@ use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
 use crate::hackernews::HackerNewsConfig;
 use crate::import::mapping::{check_new_tag, ImportSettings, Mapping};
-use crate::reddit::model::RedditConfig;
+use crate::reddit::model::{RedditConfig, MEDIA_TYPES};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::SourceTiers;
 
@@ -558,6 +558,12 @@ impl Config {
             )?;
             self.check_tag(&at("tag_flair_prefix"), account.tag_flair_prefix.as_deref())?;
             self.check_tag(&at("tag_media_prefix"), account.tag_media_prefix.as_deref())?;
+            for (n, media_type) in account.tag_media_types.iter().flatten().enumerate() {
+                if !MEDIA_TYPES.contains(&media_type.as_str()) {
+                    let known = MEDIA_TYPES.map(|known| format!("`{known}`")).join(" or ");
+                    bail!("config: `{}[{n}]` must be {known}", at("tag_media_types"));
+                }
+            }
         }
         for (index, account) in self.github.iter().enumerate() {
             let at = |field: &str| format!("{}[{index}].{field}", GitHubAccount::SOURCE);

@@ -3,6 +3,8 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 use log::{error, info};
 
@@ -52,15 +54,23 @@ impl HookOnce {
     }
 }
 
+/// How long a hook may run: a run waits for it, and on NixOS the other units wait for that
+/// run.
+const HOOK_LIMIT: Duration = Duration::from_secs(60);
+
 fn run_auth_failure_hook(cmd: Option<&str>, err: &str) {
     let Some(cmd) = cmd else {
         return;
     };
     info!("running the --on-auth-failure hook");
     let mut command = auth_failure_hook_command(cmd, err);
-    match command.status() {
-        Ok(s) if s.success() => {}
-        Ok(s) => error!("the --on-auth-failure hook exited with {s}"),
+    match status_within(&mut command, HOOK_LIMIT) {
+        Ok(Some(s)) if s.success() => {}
+        Ok(Some(s)) => error!("the --on-auth-failure hook exited with {s}"),
+        Ok(None) => error!(
+            "the shell of the --on-auth-failure hook was stopped, as it still ran after {} seconds",
+            HOOK_LIMIT.as_secs()
+        ),
         Err(e) => error!(
             "failed to run the --on-auth-failure hook via {}: {e}",
             command.get_program().display()
@@ -68,8 +78,24 @@ fn run_auth_failure_hook(cmd: Option<&str>, err: &str) {
     }
 }
 
-fn auth_failure_hook_command(cmd: &str, err: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(hook_shell(Path::new("/bin/sh")));
+/// `command`'s exit status, or `None` if it had to be killed after `limit`. Only the process
+/// itself is: one it started, such as a program in a longer shell command, may go on.
+fn status_within(command: &mut Command, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill()?;
+    child.wait()?;
+    Ok(None)
+}
+
+fn auth_failure_hook_command(cmd: &str, err: &str) -> Command {
+    let mut command = Command::new(hook_shell(Path::new("/bin/sh")));
     command
         .arg("-c")
         .arg(cmd)
@@ -178,6 +204,19 @@ mod tests {
         assert_eq!(hook.as_deref(), Some("env-hook"));
     }
 
+    /// clap hands `sync` and `backup` a variable set to nothing as an empty command, and
+    /// `cleanup` reads it itself.
+    #[test]
+    fn an_empty_variable_leaves_the_hook_to_the_config() {
+        let _env = FakeSecretEnv::set(&[("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE", "")]);
+        let (account, config) = account_and_source_hooks();
+        let cleanup = cleanup_hook(Some(&account), &config);
+        let sync = RedditAccount::hook(Some(&account), Some(String::new()), &config);
+
+        assert_eq!(cleanup.as_deref(), Some("account-hook"));
+        assert_eq!(sync, cleanup);
+    }
+
     #[test]
     fn cleanup_uses_the_account_hook_when_no_env_is_set() {
         let (account, config) = account_and_source_hooks();
@@ -240,6 +279,19 @@ mod tests {
                 "ERROR the --on-auth-failure hook exited with exit status: 3",
             ]
         );
+    }
+
+    #[test]
+    fn a_hook_that_hangs_is_stopped() {
+        let started = Instant::now();
+        let mut hangs = auth_failure_hook_command("exec sleep 30", "cookie expired");
+        let stopped = status_within(&mut hangs, Duration::from_millis(100)).unwrap();
+        assert_eq!(stopped, None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+
+        let mut ends = auth_failure_hook_command("exit 3", "cookie expired");
+        let ended = status_within(&mut ends, Duration::from_secs(20)).unwrap();
+        assert_eq!(ended.and_then(|status| status.code()), Some(3));
     }
 
     /// The NixOS module's units carry no shell on `PATH`

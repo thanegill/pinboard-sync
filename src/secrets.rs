@@ -226,6 +226,11 @@ impl SecretSpec {
         Ok(())
     }
 
+    /// Whether it says whose account to read, rather than opening one.
+    pub fn is_username(self) -> bool {
+        self.key == "username"
+    }
+
     /// Whether the ladder would take `value` for this secret rather than skip it.
     pub fn accepts(self, value: &str) -> bool {
         (self.accepts)(value)

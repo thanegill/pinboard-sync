@@ -20,7 +20,7 @@ use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
 use crate::log_context::{expect_source, naming_source, naming_source_sync};
 use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
-use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretSpec};
+use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretRung, SecretSpec};
 use crate::settings::{resolve_hook, SourceTiers};
 use crate::source::{BookmarkDraft, DedupKey, Source, SourceError, UrlKey};
 
@@ -79,7 +79,8 @@ pub fn build_every<A: SourceAccount, T>(
 }
 
 /// A target per account `selection` picks, made by `build`. Under [`Selection::All`] that
-/// is [`build_every`], and a source with no accounts is refused.
+/// is [`build_every`], and a source with no accounts is refused, as is a flag that gives one
+/// account's secret to several.
 pub fn build_selected<A: SourceAccount, T>(
     selection: Selection,
     overrides: &SyncOverrides,
@@ -95,6 +96,7 @@ pub fn build_selected<A: SourceAccount, T>(
                     A::SOURCE
                 );
             }
+            refuse_secret_flag_for_several::<A>(overrides, config)?;
             Ok(build_every(overrides, config, build))
         }
         Selection::One(name) => {
@@ -104,6 +106,27 @@ pub fn build_selected<A: SourceAccount, T>(
                 .map(Built::one)
                 .context(label)
         }
+    }
+}
+
+/// Error if a flag gives one account's secret and the config has several of the source.
+fn refuse_secret_flag_for_several<A: SourceAccount>(
+    overrides: &SyncOverrides,
+    config: &Config,
+) -> Result<()> {
+    let several = A::configured(config).len();
+    let given = A::secret_flags(overrides).into_iter().find(|(spec, flag)| {
+        flag.as_deref()
+            .is_some_and(|value| spec.accepts(value.trim()))
+    });
+    match given {
+        Some((spec, _)) if several > 1 => bail!(
+            "{} is for one account, and there are {several} `[[{source}]]` entries; name the \
+             one it is for, like `{source} NAME`",
+            spec.source(SecretRung::Flag),
+            source = A::SOURCE,
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -277,6 +300,19 @@ pub trait SourceAccount: config::Account {
     /// The account's own `on_auth_failure` override.
     fn on_auth_failure(&self) -> Option<&str>;
 
+    /// The secrets a flag can give in place of an account's own, with what `overrides` has.
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)>;
+
+    /// The username its config gives, for a source whose accounts have one.
+    fn username(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether two usernames are one user's.
+    fn is_same_user(a: &str, b: &str) -> bool {
+        a == b
+    }
+
     /// The client for `account`, or the implicit CLI account for `None`. `config` is
     /// the whole config: a source keys URLs on other accounts' domains.
     fn client(
@@ -301,6 +337,21 @@ pub trait SourceAccount: config::Account {
 impl SourceAccount for RedditAccount {
     fn on_auth_failure(&self) -> Option<&str> {
         self.on_auth_failure.as_deref()
+    }
+
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
+        vec![
+            (SecretSpec::REDDIT_USERNAME, &overrides.reddit_username),
+            (SecretSpec::REDDIT_COOKIE, &overrides.reddit_cookie),
+        ]
+    }
+
+    fn username(&self) -> Option<String> {
+        SecretSpec::REDDIT_USERNAME.peek(self.username_setting())
+    }
+
+    fn is_same_user(a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
     }
 
     fn client(
@@ -328,6 +379,10 @@ impl SourceAccount for GitHubAccount {
         self.on_auth_failure.as_deref()
     }
 
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
+        vec![(SecretSpec::GITHUB_TOKEN, &overrides.github_token)]
+    }
+
     fn client(
         account: Option<&Self>,
         overrides: &SyncOverrides,
@@ -345,6 +400,14 @@ impl SourceAccount for GitHubAccount {
 impl SourceAccount for HackerNewsAccount {
     fn on_auth_failure(&self) -> Option<&str> {
         None
+    }
+
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
+        vec![(SecretSpec::HN_USERNAME, &overrides.hackernews_username)]
+    }
+
+    fn username(&self) -> Option<String> {
+        SecretSpec::HN_USERNAME.peek(self.username_setting())
     }
 
     fn client(

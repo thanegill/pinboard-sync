@@ -1,5 +1,6 @@
 # Runs each of the module's units with its command swapped for one that reads the secret
-# files its config names, as the unit's DynamicUser.
+# files its config names, as the unit's DynamicUser. Then runs them all at once, to see that
+# each waits for the one before it.
 self:
 { pkgs, lib, ... }:
 let
@@ -67,8 +68,13 @@ in
           echo "variable: $UNIT_VARIABLE"
           sed -n 's/^\([a-z]*_file\) = "\(.*\)"$/\1 \2/p' "$SAVED_BOOKMARK_SYNC_CONFIG" |
             while read -r key path; do echo "$key: $(cat "$path")"; done
+          echo begin
+          sleep 10
+          echo end
         ''
       );
+      # Longer than one run and shorter than two, so a unit fails if its wait counts.
+      serviceConfig.TimeoutStartSec = 25;
     });
   };
 
@@ -92,5 +98,41 @@ in
             ]:
                 assert line in journal, f"{line!r} not in {journal}"
             assert "token_file: l" in journal, f"{journal}"
+
+    def runs_since(cursor):
+        lines = machine.succeed(
+            f"journalctl -o cat --after-cursor='{cursor}' "
+            + " ".join(f"-u {unit}.service" for unit in units)
+        ).splitlines()
+        return [line for line in lines if line in ("begin", "end")]
+
+    def cursor():
+        shown = machine.succeed("journalctl -o cat -n 1 --show-cursor")
+        return shown.strip().splitlines()[-1].removeprefix("-- cursor: ")
+
+    units = ${builtins.toJSON units}
+    with subtest("units started together run one at a time"):
+        start = cursor()
+        machine.succeed(f"systemctl start --no-block {' '.join(f'{u}.service' for u in units)}")
+        machine.wait_until_succeeds(
+            f"test $(journalctl -o cat --after-cursor='{start}' | grep -c '^end$') = 3",
+            timeout=300,
+        )
+        assert runs_since(start) == ["begin", "end"] * 3, runs_since(start)
+        for unit in units:
+            machine.wait_until_succeeds(
+                f"test $(systemctl show -P ActiveState {unit}.service) = inactive", timeout=60
+            )
+            result = machine.succeed(f"systemctl show -P Result {unit}.service").strip()
+            assert result == "success", f"{unit}: {result}"
+
+    with subtest("a start by hand waits for the running unit, then for its own run"):
+        start = cursor()
+        machine.succeed("systemctl start --no-block saved-bookmark-sync-backup.service")
+        machine.wait_until_succeeds(
+            f"journalctl -o cat --after-cursor='{start}' | grep -x begin", timeout=60
+        )
+        machine.succeed("systemctl start saved-bookmark-sync-cleanup.service")
+        assert runs_since(start) == ["begin", "end"] * 2, runs_since(start)
   '';
 }

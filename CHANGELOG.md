@@ -64,6 +64,23 @@ with no credential.
 - **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
   them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
   the destination or pass `--merge-duplicates`.
+- **Breaking:** `backup` refuses a flag for another user than the account whose files it
+  would write: a username, or a Pinboard token, that isn't the account's. Give that user an
+  entry of their own.
+- **Breaking:** with several accounts of a source, `backup` takes `--github-token`,
+  `--reddit-username`, `--reddit-cookie` and `--hn-username` only beside an account's name.
+  `sync <source> --all` and `backup <source> --all` refuse them then.
+- **Breaking:** `tag_media_types` takes only `image` and `video`. Anything else is a config
+  error; it was ignored.
+- **Breaking:** the NixOS module refuses a `token` or `cookie` written in `settings`, which
+  puts it in the world-readable Nix store. Use `*_file` or `*_env`, and replace that secret.
+- **Breaking:** the NixOS module refuses `settings.backup.directory`, which it ignored: set
+  `backup.directory`. It also refuses `sync` or `cleanup` with no enabled source account,
+  whose every run failed, and a `backup.directory` with `..` in it.
+- On NixOS, the timers' default times no longer coincide: `backup` runs daily at 00:10 and
+  `cleanup` on Mondays at 00:20, both at midnight before. With systemd 258 or later, the
+  units also run one at a time, whatever their schedules. A rebuild doesn't stop a run.
+- The NixOS module warns of a source's `*_env` key when `environmentFile` isn't set.
 - Every log line about a destination or a source's account starts with its name, such as
   `pinboard:` or `linkding[home]: github[work]:`.
 - A dry run's listing has the destination as a heading.
@@ -106,7 +123,7 @@ with no credential.
   or author tag, stays: remove it by hand.
 - `sync hackernews` and `backup hackernews` warn of favorites Algolia doesn't return, which
   were left out with nothing said, and `sync` reads on past a page of only those. If none
-  comes back, the backup fails and the last one stays.
+  comes back, the backup fails and the last good one stays.
 - `sync github` and `backup github` fail when GitHub links to a next page in a way they
   can't read. They took the pages so far for the whole list.
 - `sync reddit` and `backup reddit` read past an empty page of the saved listing that has
@@ -153,6 +170,22 @@ with no credential.
   `HN: story by <user>` over it.
 - `cleanup hackernews` leaves a link to a comment within a discussion page alone, such as
   `item?id=42#101`. It moved the bookmark to the story's article.
+- `doctor` fails for a backup directory that is something else, such as a file, or that
+  `backup` couldn't create.
+- A `backup` that is killed, or finds the disk full, no longer leaves a manifest saying the
+  snapshot is complete: `complete` is false from the start of a run until its end.
+- `backup` no longer overwrites a good snapshot with an incomplete read, such as one that
+  stopped at a page cap, or one in an unknown shape. That read goes in `incomplete/` beside
+  it, or nothing is written.
+- `backup` fails, and keeps the last snapshot, when an account that had bookmarks answers
+  with none. The error says how to accept it if you did delete them all.
+- An empty `SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, or `--on-auth-failure ""`, leaves the hook
+  to the config in every command. `sync` and `backup` ran no hook with it.
+- The auth-failure hook's shell is stopped after 60 seconds. A hook that hung kept the run
+  going for good. A program the shell started may go on, except on NixOS.
+- The release's Linux binary runs on any x86_64 distribution. It needed a library from the
+  Nix store, so it started almost nowhere.
+- `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11
 

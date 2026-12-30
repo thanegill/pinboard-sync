@@ -28,6 +28,10 @@ nix build            # ./result/bin/saved-bookmark-sync
 nix run . -- --help
 ```
 
+Each [release](https://github.com/thanegill/saved-bookmark-sync/releases) has a binary for
+x86_64 Linux that runs on any distribution. It needs the CA certificates most have
+installed (the `ca-certificates` package).
+
 Or with Cargo, which needs OpenSSL and pkg-config on Linux:
 
 ```sh
@@ -83,7 +87,9 @@ cookie_file = "/run/secrets/reddit-cookie"
 
 Setting a key two ways is an error. No variable is read unless a `<key>_env` names it, so
 one can't stand in for the wrong account. A `.env` in the working directory or above it is
-loaded first, for the variables the environment doesn't set. Values are trimmed. A flag
+loaded first, for the variables the environment doesn't set. There, put a value with a `$`
+in single quotes: in double quotes or none, `$` starts a variable's name, which is replaced
+by that variable's value, or dropped if it isn't set. Values are trimmed. A flag
 (`--pinboard-token`, `--github-token`, …) beats the config, but other users of the machine
 can see it in the process list.
 
@@ -101,6 +107,11 @@ account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. HackerN
 no login, so neither its accounts nor `[defaults.hackernews]` take the key. The hook does
 not run for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
 security" page, which refuses the request whatever cookie it carries.
+
+The run waits for the hook, and stops its shell after 60 seconds. A program that the shell
+started may go on, except on NixOS, where it ends with the unit. The hook has the run's
+whole environment, so it can also read any secret that is in there, such as one from a
+`.env`.
 
 ## Usage
 
@@ -800,17 +811,43 @@ notes Pinboard stores cut.
   backup tool (git, borg, Time Machine) at the directory for that. Files are written
   atomically at mode 0600, and a body that doesn't parse never overwrites a good file.
   Run one backup at a time per directory.
-- `manifest.json` is written last. If a target fails it has `complete: false` and lists
-  the `failed` targets. Each file's entry has its own `generated_at` and counts `items`,
-  or `pages` for page envelopes. A narrowed run such as `backup pinboard` updates only
-  its own entries. A file that isn't a trustworthy snapshot gets an `unusable` reason.
-- Each source stops at a page cap against runaway paging. Hitting it fails the target
-  rather than overwriting a full snapshot with part of one.
+- `manifest.json` is written last, and has `complete: false` while a run is going, so a
+  killed one leaves it so. If a target fails it stays false and lists the `failed`
+  targets. Each file's entry has its own `generated_at` and counts `items`, or `pages`
+  for page envelopes. A narrowed run such as `backup pinboard` updates only its own
+  entries. A file that isn't a trustworthy snapshot gets an `unusable` reason. One with no
+  entry, as a killed or failed run can leave, is unchecked, and is kept like a good one.
+- Each source stops at a page cap against runaway paging. Hitting it fails the target, and
+  so do pages that lead back to one already read, a Hacker News page that leads to another
+  site, and favorites of which Algolia returns none. Such a read never replaces a good
+  snapshot: it goes in `<dir>/incomplete/`, with the same layout, until the target's next
+  good run deletes it. With no good snapshot yet, it is written in the usual place. An answer
+  in a shape the tool doesn't know fails the target too. It is kept the same way where it
+  could be read to the end, and otherwise nothing is written.
+- An account that suddenly has no bookmarks at all fails its target and keeps its last
+  snapshot, since a service's fault looks the same. If you did empty it, delete the
+  `normalized/` file the error names and run the backup again.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an
   empty one is an error. `backup <target>` runs one service or account, and `--all` every
   Pinboard account plus every configured account. With `[[linkding]]` entries and no
   `[[pinboard]]` one, `--all` leaves Pinboard out. Backing up a source needs no Pinboard
   token. `--dry-run` prints the file plan but still fetches everything.
+
+**Restoring.** No command writes a snapshot back. It is for you to read, or a script:
+
+- `raw/pinboard.json` is the JSON of Pinboard's API. Pinboard takes files at
+  [settings → import](https://pinboard.in/settings/import/), but it isn't tested whether
+  that takes this one.
+- `raw/linkding.json` and `raw/linkding-archived.json` hold the fields that linkding's API
+  takes for a new bookmark, one element each.
+- `normalized/` is the easiest to convert, being the same for every service, but holds less.
+- A Reddit, GitHub or HackerNews snapshot is a record of what you saved. None of them takes
+  such a list back.
+
+Check `manifest.json` first. `complete: true` is only about the targets of the last run; it
+says nothing about the others. For those, or when it is false, rely on a file only if it has
+an entry with no `unusable` reason, whose `bytes` is the file's size and whose
+`generated_at` is the same as for the target's other files.
 
 ## What `doctor` does
 
@@ -903,6 +940,12 @@ backup filename (`a.b` and `a/b`, `Alice` and `alice`, `default` and no selector
 GitHub, whose gists get a file of their own, `personal` and `personal-gists`). A username
 from a flag, a variable or a file doesn't count.
 
+A credential or username flag is for one account. With several of the source, `backup`
+takes it only beside an account's name, and `<source> --all` not at all. `backup` refuses
+one that is known to be another user's than the account's, whose files it would write. A
+GitHub token or Reddit cookie doesn't say whose it is, so be sure to name the right
+account.
+
 **Tags are config-only**; there are no tag flags. Setting `tags` replaces the default
 list, so include the base tag yourself. Setting a prefixed or conditional tag to `""`
 disables it. A tag or prefix with whitespace or a comma is rejected, and values placed
@@ -972,9 +1015,9 @@ each timer as a hardened `DynamicUser`:
     };
     # sync.schedule = "*:0/30";               # sync timer; default every 30 minutes
     cleanup.enable = true;                   # cleanup --all on its own timer…
-    # cleanup.schedule = "weekly";           # …default weekly
+    # cleanup.schedule = "Mon *-*-* 00:20:00";  # …default Mondays at 00:20
     backup.enable = true;                    # backup --all on its own timer…
-    # backup.schedule = "daily";             # …default daily
+    # backup.schedule = "*-*-* 00:10:00";   # …default every day at 00:10
     # backup.directory = "/var/lib/saved-bookmark-sync/backup";  # default location
   };
 }
@@ -985,6 +1028,16 @@ An account with `enable = false` stays configured but is left out of the runs.
 the only place the `DynamicUser` can write. The snapshot is readable by root only, since
 the state directory is under the 0700 `/var/lib/private`, so fetch it with a root job.
 
+The units run one at a time: one that is due while another runs waits for it, with
+systemd 258 or later. A `systemctl start` of one waits too, and returns when that unit's
+own run is over; `systemctl list-jobs` shows what is waiting. If you set schedules of your
+own, keep them more than five minutes apart: Pinboard lists all bookmarks only once in five
+minutes, and a run that starts sooner waits up to that long. A rebuild doesn't stop a run
+that is going. A unit that hangs holds up the other two. There is no limit by default, as a
+first `cleanup` can take hours; to set one, give the unit a `TimeoutStartSec`, such as
+`systemd.services.saved-bookmark-sync.serviceConfig.TimeoutStartSec = "2h"`. The time it
+waits for another unit doesn't count, but a wait for Pinboard does.
+
 systemd reads each account's `*_file` as root and hands the unit a private copy
 (`LoadCredential`), so a root-only secret works, and its value stays out of the store and
 the unit's environment. A file that doesn't exist fails the unit before it starts. To run a
@@ -992,7 +1045,8 @@ command by hand, see [On NixOS](#on-nixos).
 
 With one env file for every secret, set `environmentFile` to its path and name each
 variable in `settings`, such as `pinboard = [ { token_env = "PINBOARD_TOKEN"; } ]`. The
-module requires a token, from one of the two, for every `pinboard` and `linkding` entry.
+module requires a token, from one of the two, for every `pinboard` and `linkding` entry,
+and refuses a token or cookie written in `settings` itself.
 
 `onAuthFailure` sets the [auth-failure hook](#auth-failure-hook) for every unit. The
 hook runs inside the unit's sandbox: its `PATH` has only the service defaults, so call

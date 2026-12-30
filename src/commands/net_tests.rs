@@ -7,8 +7,9 @@ use crate::config::WriteSettings;
 use crate::destination::DestinationClient;
 use crate::jobs::backup_jobs::BackupClient;
 use crate::pinboard::PinboardClient;
+use crate::reddit::RedditClient;
 use crate::test_support::{open_destination, stored_at, FakePinboard, NO_DATING};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod duplicates;
@@ -454,6 +455,19 @@ fn stars_job(github: &MockServer, config: &Config) -> SyncJob {
         label: "github".into(),
         hook: None,
         settings: SourceTiers::new::<GitHubAccount>(WriteSettings::default(), None, config),
+    }
+}
+
+fn reddit_job(reddit: &MockServer, session: &str, config: &Config) -> SyncJob {
+    SyncJob {
+        client: crate::jobs::SourceClient::Reddit(RedditClient::with_base_url(
+            Some(session.into()),
+            "psophis",
+            reddit.uri(),
+        )),
+        label: "reddit".into(),
+        hook: None,
+        settings: SourceTiers::new::<RedditAccount>(WriteSettings::default(), None, config),
     }
 }
 
@@ -1877,6 +1891,18 @@ async fn no_dependency_logs_a_secret_or_a_query() {
 
     let (github, pinboard) = (github_with_stars(1..=1).await, accepting_pinboard().await);
     let linkding = Fake::holding(Vec::new()).await;
+    let reddit = MockServer::start().await;
+    Mock::given(header("cookie", "reddit_session=REDDITSECRET"))
+        .and(path("/user/psophis/saved.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": { "after": null, "children": [
+                { "kind": "t3", "data": { "name": "t3_1", "subreddit": "rust", "title": "1",
+                  "permalink": "/r/rust/comments/1/x/", "author": "alice" } }
+            ] }
+        })))
+        .expect(1)
+        .mount(&reddit)
+        .await;
     let config = Config::parse(&format!(
         "[[pinboard]]\n[[linkding]]\nurl = \"{}\"\ntoken = \"LINKDINGSECRET\"\n",
         linkding.server.uri()
@@ -1894,7 +1920,10 @@ async fn no_dependency_logs_a_secret_or_a_query() {
             })
         }
     };
-    let jobs = vec![stars_job(&github, &config)];
+    let jobs = vec![
+        stars_job(&github, &config),
+        reddit_job(&reddit, "REDDITSECRET", &config),
+    ];
     let run = sync_to(
         &destinations,
         open,
@@ -1908,7 +1937,7 @@ async fn no_dependency_logs_a_secret_or_a_query() {
     let connections = logs
         .iter()
         .filter(|line| line.contains("starting new connection"));
-    assert!(connections.count() >= 3, "{logs:#?}");
+    assert!(connections.count() >= 4, "{logs:#?}");
     for line in &logs {
         for leak in ["SECRET", "auth_token", "?"] {
             assert!(!line.contains(leak), "{line}");

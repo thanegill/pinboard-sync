@@ -339,6 +339,42 @@ fn every_entry_point_names_a_bare_cookie() {
     assert_eq!(sent(&cleanup.session), named);
 }
 
+#[test]
+fn a_cookie_no_header_can_hold_is_refused_by_the_setting_it_came_from() {
+    let error = RedditClient::new(
+        "psophis".into(),
+        Some(ConfiguredSecret {
+            value: "SECRET\u{e9}\ncookie".into(),
+            source: TEST_COOKIE_SOURCE,
+        }),
+        RedditConfig::default(),
+    )
+    .err()
+    .expect("refused");
+    let error = format!("{error:#}");
+    assert!(error.contains(TEST_COOKIE_SOURCE), "{error}");
+    assert!(
+        !error.contains("SECRET") && !error.contains("cookie\n"),
+        "{error}"
+    );
+}
+
+/// h2 logs every header at trace level, but for one marked sensitive only that it is.
+#[test]
+fn the_cookie_header_is_marked_sensitive() {
+    let session = RedditSession::with_base_url(
+        Some("bare-value".into()),
+        "https://old.reddit.invalid".into(),
+    );
+    let request = session
+        .with_cookie(session.http.get(&session.base))
+        .build()
+        .unwrap();
+    let cookie = &request.headers()[reqwest::header::COOKIE];
+    assert_eq!(cookie, "reddit_session=bare-value");
+    assert!(cookie.is_sensitive());
+}
+
 #[tokio::test]
 async fn names_the_cookie_setting_in_every_refusal() {
     let source = "the config's `cookie_file`";

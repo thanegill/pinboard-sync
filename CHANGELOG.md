@@ -192,6 +192,8 @@ with no credential.
   secret.
 - `backup` warns when it can't read the last `manifest.json`. It dropped the other targets'
   entries with nothing said.
+- A Reddit cookie with characters that no header can hold is an error that names the setting
+  it came from.
 
 ## [0.7.0] - 2026-11-11
 

@@ -3,11 +3,16 @@
 //! snapshot holds every private bookmark.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
+use log::warn;
 
 /// Candidate names [`create_new_temp`] tries before giving up.
 const TEMP_FILE_ATTEMPTS: usize = 100;
+
+/// How old a temp file must be to be a killed run's leftover and not a file being written.
+const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Create `dir` and its parents mode 0700, no more readable than the files in it.
 pub(super) fn create_private_dir(dir: &Path) -> Result<()> {
@@ -71,12 +76,47 @@ pub(super) fn create_backup_tmp(dir: &Path, file_name: &str) -> Result<(PathBuf,
     let pid = std::process::id();
 
     create_new_temp(dir, || {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let nonce = nanos ^ u128::from(COUNTER.fetch_add(1, Ordering::Relaxed));
         format!(".{file_name}.tmp.{pid}.{nonce:x}")
     })
+}
+
+/// Whether `name` is one [`create_backup_tmp`] makes: `.<file>.tmp.<pid>.<nonce>`.
+fn is_temp_name(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    let (nonce, pid, tmp, file) = (parts.next(), parts.next(), parts.next(), parts.next());
+    nonce.is_some_and(|nonce| u128::from_str_radix(nonce, 16).is_ok())
+        && pid.is_some_and(|pid| pid.parse::<u32>().is_ok())
+        && tmp == Some("tmp")
+        && file.is_some_and(|file| file.len() > 1 && file.starts_with('.'))
+}
+
+/// Remove from `dir` the temp files a killed run left at least [`LEFTOVER_AGE`] before
+/// `now`: each is a copy of private bookmarks that nothing else deletes. One that can't be
+/// is only warned about, as it harms no snapshot.
+pub(super) fn remove_leftovers(dir: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_leftover = entry.file_name().to_str().is_some_and(is_temp_name)
+            && entry.metadata().is_ok_and(|metadata| {
+                metadata.is_file()
+                    && metadata
+                        .modified()
+                        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= LEFTOVER_AGE))
+            });
+        if !is_leftover {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(entry.path()) {
+            let path = entry.path();
+            warn!("removing the leftover temp file {}: {e}", path.display());
+        }
+    }
 }
 
 /// A new private temp file in `dir`, trying names from `next_name` while the path exists,
@@ -193,5 +233,35 @@ mod tests {
                 .map(std::io::Error::kind),
             Some(std::io::ErrorKind::AlreadyExists)
         );
+    }
+
+    #[test]
+    fn only_old_temp_files_of_ours_are_removed() {
+        let scratch = scratch_dir("backup-leftovers");
+        let dir = scratch.path();
+        let (ours, _file) = create_backup_tmp(dir, "pinboard.json").unwrap();
+        let kept = [
+            "pinboard.json",
+            ".pinboard.json",
+            "pinboard.json.tmp.12.ab",
+            "..tmp.12.ab",
+            ".pinboard.json.tmp.12.xyz",
+            ".pinboard.json.tmp.pid.ab",
+            ".pinboard.json.bak.12.ab",
+            ".tmp.12.ab",
+        ];
+        for name in kept {
+            std::fs::write(dir.join(name), "[]").unwrap();
+        }
+        std::fs::create_dir(dir.join(".folder.tmp.12.ab")).unwrap();
+        std::os::unix::fs::symlink(&ours, dir.join(".link.tmp.12.ab")).unwrap();
+
+        remove_leftovers(dir, SystemTime::now());
+        assert!(ours.exists(), "another run may be writing it");
+
+        remove_leftovers(dir, SystemTime::now() + LEFTOVER_AGE * 2);
+        assert!(!ours.exists());
+        let left = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(left, kept.len() + 2);
     }
 }

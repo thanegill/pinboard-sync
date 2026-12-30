@@ -157,6 +157,7 @@ with no credential.
   `backup` couldn't create.
 - A `backup` that is killed, or finds the disk full, no longer leaves a manifest saying the
   snapshot is complete: `complete` is false from the start of a run until its end.
+- `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11
 

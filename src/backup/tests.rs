@@ -323,6 +323,30 @@ fn a_run_that_never_ends_leaves_the_manifest_incomplete() {
 }
 
 #[test]
+fn a_run_clears_the_leftovers_of_killed_ones_from_every_directory() {
+    let scratch = scratch_dir("backup-start-leftovers");
+    let dir = scratch.path();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    let leftovers = [
+        ".manifest.json.tmp.12.ab",
+        "raw/.pinboard.json.tmp.12.ab",
+        "normalized/.pinboard.json.tmp.12.ab",
+    ];
+    for leftover in leftovers {
+        touch(dir, leftover);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(leftover));
+        file.unwrap().set_modified(hours_ago).unwrap();
+    }
+
+    start_run(dir).unwrap();
+    for leftover in leftovers {
+        assert!(!dir.join(leftover).exists(), "{leftover}");
+    }
+}
+
+#[test]
 fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
     let scratch = scratch_dir("backup-start-corrupt");
     std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();

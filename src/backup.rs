@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{bail, Context, Result};
 use log::warn;
@@ -26,7 +27,7 @@ use crate::stdout::outln;
 
 mod fs;
 
-use fs::{create_backup_tmp, create_private_dir, write_atomically};
+use fs::{create_backup_tmp, create_private_dir, remove_leftovers, write_atomically};
 
 /// A captured body's media kind: its file's extension, and the check it must pass before
 /// replacing a good snapshot.
@@ -595,12 +596,19 @@ fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
         .with_context(|| format!("{} exists but could not be parsed", path.display()))
 }
 
+/// Every directory a run writes files in, relative to the snapshot's.
+const SNAPSHOT_DIRS: [&str; 3] = ["", "raw", "normalized"];
+
 /// Prepare `dir` for a run that writes, before its first fetch: check that it takes files,
-/// and take back the last manifest's `complete`, which a run that is killed or finds the
-/// disk full would leave vouching for a mix of two runs' files.
+/// clear the temp files of killed runs, and take back the last manifest's `complete`, which
+/// a run that is killed or finds the disk full would leave vouching for a mix of two runs'
+/// files.
 pub fn start_run(dir: &Path) -> Result<()> {
     create_private_dir(dir)?;
     probe_file_in(dir)?;
+    for written in SNAPSHOT_DIRS {
+        remove_leftovers(&dir.join(written), SystemTime::now());
+    }
     // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
     let path = Manifest::path(dir);
     let Some(mut manifest) = std::fs::read_to_string(&path)

@@ -23,7 +23,7 @@ use crate::pinboard::{PinboardClient, RATE_LIMIT};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::DestinationTiers;
 use crate::source::SourceError;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 
 /// `--pinboard-token`, as the command being run has it.
 #[derive(Clone, Copy)]
@@ -48,6 +48,14 @@ pub enum Destination<'a> {
     },
 }
 
+/// Whose bookmarks a destination holds, as far as its settings tell. Never shown: a linkding
+/// user is known by the token alone, and a Pinboard one's name is part of theirs.
+#[derive(PartialEq, Eq, Hash)]
+enum User {
+    Pinboard { name: String },
+    Linkding { server: Url, token: String },
+}
+
 impl<'a> Destination<'a> {
     /// The config key of the Pinboard entries, and the name of one that has none of its own.
     const PINBOARD: &'static str = "pinboard";
@@ -59,11 +67,16 @@ impl<'a> Destination<'a> {
         } else {
             Vec::new()
         };
-        all.extend(config.linkding.iter().map(|entry| Self::Linkding {
+        all.extend(Self::linkding(config));
+        all
+    }
+
+    /// Every configured linkding entry.
+    fn linkding(config: &'a Config) -> impl Iterator<Item = Self> {
+        config.linkding.iter().map(|entry| Self::Linkding {
             entry,
             defaults: &config.defaults.linkding,
-        }));
-        all
+        })
     }
 
     /// Every configured Pinboard account, else the implicit one.
@@ -94,7 +107,8 @@ impl<'a> Destination<'a> {
         token_flag: Option<&str>,
     ) -> Result<Vec<Self>> {
         let selected = Self::named(Self::all(config), name)?;
-        Self::check_pinboard_accounts(&selected, token_flag)?;
+        Self::check_token_flag(&selected, token_flag)?;
+        Self::check_accounts_differ(&selected)?;
         Ok(selected)
     }
 
@@ -114,7 +128,8 @@ impl<'a> Destination<'a> {
             }
         }
         let selected = Self::named(Self::pinboard(config), name)?;
-        Self::check_pinboard_accounts(&selected, token_flag)?;
+        Self::check_token_flag(&selected, token_flag)?;
+        Self::check_accounts_differ(&selected)?;
         Ok(selected)
     }
 
@@ -128,47 +143,65 @@ impl<'a> Destination<'a> {
         Ok(destinations)
     }
 
-    fn check_pinboard_accounts(selected: &[Self], token_flag: Option<&str>) -> Result<()> {
+    /// Error if two linkding entries are for one user, as [`Self::select`] refuses them.
+    pub fn check_linkding_users_differ(config: &'a Config) -> Result<()> {
+        Self::check_accounts_differ(&Self::linkding(config).collect::<Vec<_>>())
+    }
+
+    fn check_token_flag(selected: &[Self], token_flag: Option<&str>) -> Result<()> {
+        if !token_flag.is_some_and(|token| SecretSpec::PINBOARD_TOKEN.accepts(token)) {
+            return Ok(());
+        }
         let pinboard = selected
             .iter()
             .filter(|destination| matches!(destination, Self::Pinboard { .. }))
             .count();
-        let has_flag = token_flag.is_some_and(|token| SecretSpec::PINBOARD_TOKEN.accepts(token));
         match pinboard {
-            0 if has_flag => {
-                bail!("--pinboard-token is given, but this run writes to no Pinboard account")
-            }
-            0 | 1 => Ok(()),
-            several if has_flag => bail!(
+            0 => bail!("--pinboard-token is given, but this run writes to no Pinboard account"),
+            1 => Ok(()),
+            several => bail!(
                 "--pinboard-token is one account's token, and there are {several} \
                  `[[pinboard]]` entries; name the one it is for, with `--destination NAME` or \
                  `backup pinboard NAME`"
             ),
-            _ => Self::check_accounts_differ(selected),
         }
     }
 
-    /// Error if two of `selected` hold Pinboard tokens (`user:TOKEN`) of one user.
+    /// Error if two of `selected` are known to be for one [`User`].
     fn check_accounts_differ(selected: &[Self]) -> Result<()> {
         let mut first_of_user = HashMap::new();
         for destination in selected {
-            let Self::Pinboard { entry, .. } = destination else {
+            let Some(user) = destination.user() else {
                 continue;
             };
-            let setting = pinboard_token_setting(*entry);
-            let Some(token) = SecretSpec::PINBOARD_TOKEN.peek(setting) else {
-                continue;
+            let same = match user {
+                User::Pinboard { .. } => "tokens for the same Pinboard account",
+                User::Linkding { .. } => "the same linkding `url` and token",
             };
-            let user = token.split(':').next().unwrap_or_default().to_owned();
             if let Some(first) = first_of_user.insert(user, destination.label()) {
                 bail!(
-                    "{first} and {} have tokens for the same Pinboard account, so each would \
-                     overwrite the other's bookmarks; give each entry its own account",
+                    "{first} and {} have {same}, so each would overwrite the other's bookmarks; \
+                     give each entry its own account",
                     destination.label()
                 );
             }
         }
         Ok(())
+    }
+
+    /// Whose bookmarks it writes, or `None` when its token can't be read ahead of its use.
+    fn user(&self) -> Option<User> {
+        match self {
+            Self::Pinboard { entry, .. } => {
+                let token = SecretSpec::PINBOARD_TOKEN.peek(pinboard_token_setting(*entry))?;
+                let name = token.split(':').next().unwrap_or_default().to_owned();
+                Some(User::Pinboard { name })
+            }
+            Self::Linkding { entry, .. } => Some(User::Linkding {
+                server: crate::linkding::parse_server_url(&entry.url).ok()?,
+                token: SecretSpec::LINKDING_TOKEN.peek(entry.token_setting())?,
+            }),
+        }
     }
 
     /// The config key of its entries.
@@ -420,6 +453,13 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
+    fn tag_case(&self) -> TagCase {
+        match self {
+            Self::Pinboard(c) => c.tag_case(),
+            Self::Linkding(_) => TagCase::Ignored,
+        }
+    }
+
     fn overwrites(&self) -> bool {
         match self {
             Self::Pinboard(c) => c.overwrites(),
@@ -653,6 +693,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn two_linkding_entries_with_one_url_and_token_are_refused() {
+        let dir = crate::test_support::scratch_dir("one-linkding-user-twice");
+        let file = dir.path().join("token");
+        std::fs::write(&file, "SECRET\n").unwrap();
+        let _env = FakeSecretEnv::set(&[("SECOND_TOKEN", "SECRET")]);
+        let config = |second: &str| {
+            Config::parse(&format!(
+                "[[pinboard]]\ntoken = \"u:x\"\n\
+                 [[linkding]]\nurl = \"https://links.example.com/app\"\ntoken = \"SECRET\"\n\
+                 [[linkding]]\nname = \"b\"\n{second}\n"
+            ))
+            .unwrap()
+        };
+        let same = "url = \"https://links.example.com/app\"";
+        for second in [
+            format!("{same}\ntoken = \"SECRET\""),
+            format!("{same}\ntoken_env = \"SECOND_TOKEN\""),
+            format!("{same}\ntoken_file = \"{}\"", file.display()),
+            "url = \"HTTPS://Links.Example.com:443/app/\"\ntoken = \"SECRET\"".to_owned(),
+        ] {
+            let config = config(&second);
+            let error = Destination::select(&config, None, None)
+                .err()
+                .expect("refused")
+                .to_string();
+            assert!(
+                error
+                    .starts_with("linkding and linkding[b] have the same linkding `url` and token"),
+                "{error}"
+            );
+            assert!(!error.contains("SECRET"), "{error}");
+            assert!(!error.contains("example"), "{error}");
+            assert_eq!(names(Destination::select(&config, Some("b"), None)), ["b"]);
+            Destination::select(&config, None, Some("u:t"))
+                .err()
+                .expect("refused with one Pinboard entry's token given too");
+        }
+        for second in [
+            format!("{same}\ntoken = \"OTHER\""),
+            format!("{same}\ntoken_env = \"UNSET\""),
+            same.to_owned(),
+            "url = \"https://links.example.com/\"\ntoken = \"SECRET\"".to_owned(),
+            "url = \"https://links.example.com:8443/app\"\ntoken = \"SECRET\"".to_owned(),
+        ] {
+            let config = config(&second);
+            let selected = names(Destination::select(&config, None, None));
+            assert_eq!(selected, ["pinboard", "linkding", "b"], "{second}");
+        }
+    }
+
     /// The check for that reads a token ahead of its use, and a pipe gives its own only once.
     #[cfg(unix)]
     #[test]
@@ -661,16 +752,20 @@ mod tests {
         let pipe = dir.path().join("token");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let config = Config::parse(&format!(
-            "[[pinboard]]\ntoken = \"alice:x\"\n\
-             [[pinboard]]\nname = \"b\"\ntoken_file = \"{}\"\n",
-            pipe.display()
-        ))
-        .unwrap();
-        // Read by the check, it would be refused as the first entry's account.
-        std::thread::spawn(move || std::fs::write(pipe, "alice:x"));
+        let url = "url = \"https://links.example.com\"\n";
+        for (kind, url) in [("pinboard", ""), ("linkding", url)] {
+            let config = Config::parse(&format!(
+                "[[{kind}]]\n{url}token = \"alice:x\"\n\
+                 [[{kind}]]\n{url}name = \"b\"\ntoken_file = \"{}\"\n",
+                pipe.display()
+            ))
+            .unwrap();
+            // Read by the check, it would be refused as the first entry's account.
+            let writer = pipe.clone();
+            std::thread::spawn(move || std::fs::write(writer, "alice:x"));
 
-        assert_eq!(names(Destination::select(&config, None, None)).len(), 2);
+            assert_eq!(names(Destination::select(&config, None, None)).len(), 2);
+        }
     }
 
     #[test]

@@ -486,16 +486,17 @@ impl Config {
     /// Parse and [validate](Self::validate) a config.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)
-            .map_err(|e| anyhow!("parsing config: {}", describe_toml_error(&e, text)))?;
+            .map_err(|e| anyhow!("parsing config: {}", describe_toml_error(e, text)))?;
         config.validate()?;
         Ok(config)
     }
 
-    /// Reject what parses but can't be used: a blank `backup.directory`, two accounts of a
-    /// source, or two destinations, sharing a name or backup slug, a blank destination name,
-    /// dating settings that re-date on every cleanup (for the implicit account too), a secret
-    /// set more than one way, a malformed `reddit_domain`, and a tag with whitespace or a
-    /// comma, which would silently corrupt every bookmark it tags, or over linkding's limit.
+    /// Reject what parses but can't be used: a blank `backup.directory`, a hook for
+    /// HackerNews, two accounts of a source, or two destinations, sharing a name or backup
+    /// file, a blank destination name, dating settings that re-date on every cleanup (for the
+    /// implicit account too), a secret set more than one way, a malformed `reddit_domain`,
+    /// and a tag with whitespace or a comma, which would silently corrupt every bookmark it
+    /// tags, or over linkding's limit.
     fn validate(&self) -> Result<()> {
         const NAME_OR_USERNAME: &str = "`name` (or, with no `name`, `username`)";
         if self
@@ -506,10 +507,22 @@ impl Config {
         {
             bail!("backup.directory must not be empty");
         }
+        if self.defaults.hackernews.on_auth_failure.is_some() {
+            bail!(
+                "config: `defaults.hackernews.on_auth_failure` would never run, since HackerNews \
+                 needs no login; remove it"
+            );
+        }
         check_unique_names(&self.reddit)?;
         check_distinct_slugs(&self.reddit, NAME_OR_USERNAME)?;
         check_unique_names(&self.github)?;
         check_distinct_slugs(&self.github, "`name`")?;
+        check_stream_stems(
+            GitHubAccount::SOURCE,
+            self.github.iter().map(|a| source_backup_stem(Some(a))),
+            crate::github::GISTS_STREAM,
+            "starred gists",
+        )?;
         check_unique_names(&self.hackernews)?;
         check_distinct_slugs(&self.hackernews, NAME_OR_USERNAME)?;
         self.check_secret_settings()?;
@@ -660,21 +673,12 @@ impl Config {
                 );
             }
         }
-        let stems: Vec<String> = self
-            .linkding
-            .iter()
-            .map(LinkdingAccount::backup_stem)
-            .collect();
-        for (index, stem) in stems.iter().enumerate() {
-            let archived = format!("{stem}-{}", crate::linkding::ARCHIVED_STREAM);
-            if let Some(clash) = stems.iter().position(|other| *other == archived) {
-                bail!(
-                    "config: linkding[{index}]'s archived bookmarks and linkding[{clash}] would \
-                     both back up as `{archived}`; give one of them a distinct `name`"
-                );
-            }
-        }
-        Ok(())
+        check_stream_stems(
+            LinkdingAccount::KIND,
+            self.linkding.iter().map(LinkdingAccount::backup_stem),
+            crate::linkding::ARCHIVED_STREAM,
+            "archived bookmarks",
+        )
     }
 
     /// Error if an account's dating settings, resolved through the tiers for any destination,
@@ -711,24 +715,38 @@ impl Config {
 
 /// Where and what a TOML error is, never the source text around it. toml's own
 /// `Display` quotes the offending line, which may hold an inline `token` or `cookie`.
-/// Without a span it prints only the message and key path, so that form is safe.
-fn describe_toml_error(error: &toml::de::Error, text: &str) -> String {
+/// Without its input it prints only the message and key path, whose one part that isn't a
+/// setting's is a tag `rename_tags` renames.
+fn describe_toml_error(mut error: toml::de::Error, text: &str) -> String {
+    const TAGS_BY_NAME: &str = ".rename_tags.";
+    error.set_input(None);
     let message = error.message();
+    let shown = error.to_string();
+    let key = shown.strip_prefix(message).unwrap_or_default();
+    let key = key.split_once(TAGS_BY_NAME).map_or_else(
+        || key.to_owned(),
+        |(table, _)| format!("{table}{}`", TAGS_BY_NAME.trim_end_matches('.')),
+    );
+    let described = format!("{}{key}", without_unexpected_value(message));
+    let described = described.trim_end().replace('\n', "; ");
     let Some(span) = error.span() else {
-        return error
-            .to_string()
-            .replacen(message, &without_unexpected_value(message), 1)
-            .trim_end()
-            .replace('\n', "; ");
+        return described;
     };
     let (line, column) = line_and_column(text, span.start);
-    let message = without_unexpected_value(message.trim_end()).replace('\n', "; ");
-    format!("line {line}, column {column}: {message}")
+    format!("line {line}, column {column}: {described}")
 }
 
 /// Drop the value serde quotes in a type mismatch (`invalid type: string "...",
-/// expected usize`): a secret pasted under a non-string key would land there.
+/// expected usize`) or for a word that isn't one of a setting's (`unknown variant ...`): a
+/// secret pasted under the wrong key would land there.
 fn without_unexpected_value(message: &str) -> String {
+    const UNKNOWN_VARIANT: &str = "unknown variant";
+    if message.starts_with(UNKNOWN_VARIANT) {
+        let accepted = message
+            .rfind(", expected ")
+            .map_or("", |at| message.split_at(at).1);
+        return format!("{UNKNOWN_VARIANT}{accepted}");
+    }
     for prefix in ["invalid type: ", "invalid value: "] {
         let Some(rest) = message.strip_prefix(prefix) else {
             continue;
@@ -799,6 +817,29 @@ fn check_distinct_slugs<T: Account>(accounts: &[T], remedy: &str) -> Result<()> 
              files, since their account names make the same file name; give one of them \
              a distinct {remedy}"
         );
+    }
+    Ok(())
+}
+
+/// Error if one entry of `kind` backs up its second `stream` to the file another's `stems`
+/// entry names, as `a`'s gists and an account `a-gists` would: the last written would be all
+/// that is kept. `what` is in the stream; the error names positions, never the names.
+fn check_stream_stems(
+    kind: &str,
+    stems: impl Iterator<Item = String>,
+    stream: &str,
+    what: &str,
+) -> Result<()> {
+    let stems: Vec<String> = stems.collect();
+    for (index, stem) in stems.iter().enumerate() {
+        let taken = format!("{stem}-{stream}");
+        if let Some(clash) = stems.iter().position(|other| *other == taken) {
+            bail!(
+                "config: {kind}[{index}]'s {what} and {kind}[{clash}] would back up to the same \
+                 file, since a name ending in `-{stream}` makes the same file name; give one of \
+                 them a distinct `name`"
+            );
+        }
     }
     Ok(())
 }
@@ -1323,6 +1364,12 @@ impl PinboardDefaults {
 /// What messages call an entry of `kind`: `kind[name]`, or `kind` with no name.
 pub fn account_label(kind: &str, name: Option<&str>) -> String {
     name.map_or_else(|| kind.to_owned(), |name| format!("{kind}[{name}]"))
+}
+
+/// The backup file name stem of `account`, or of the implicit CLI one: `github-work`.
+pub fn source_backup_stem<A: Account>(account: Option<&A>) -> String {
+    let name = account.and_then(A::account_name);
+    format!("{}-{}", A::SOURCE, crate::backup::slug(name))
 }
 
 /// One source's account type: where its accounts and defaults live, and the settings every

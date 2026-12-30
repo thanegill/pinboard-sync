@@ -13,7 +13,7 @@ use crate::github::gists::{gist_root_id, is_gist_host, GistConfig, GitHubGist, F
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::htmltext::{blockquote, collapse_whitespace, is_lone_blockquote};
 use crate::source::SourceError;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
 
 /// Plan every gist bookmark in the live view, after the repo pass's writes, unless the
@@ -43,7 +43,8 @@ pub(super) async fn run<S: BookmarkStore + AccountState>(
     let pass = GistCleanupPass {
         client,
         starred,
-        configs: gist_configs(&client.config, configured),
+        configs: gist_configs(&client.config, configured, store.tag_case()),
+        tag_case: store.tag_case(),
         html_quotes: html_quotes(&gist_bookmarks),
     };
     run_pass(store, &gist_bookmarks, "github gists", dates, &pass)
@@ -57,11 +58,13 @@ pub(super) async fn run<S: BookmarkStore + AccountState>(
 /// marks a hand-saved gist tagged like a star. Two, not every entry, so a tag added to
 /// `gist_tags` later still reaches older gists. With every entry also in `tags` the first
 /// is the sole marker, and a gist tagged like a star counts.
-pub(super) fn markers(cfg: &GitHubConfig) -> BTreeSet<String> {
+pub(super) fn markers(cfg: &GitHubConfig, tag_case: TagCase) -> BTreeSet<String> {
     let mut gist_tags = cfg.gists.tags.iter().filter(|tag| !tag.is_empty());
     let first = gist_tags.clone().next();
-    let own = gist_tags.find(|tag| !cfg.tags.contains(tag));
-    first.into_iter().chain(own).cloned().collect()
+    let is_a_stars = |tag: &str| cfg.tags.iter().any(|own| tag_case.is_same(own, tag));
+    let own = gist_tags.find(|tag| !is_a_stars(tag));
+    let markers = first.into_iter().chain(own);
+    markers.cloned().collect()
 }
 
 /// One account's gist config, with the [`markers`] of the gists it synced.
@@ -72,17 +75,23 @@ struct MarkedGistConfig {
 
 impl MarkedGistConfig {
     /// Whether a bookmark tagged `tags` is synced under this config.
-    fn syncs(&self, tags: &Tags) -> bool {
-        self.markers.iter().all(|marker| tags.has(marker))
+    fn syncs(&self, tags: &Tags, tag_case: TagCase) -> bool {
+        let mut markers = self.markers.iter();
+        markers.all(|marker| tag_case.has(tags, marker))
     }
 }
 
 /// The gist configs of `own`, then `configured`: one per set of [`markers`], the client's
-/// own where they share one, and none without a marker.
-fn gist_configs(own: &GitHubConfig, configured: &[GitHubConfig]) -> Vec<MarkedGistConfig> {
+/// own where they share one, and none without a marker. Sets that differ in case are two, as
+/// base tags are to [`super::star_configs`].
+fn gist_configs(
+    own: &GitHubConfig,
+    configured: &[GitHubConfig],
+    tag_case: TagCase,
+) -> Vec<MarkedGistConfig> {
     let mut configs: Vec<MarkedGistConfig> = Vec::new();
     for cfg in own_then_configured(own, configured) {
-        let markers = markers(cfg);
+        let markers = markers(cfg, tag_case);
         if !markers.is_empty() && !configs.iter().any(|seen| seen.markers == markers) {
             configs.push(MarkedGistConfig {
                 markers,
@@ -101,6 +110,7 @@ struct GistCleanupPass<'a> {
     starred: HashMap<String, GitHubGist>,
     /// One per distinct set of marker tags, from [`gist_configs`].
     configs: Vec<MarkedGistConfig>,
+    tag_case: TagCase,
     /// From [`html_quotes`].
     html_quotes: HashSet<Url>,
 }
@@ -124,7 +134,7 @@ impl CleanupPass for GistCleanupPass<'_> {
         let syncing: Vec<&GistConfig> = self
             .configs
             .iter()
-            .filter(|marked| marked.syncs(&bookmark.tags))
+            .filter(|marked| marked.syncs(&bookmark.tags, self.tag_case))
             .map(|marked| &marked.config)
             .collect();
         let synced = !syncing.is_empty();
@@ -144,7 +154,7 @@ impl CleanupPass for GistCleanupPass<'_> {
             title = gist.title();
         }
         if synced {
-            tags = refresh_tags(tags, gist, &syncing);
+            tags = refresh_tags(tags, gist, &syncing, self.tag_case);
         }
         let timestamp = syncing
             .first()
@@ -229,7 +239,12 @@ fn title_is_tool_generated(title: &str, note: &str, gist: &GitHubGist) -> bool {
 
 /// Refresh a synced gist's language and owner tags under each of `configs`, keeping its
 /// other tags and ensuring each config's `gist_tags`, as the repo pass does for a star.
-fn refresh_tags(existing: Tags, gist: &GitHubGist, configs: &[&GistConfig]) -> Tags {
+fn refresh_tags(
+    existing: Tags,
+    gist: &GitHubGist,
+    configs: &[&GistConfig],
+    tag_case: TagCase,
+) -> Tags {
     let prefixes: Vec<&str> = configs
         .iter()
         .flat_map(|cfg| [cfg.lang_prefix.as_str(), cfg.author_prefix.as_str()])
@@ -240,7 +255,7 @@ fn refresh_tags(existing: Tags, gist: &GitHubGist, configs: &[&GistConfig]) -> T
         tags.push_all(&gist.derived_tags(cfg));
         tags.to_vec()
     });
-    retag(existing, &prefixes, additions)
+    retag(existing, &prefixes, additions, tag_case)
 }
 
 #[cfg(test)]

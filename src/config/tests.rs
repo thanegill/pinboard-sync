@@ -134,7 +134,7 @@ fn secret_under_a_non_string_key_is_not_quoted_back() {
     assert_error_hides(
         "[[pinboard]]\nrate_limit_secs = \"user:SECRET321\"\n",
         "SECRET321",
-        "line 2, column 19: invalid type: string, expected u64",
+        "line 2, column 19: invalid type: string, expected u64; in `pinboard.rate_limit_secs`",
     );
     assert_error_hides(
         "[[reddit]]\ntoread = \"reddit_session=SECRET654, expected x\"\n",
@@ -146,6 +146,51 @@ fn secret_under_a_non_string_key_is_not_quoted_back() {
         "`5`",
         "invalid type: integer, expected a string",
     );
+}
+
+#[test]
+fn a_word_a_setting_does_not_take_is_not_quoted_back() {
+    const LINKDING: &str = "[[linkding]]\nurl = \"https://links.example.com\"\n";
+    for (key, wanted) in [
+        (
+            "note_field",
+            "expected `notes` or `description`; in `linkding.note_field`",
+        ),
+        (
+            "quote_style",
+            "expected `markdown` or `html`; in `linkding.quote_style`",
+        ),
+        (
+            "import.note_field",
+            "expected one of `notes`, `description`, `both`; in `linkding.import.note_field`",
+        ),
+        (
+            "import.date",
+            "expected `keep` or `now`; in `linkding.import.date`",
+        ),
+    ] {
+        for value in ["SECRET", "SECRET`, expected `x", "SECRET\\nSECRET"] {
+            assert_error_hides(
+                &format!("{LINKDING}{key} = \"{value}\"\n"),
+                "SECRET",
+                &format!(": unknown variant, {wanted}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn an_old_name_in_rename_tags_is_no_part_of_the_key_shown() {
+    for name in ["SECRET", "\"SECRET.x\"", "\"a`b.SECRET\"", "\"a\\nSECRET\""] {
+        assert_error_hides(
+            &format!(
+                "[[linkding]]\nurl = \"https://links.example.com\"\n\
+                 import.rename_tags = {{ {name} = 5 }}\n"
+            ),
+            "SECRET",
+            ": invalid type: integer, expected a string; in `linkding.import.rename_tags`",
+        );
+    }
 }
 
 #[test]
@@ -231,6 +276,20 @@ fn a_blank_backup_directory_is_rejected() {
     for blank in ["", " ", "\t\n"] {
         let text = format!("[backup]\ndirectory = {blank:?}\n");
         assert_error_hides(&text, "SECRET", "backup.directory must not be empty");
+    }
+}
+
+/// HackerNews favorites are public, so no hook could ever run for them.
+#[test]
+fn an_auth_failure_hook_is_refused_for_hackernews_alone() {
+    let hook = "on_auth_failure = \"notify SECRET\"\n";
+    assert_error_hides(
+        &format!("[defaults.hackernews]\n{hook}"),
+        "SECRET",
+        "`defaults.hackernews.on_auth_failure` would never run",
+    );
+    for source in ["reddit", "github"] {
+        Config::parse(&format!("[defaults.{source}]\n{hook}")).unwrap();
     }
 }
 
@@ -404,7 +463,7 @@ fn spanless_toml_error_still_drops_the_value() {
         "invalid type: string \"SECRET987\", expected usize",
     );
     assert_eq!(
-        describe_toml_error(&error, ""),
+        describe_toml_error(error, ""),
         "invalid type: string, expected usize"
     );
 }
@@ -1263,9 +1322,51 @@ fn a_linkding_name_that_takes_the_archived_file_of_another_is_refused() {
             .expect_err("one file for two entries")
             .to_string();
         assert!(
-            error.contains("would both back up as `linkding-"),
+            error.contains("'s archived bookmarks and linkding["),
             "{error}"
         );
+    }
+}
+
+/// A GitHub account's gists have a file of their own too, whether or not it syncs them.
+#[test]
+fn a_github_name_that_takes_the_gists_file_of_another_is_refused() {
+    let parse = |accounts: [&str; 2]| {
+        let [first, second] = accounts.map(|account| format!("[[github]]\n{account}\n"));
+        Config::parse(&format!("{first}{second}"))
+    };
+    for (accounts, clash) in [
+        (
+            ["name = \"SECRET\"", "name = \"SECRET-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["name = \"SECRET-gists\"", "name = \"SECRET\""],
+            "github[1]'s starred gists and github[0] would",
+        ),
+        (
+            ["name = \"Secret.a\"", "name = \"secret/a Gists!\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["", "name = \"default-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+        (
+            ["name = \"a\"\ngists = false", "name = \"a-gists\""],
+            "github[0]'s starred gists and github[1] would",
+        ),
+    ] {
+        let error = parse(accounts).expect_err("one file for two").to_string();
+        assert!(error.starts_with(&format!("config: {clash}")), "{error}");
+        assert!(!error.to_lowercase().contains("secret"), "{error}");
+    }
+    for accounts in [
+        ["name = \"a\"", "name = \"b-gists\""],
+        ["name = \"a\"", "name = \"agists\""],
+        ["name = \"gists\"", ""],
+    ] {
+        parse(accounts).unwrap_or_else(|e| panic!("{accounts:?}: {e:#}"));
     }
 }
 
@@ -1303,7 +1404,12 @@ fn an_import_mapping_is_checked_with_the_config() {
     .unwrap();
     for (import, defaults, wanted) in [
         ("url = \"x\"", "", "unknown field `url`"),
-        ("public = \"yes\"", "", "unknown variant `yes`"),
+        (
+            "public = \"yes\"",
+            "",
+            "unknown variant, expected one of `keep`, `never`, `always`; in \
+             `linkding.import.public`",
+        ),
         (
             "drop_tags = [\"a\"]",
             "add_tags = [\"A\"]",
@@ -1314,8 +1420,7 @@ fn an_import_mapping_is_checked_with_the_config() {
         let error = parse(import, defaults).unwrap_err().to_string();
         assert!(error.contains(wanted), "{error}");
     }
-    let error = "config: `defaults.linkding.import`: the new tag `a,b` in `add_tags` must not \
-                 contain a comma";
+    let error = "config: `defaults.linkding.import`: `add_tags[0]` must not contain a comma";
     for entries in ["", "[[linkding]]\nurl = \"https://links.example.com\"\n"] {
         let defaults = "[defaults.linkding]\nimport = { add_tags = [\"a,b\"] }\n";
         let parsed = Config::parse(&format!("{entries}{defaults}"));

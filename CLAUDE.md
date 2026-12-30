@@ -103,6 +103,10 @@ those reads, so that every try makes it.
 What a merge doesn't carry is checked up front by `BookmarkStore::absorb_objection`, so a
 dry run shows it: a field `Bookmark` drops that a user can fill in belongs there.
 
+**A tag of the tool's own is looked for by `BookmarkStore::tag_case`**, never with `==`,
+`Tags::has` or `starts_with`: linkding ignores case and keeps the spelling it was given
+first, and Pinboard takes two spellings for two tags.
+
 **A note is converted only when it is what the source says today** (`CleanupPass::own_note`),
 in whichever style or field. A field is cleared only when its text is stored whole in the
 other in the same PATCH (`LinkdingClient::cleared_by`), so a new shape of note goes in

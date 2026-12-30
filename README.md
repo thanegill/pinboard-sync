@@ -95,8 +95,9 @@ GitHub 401), on `sync`, `cleanup` and `backup`. It runs via `/bin/sh -c` (or `sh
 `PATH` when there is no `/bin/sh`) with `SAVED_BOOKMARK_SYNC_AUTH_ERROR` and
 `SAVED_BOOKMARK_SYNC_EVENT` set. It resolves `--on-auth-failure` (on `sync` and
 `backup`; `cleanup` has none) or `$SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE`, then the
-account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. It does not run
-for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
+account's `on_auth_failure`, then `[defaults.<source>]`, then `[hooks]`. HackerNews needs
+no login, so neither its accounts nor `[defaults.hackernews]` take the key. The hook does
+not run for a rate limit, which only waiting clears, nor for Reddit's "blocked by network
 security" page, which refuses the request whatever cookie it carries.
 
 ## Usage
@@ -690,6 +691,12 @@ With merging off:
   order of the query, count as the same, so `cleanup` doesn't change one into the other.
   Where the target is held under a rarer spelling, such as `https://example.com:443/`,
   nothing is merged or moved there.
+- **A tag counts whatever its case**, as linkding holds each in one spelling. So a star tagged
+  `GitHub-Star` there is one of `sync github`'s, and keeps that spelling. `cleanup github`
+  refreshes all it would of any other, a note that is only a `<blockquote>` and, with
+  `use_post_date`, the date included. Prefixes match the same way, so your own
+  `Lang:Learning` on a star is replaced like `lang:learning`. On Pinboard only
+  `github-star`, spelled as configured, marks a star.
 - **A tag linkding adds itself**, by the auto-tagging rules in its settings, is left on. When
   all `cleanup` would change is to remove a tag, it asks linkding whether the rules add it,
   and linkding then loads the bookmarked page. After three such questions fail, it leaves
@@ -707,9 +714,12 @@ settings can rewrite what another account's `sync` wrote:
 - **GitHub** uses the settings of the account whose base tag a star carries (the running
   account's when two share one), so accounts sharing `github-star` add their tags to
   each other's stars, and cleanup run as an account whose prefix starts another's
-  (`lang:` and `lang:work:`) drops the other's prefixed tags. Gists behave the same by
-  their `gist_tags` markers. Give each account its own base tag and a first `gist_tags`
-  entry no other account holds (never `github-gist`), or the same tag settings.
+  (`lang:` and `lang:work:`, on linkding whatever their case) drops the other's prefixed
+  tags. On linkding, base tags that differ only in case count as shared, but with both
+  accounts' prefixes, so one account's cleanup can replace a tag under the other's. Gists
+  behave the same by their `gist_tags` markers. Give each account its own base tag and a
+  first `gist_tags` entry no other account holds (never `github-gist`), or the same tag
+  settings.
 - **Reddit** shapes a bookmark with the tags of the account whose `reddit_domain` it is
   on, the running account's when several share a domain, so accounts sharing a domain
   add their tags to each other's bookmarks. Give each account its own `reddit_domain`,
@@ -851,8 +861,9 @@ saved-bookmark-sync --config ./config.toml cleanup --all          # github, redd
 An account's selector is its `name`, else its `username` (Reddit and HackerNews), so
 `username = "alice"` is `sync reddit alice`; a GitHub account needs a `name`. At most
 one account per source may lack a selector, and no two selectors may make the same
-backup filename (`a.b` and `a/b`, `Alice` and `alice`, or `default` and no selector). A
-username from a flag, a variable or a file doesn't count.
+backup filename (`a.b` and `a/b`, `Alice` and `alice`, `default` and no selector, or, for
+GitHub, whose gists get a file of their own, `personal` and `personal-gists`). A username
+from a flag, a variable or a file doesn't count.
 
 **Tags are config-only**; there are no tag flags. Setting `tags` replaces the default
 list, so include the base tag yourself. Setting a prefixed or conditional tag to `""`
@@ -875,14 +886,15 @@ bookmark's date is left alone.
 - `config example` prints the commented template above; it is built into the binary, so
   it always matches the version you run.
 - `config check <file>` validates a config as a run would: unknown keys, bad values,
-  whitespace or commas in tags, a malformed `reddit_domain`, duplicate account names, a
-  secret set two ways and a `*_env` that isn't a variable's name. It opens no `*_file`
-  path and contacts no service; `doctor` does that. An error exits non-zero and names the
-  key, plus the line for a syntax or type error, never the value:
+  whitespace or commas in tags, a malformed `reddit_domain`, account names that are the
+  same or make the same backup file, a secret set two ways and a `*_env` that isn't a
+  variable's name. It opens no `*_file` path and contacts no service; `doctor` does that.
+  An error exits non-zero and names the key, plus the line for a syntax or type error,
+  never the value, except a tag that two keys of `import` contradict each other over:
 
   ```console
   $ saved-bookmark-sync config check saved-bookmark-sync.toml
-  saved-bookmark-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s))
+  saved-bookmark-sync.toml: OK (1 reddit, 0 github, 1 hackernews account(s); 1 pinboard, 0 linkding destination(s))
   $ saved-bookmark-sync config check typo.toml
   ERROR parsing config: line 3, column 1: unknown field `tokn`, expected one of `token`, …
   ```

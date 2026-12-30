@@ -16,6 +16,7 @@ use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, PassOutcome, 
 use crate::htmltext::collapse_whitespace;
 use crate::keys::HackerNewsKeys;
 use crate::source::SourceError;
+use crate::tags::TagCase;
 use crate::timefmt::DateOpts;
 
 /// The `cleanup hackernews` flags that aren't account settings. The default, which
@@ -103,13 +104,15 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
 ) -> PassOutcome {
     // After the item pass: a story it merged onto a tagged article carries the tag, so this
     // pass picks it up and the account settles in one run.
+    let tag_case = store.tag_case();
     let candidates = store.snapshot(|bookmark| {
         HackerNewsItemId::try_from(&bookmark.url).is_err()
-            && bookmark.tags.has(&opts.config.link_tag)
+            && tag_case.has(&bookmark.tags, &opts.config.link_tag)
     });
     let pass = HackerNewsLinkPass {
         client,
         config: &opts.config,
+        tag_case,
     };
     run_pass(store, &candidates, "HN discussion", opts.dates, &pass).await
 }
@@ -242,6 +245,7 @@ impl CleanupPass for HackerNewsNotePass<'_> {
 struct HackerNewsLinkPass<'a> {
     client: &'a AlgoliaClient,
     config: &'a HackerNewsConfig,
+    tag_case: TagCase,
 }
 
 impl CleanupPass for HackerNewsLinkPass<'_> {
@@ -258,7 +262,7 @@ impl CleanupPass for HackerNewsLinkPass<'_> {
         let title = collapse_whitespace(&bookmark.title, " ");
 
         let mut tags = bookmark.tags.clone();
-        tags.retain(|t| *t != self.config.link_tag);
+        tags.retain(|tag| !self.tag_case.is_same(tag, &self.config.link_tag));
         tags.push_all(&self.config.tags);
 
         Ok(Plan::Bookmark(Bookmark {

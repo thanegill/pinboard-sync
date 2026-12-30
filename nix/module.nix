@@ -203,9 +203,9 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          pinboard = [ { public = false; } ];
+          pinboard = [ { token_file = "/run/secrets/pinboard-token"; } ];
           reddit = [
-            { name = "main"; username = "you"; }
+            { name = "main"; username = "you"; cookie_file = "/run/secrets/reddit-cookie"; }
             { enable = false; name = "alt"; username = "other"; }  # kept here, not synced
           ];
           hackernews = [ { username = "you"; } ];

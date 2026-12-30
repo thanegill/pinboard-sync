@@ -18,7 +18,7 @@ use crate::config::own_then_configured;
 use crate::htmltext::{collapse_whitespace, html_to_plain, is_lone_blockquote};
 use crate::keys::url_key;
 use crate::source::SourceError;
-use crate::tags::{prefixed, Tags};
+use crate::tags::{prefixed, TagCase, Tags};
 use crate::timefmt::DateOpts;
 use crate::urls::UrlExt;
 
@@ -60,6 +60,7 @@ pub async fn run<S: BookmarkStore + AccountState>(
         client,
         star_dates,
         star_configs: star_configs(&client.config, configured),
+        tag_case: store.tag_case(),
         html_quotes: html_quotes(&gh_bms),
     };
     let repos = run_pass(store, &gh_bms, "github", dates, &pass)
@@ -86,7 +87,8 @@ fn html_quotes(bookmarks: &[Bookmark]) -> HashSet<Url> {
 }
 
 /// `own`, then each of `configured` with a base tag no earlier one has, so each base tag is
-/// refreshed by one config, the client's own where they share it.
+/// refreshed by one config, the client's own where they share it. Two that differ in case are
+/// two whatever the store: which one is refreshed would else depend on the account that runs.
 fn star_configs(own: &GitHubConfig, configured: &[GitHubConfig]) -> Vec<GitHubConfig> {
     let mut configs: Vec<GitHubConfig> = Vec::new();
     for cfg in own_then_configured(own, configured) {
@@ -106,6 +108,7 @@ struct GitHubCleanupPass<'a> {
     star_dates: HashMap<String, OffsetDateTime>,
     /// One per distinct base tag, from [`star_configs`].
     star_configs: Vec<GitHubConfig>,
+    tag_case: TagCase,
     /// From [`html_quotes`].
     html_quotes: HashSet<Url>,
 }
@@ -125,7 +128,7 @@ impl CleanupPass for GitHubCleanupPass<'_> {
         let syncing: Vec<&GitHubConfig> = self
             .star_configs
             .iter()
-            .filter(|cfg| is_synced_star(bookmark, cfg))
+            .filter(|cfg| is_synced_star(bookmark, cfg, self.tag_case))
             .collect();
         let synced = !syncing.is_empty();
         let lookup = self.client.repo(&root.owner, &root.name).await?;
@@ -150,7 +153,7 @@ impl CleanupPass for GitHubCleanupPass<'_> {
                 title = html_to_plain(&info.full_name);
             }
             if synced {
-                tags = refresh_tags(tags, &info, &syncing);
+                tags = refresh_tags(tags, &info, &syncing, self.tag_case);
             }
             url = Url::parse(&info.html_url).unwrap_or(url); // follows renames/transfers
         }
@@ -220,8 +223,8 @@ fn repo_root(url: &Url) -> Option<RepoName> {
 /// Whether `sync github` wrote this bookmark under `cfg`: it carries that config's
 /// [`base_tag`], so its tags are the tool's, and its title and star date while they still
 /// look the tool's ([`run`]). With the base tags disabled nothing marks a star.
-fn is_synced_star(bookmark: &Bookmark, cfg: &GitHubConfig) -> bool {
-    base_tag(cfg).is_some_and(|base| bookmark.tags.has(base))
+fn is_synced_star(bookmark: &Bookmark, cfg: &GitHubConfig, tag_case: TagCase) -> bool {
+    base_tag(cfg).is_some_and(|base| tag_case.has(&bookmark.tags, base))
 }
 
 /// The tag marking a star synced under `cfg`: its first non-empty `tags` entry.
@@ -236,11 +239,12 @@ fn base_tag(cfg: &GitHubConfig) -> Option<&str> {
 pub const GISTS: &str = "gists";
 
 /// The tags marking what is synced under `cfg`, each with what is known by it.
-pub fn markers(cfg: &GitHubConfig) -> Vec<(String, &'static str)> {
+pub fn markers(cfg: &GitHubConfig, tag_case: TagCase) -> Vec<(String, &'static str)> {
     let star = base_tag(cfg);
-    let mut gists = gists::markers(cfg);
+    let mut gists = gists::markers(cfg, tag_case);
     let stars = star.map(|tag| {
-        let marks_gists = gists.remove(tag) && cfg.gists.enabled;
+        let is_the_stars = |marker: &String| tag_case.is_same(marker, tag);
+        let marks_gists = gists.extract_if(.., is_the_stars).count() > 0 && cfg.gists.enabled;
         let marked = if marks_gists {
             "stars and gists"
         } else {
@@ -319,7 +323,12 @@ fn links_to_repo(text: &str, names: &[RepoName]) -> bool {
 /// The tags with each of `configs`' language and owner tags refreshed and base tags
 /// ensured. Every old prefixed tag goes before any is added, so the order of `configs`
 /// doesn't matter even when one prefix starts another (`lang:`, `lang:work:`).
-fn refresh_tags(existing: Tags, repo: &GitHubRepo, configs: &[&GitHubConfig]) -> Tags {
+fn refresh_tags(
+    existing: Tags,
+    repo: &GitHubRepo,
+    configs: &[&GitHubConfig],
+    tag_case: TagCase,
+) -> Tags {
     let prefixes: Vec<&str> = configs
         .iter()
         .flat_map(|cfg| [cfg.lang_prefix.as_str(), cfg.author_prefix.as_str()])
@@ -330,15 +339,20 @@ fn refresh_tags(existing: Tags, repo: &GitHubRepo, configs: &[&GitHubConfig]) ->
         let owner_tag = prefixed(&cfg.author_prefix, repo.owner());
         cfg.tags.iter().cloned().chain(lang_tag).chain(owner_tag)
     });
-    retag(existing, &prefixes, additions)
+    retag(existing, &prefixes, additions, tag_case)
 }
 
 /// `existing` without tags under `prefixes` (an empty one marks none), plus `additions`.
-fn retag(mut tags: Tags, prefixes: &[&str], additions: impl IntoIterator<Item = String>) -> Tags {
+fn retag(
+    mut tags: Tags,
+    prefixes: &[&str],
+    additions: impl IntoIterator<Item = String>,
+    tag_case: TagCase,
+) -> Tags {
     tags.retain(|tag| {
         !prefixes
             .iter()
-            .any(|prefix| !prefix.is_empty() && tag.starts_with(prefix))
+            .any(|prefix| tag_case.has_prefix(tag, prefix))
     });
     for tag in additions {
         tags.push(&tag);
@@ -369,6 +383,7 @@ mod tests {
             client: &client,
             star_dates: HashMap::new(),
             star_configs: Vec::new(),
+            tag_case: TagCase::Exact,
             html_quotes: HashSet::new(),
         };
         for stored in [
@@ -537,16 +552,34 @@ mod tests {
         };
         assert!(is_synced_star(
             &tagged(&["github-star"]),
-            &cfg(&["github-star"])
+            &cfg(&["github-star"]),
+            TagCase::Exact
         ));
-        assert!(is_synced_star(&tagged(&["star"]), &cfg(&["", "star", "x"])));
-        assert!(!is_synced_star(&tagged(&["x"]), &cfg(&["star", "x"])));
+        assert!(is_synced_star(
+            &tagged(&["star"]),
+            &cfg(&["", "star", "x"]),
+            TagCase::Exact
+        ));
+        assert!(!is_synced_star(
+            &tagged(&["x"]),
+            &cfg(&["star", "x"]),
+            TagCase::Exact
+        ));
         assert!(!is_synced_star(
             &tagged(&["hackernews"]),
-            &cfg(&["github-star"])
+            &cfg(&["github-star"]),
+            TagCase::Exact
         ));
-        assert!(!is_synced_star(&tagged(&["github-star"]), &cfg(&[])));
-        assert!(!is_synced_star(&tagged(&["github-star"]), &cfg(&[""])));
+        assert!(!is_synced_star(
+            &tagged(&["github-star"]),
+            &cfg(&[]),
+            TagCase::Exact
+        ));
+        assert!(!is_synced_star(
+            &tagged(&["github-star"]),
+            &cfg(&[""]),
+            TagCase::Exact
+        ));
     }
 
     #[test]
@@ -577,7 +610,7 @@ mod tests {
         .map(String::from)
         .to_vec();
         let refreshed = |configs: &[&GitHubConfig]| {
-            let mut tags = refresh_tags(existing.clone().into(), &rust, configs);
+            let mut tags = refresh_tags(existing.clone().into(), &rust, configs, TagCase::Exact);
             tags.sort();
             tags
         };

@@ -213,6 +213,8 @@ impl PinboardClient {
     ) -> Result<Self> {
         let http = http
             .user_agent(USER_AGENT)
+            // Followed, a redirect would tell its target the token, in the `Referer`.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building HTTP client")?;
         Ok(Self {
@@ -503,9 +505,16 @@ impl PinboardClient {
         Ok(resp)
     }
 
-    /// The [`redacted_error`] for a non-success response from `endpoint` (no query).
+    /// The [`redacted_error`] for a non-success response from `endpoint` (no query). One for
+    /// a redirect leaves out where it leads and its page, which can both repeat the token.
     async fn status_error(&self, endpoint: &str, resp: reqwest::Response) -> anyhow::Error {
         let status = resp.status();
+        if status.is_redirection() {
+            return anyhow!(
+                "{endpoint} returned {status}, a redirect, which isn't followed, since that \
+                 would give the token away"
+            );
+        }
         let body = resp.text().await.unwrap_or_default();
         redacted_error(
             &format!("{endpoint} returned {status}"),

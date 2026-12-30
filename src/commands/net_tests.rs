@@ -16,6 +16,7 @@ mod imported;
 mod long_tags;
 mod notes;
 mod pinboard_rows;
+mod tag_case;
 
 /// A destination holding `bookmarks` whose writes go to `server`.
 fn destination_at(server: &MockServer, bookmarks: &[Bookmark]) -> OpenDestination {

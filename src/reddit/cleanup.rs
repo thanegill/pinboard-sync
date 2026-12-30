@@ -24,7 +24,7 @@ use crate::reddit::model::{
 use crate::reddit::PostInfo;
 use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, Halt, SourceError, UrlKey};
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
 use crate::urls::{host_matches, UrlExt};
 use url::Url;
@@ -206,12 +206,14 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
         }
 
         let owner = opts.config_for(&new_url);
+        let tag_case = self.store.tag_case();
         let mut tags = normalize_tags(
             &new_url,
             &bookmark.tags,
             &owner.tags,
             &owner.subreddit_prefix,
             &opts.kept_tags(&new_url, owner),
+            tag_case,
         );
         let post = post_fullname(&new_url).and_then(|f| self.info.posts.get(&f));
 
@@ -224,7 +226,10 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
         }
         if let Some(item) = own_fullname(&new_url).and_then(|f| self.info.items.get(&f)) {
             for detail in item.detail_tags(owner) {
-                if !tags.iter().any(|t| t.starts_with(detail.family)) {
+                if !tags
+                    .iter()
+                    .any(|tag| tag_case.has_prefix(tag, detail.family))
+                {
                     tags.push(&detail.tag);
                 }
             }
@@ -553,21 +558,23 @@ fn comment_fullname(url: &Url) -> Option<String> {
 }
 
 /// The tags with the base tags ensured, the `subreddit:<sub>` tag derived from the URL
-/// ([`cased_subreddit`]), and other subreddit forms stripped, except a bare one in `kept`.
-/// An empty base tag or prefix adds nothing, as in sync. Sorted.
+/// ([`cased_subreddit`]), and other subreddit forms stripped, except a bare one in `kept`,
+/// by `tag_case`. An empty base tag or prefix adds nothing, as in sync. Sorted.
 pub fn normalize_tags<'e>(
     url: &Url,
     existing: impl IntoIterator<Item = &'e String>,
     base_tags: &[String],
     prefix: &str,
     kept: &[&str],
+    tag_case: TagCase,
 ) -> Tags {
+    let is_kept = |tag: &str| kept.iter().any(|other| tag_case.is_same(other, tag));
     let mut set: BTreeSet<String> = existing.into_iter().cloned().collect();
     let mut ensured = Tags::default();
     ensured.push_all(base_tags);
     let bare_prefixes = [prefix, prefix.strip_suffix(':').unwrap_or(prefix)];
     for bare_prefix in bare_prefixes {
-        if !kept.contains(&bare_prefix) {
+        if !is_kept(bare_prefix) {
             set.remove(bare_prefix);
         }
     }
@@ -583,7 +590,7 @@ pub fn normalize_tags<'e>(
         ];
         for form in &forms {
             // A base tag named like the subreddit (r/reddit) comes back from `ensured`.
-            if !kept.contains(&form.as_str()) {
+            if !is_kept(form) {
                 set.remove(form);
             }
             set.remove(&format!("{prefix}{form}"));
@@ -740,6 +747,7 @@ mod tests {
             &strings(&["reddit"]),
             "subreddit:",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["reddit", "subreddit:rust"]));
     }
@@ -752,6 +760,7 @@ mod tests {
             &strings(&["reddit"]),
             "subreddit:",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["reddit", "subreddit:news"]));
     }
@@ -764,6 +773,7 @@ mod tests {
             &strings(&["reddit"]),
             "subreddit:",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["reddit", "subreddit:reddit"]));
     }
@@ -776,6 +786,7 @@ mod tests {
             &strings(&["reddit", "rust", "saved"]),
             "subreddit:",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, vec!["reddit", "rust", "saved", "subreddit:rust"]);
     }
@@ -788,6 +799,7 @@ mod tests {
             &[String::new()],
             "subreddit:",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["subreddit:rust"]));
     }
@@ -800,6 +812,7 @@ mod tests {
             &strings(&["reddit"]),
             "",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["reddit"]));
 
@@ -809,6 +822,7 @@ mod tests {
             &strings(&["reddit"]),
             "",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["reddit", "rust"]));
 
@@ -818,8 +832,27 @@ mod tests {
             &strings(&["reddit"]),
             "",
             &["nsfw"],
+            TagCase::Exact,
         );
         assert_eq!(tags, strings(&["nsfw", "reddit"]));
+    }
+
+    #[test]
+    fn normalize_tags_keeps_a_marker_named_like_the_subreddit_by_the_stores_case() {
+        for (tag_case, wanted) in [
+            (TagCase::Exact, &["reddit", "subreddit:nsfw"][..]),
+            (TagCase::Ignored, &["nsfw", "reddit", "subreddit:nsfw"]),
+        ] {
+            let tags = normalize_tags(
+                &url("https://old.reddit.com/r/nsfw/comments/x/"),
+                &strings(&["nsfw"]),
+                &strings(&["reddit"]),
+                "subreddit:",
+                &["NSFW"],
+                tag_case,
+            );
+            assert_eq!(tags, strings(wanted), "{tag_case:?}");
+        }
     }
 
     #[test]

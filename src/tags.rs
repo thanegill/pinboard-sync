@@ -122,6 +122,37 @@ where
     }
 }
 
+/// How a store tells tags apart. A cleanup looks for the tags its own sync writes by this, as
+/// a store that ignores case can hold them in a spelling it was given first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagCase {
+    Exact,
+    Ignored,
+}
+
+impl TagCase {
+    /// What two tags that are one to the store have in common.
+    fn key(self, tag: &str) -> String {
+        match self {
+            Self::Exact => tag.to_owned(),
+            Self::Ignored => tag.to_lowercase(),
+        }
+    }
+
+    pub fn is_same(self, one: &str, other: &str) -> bool {
+        self.key(one) == self.key(other)
+    }
+
+    pub fn has(self, tags: &Tags, tag: &str) -> bool {
+        tags.iter().any(|held| self.is_same(held, tag))
+    }
+
+    /// Whether `tag` starts with `prefix`; none starts with an empty (disabled) one.
+    pub fn has_prefix(self, tag: &str, prefix: &str) -> bool {
+        !prefix.is_empty() && self.key(tag).starts_with(&self.key(prefix))
+    }
+}
+
 /// `prefix + value`, with each internal run of whitespace and commas in `value`
 /// collapsed to `-` (Pinboard tags can't contain either -- the API splits on whitespace,
 /// and its docs forbid commas). `None` if `prefix` is empty or `value` is nothing but
@@ -184,6 +215,22 @@ mod tests {
         // tags can never contain one, so it would diff against storage forever.
         acc.push_all(&strings(&["", "reddit", "rust"]));
         assert_eq!(acc, ["reddit", "rust"]);
+    }
+
+    #[test]
+    fn a_store_that_ignores_case_takes_two_spellings_for_one_tag() {
+        use TagCase::{Exact, Ignored};
+        let held = tags(&["GitHub-Star", "Lang:Rust"]);
+        for (case, is_known) in [(Exact, false), (Ignored, true)] {
+            assert_eq!(case.has(&held, "github-star"), is_known);
+            assert_eq!(case.has_prefix("Lang:Rust", "lang:"), is_known);
+            assert!(case.has(&held, "GitHub-Star"));
+            assert!(case.has_prefix("Lang:Rust", "Lang:"));
+            assert!(!case.has(&held, "github"));
+            assert!(!case.has(&held, ""));
+            assert!(!case.has_prefix("a-lang:rust", "lang:"));
+            assert!(!case.has_prefix("Lang:Rust", ""));
+        }
     }
 
     #[test]

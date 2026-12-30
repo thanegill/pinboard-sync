@@ -82,6 +82,71 @@ async fn posts_all_error_body_does_not_leak_the_token() {
     assert_error_hides_secret(&err, "posts/all", "403 Forbidden");
 }
 
+/// The server a redirect leads to would get the token in the `Referer`, and its answer to a
+/// write would pass for Pinboard's.
+#[tokio::test]
+async fn a_redirect_is_an_error_and_never_followed() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(path("/posts/all"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&elsewhere)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "result_code": "done" })))
+        .with_priority(9)
+        .mount(&elsewhere)
+        .await;
+    for status in [301, 302, 303, 307, 308] {
+        let server = MockServer::start().await;
+        for endpoint in ["posts/add", "posts/delete", "posts/all"] {
+            let target = format!(
+                "{}/{endpoint}?auth_token=user%3A{LEAK_SECRET}",
+                elsewhere.uri()
+            );
+            Mock::given(path(format!("/{endpoint}")))
+                .respond_with(
+                    echoing_error(status, endpoint).insert_header("Location", target.as_str()),
+                )
+                .mount(&server)
+                .await;
+        }
+        let client = leak_client(&server);
+        let (stored, old_url) = (post(), stored_at("https://old.example/").url);
+
+        let (errors, logs) = capturing_logs(async {
+            let moved = client.apply_move(&stored, &old_url).await;
+            assert!(!moved.wrote && moved.deleted.is_empty(), "{moved:?}");
+            let merged = client.apply_update(&stored, Some(&old_url)).await;
+            assert!(!merged.wrote && merged.deleted.is_empty(), "{merged:?}");
+            [
+                ("posts/add", client.add(&stored).await.unwrap_err().into()),
+                ("posts/add", client.update(&stored).await.unwrap_err()),
+                ("posts/add", moved.error.unwrap()),
+                ("posts/add", merged.error.unwrap()),
+                ("posts/delete", client.delete(&old_url).await.unwrap_err()),
+                ("posts/all", client.all().await.unwrap_err()),
+                ("posts/all", client.export_all().await.unwrap_err()),
+            ]
+        })
+        .await;
+
+        for (endpoint, error) in errors {
+            let wanted = format!("{endpoint} returned {status} ");
+            let error = format!("{error:?}");
+            assert!(error.contains(&wanted), "{error}");
+            assert!(
+                error.contains(", a redirect, which isn't followed"),
+                "{error}"
+            );
+            assert!(!error.contains(LEAK_SECRET), "{error}");
+            assert!(!error.contains(&elsewhere.uri()), "{error}");
+        }
+        assert!(!logs.concat().contains(LEAK_SECRET), "{logs:?}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 7);
+    }
+    assert_eq!(elsewhere.received_requests().await.unwrap().len(), 0);
+}
+
 #[tokio::test]
 async fn debug_logged_body_is_whole_escaped_and_has_no_token() {
     let server = MockServer::start().await;

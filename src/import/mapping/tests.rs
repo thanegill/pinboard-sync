@@ -166,16 +166,14 @@ fn what_contradicts_itself_or_cannot_be_stored_is_refused() {
             "drop_tags = [\"b\"]\ntoread_tag = \"b\"",
             "`toread_tag` gives bookmarks the tag `b`",
         ),
-        ("rename_tags = { a = \"b\", A = \"c\" }", "twice"),
+        (
+            "rename_tags = { a = \"b\", A = \"c\" }",
+            "`rename_tags` has one tag twice, as case makes no difference",
+        ),
     ] {
         let error = Mapping::new(&[&table(toml)], NoteField::Notes).unwrap_err();
         assert!(error.to_string().contains(wanted), "{toml}: {error}");
     }
-    let error = Mapping::new(&[&table("drop_tags = [\"a,b\"]")], NoteField::Notes).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "`a,b` in `drop_tags` must not contain a comma"
-    );
     for half in ["a=", "=b"] {
         let given = flags(&["--rename-tag", half]).unwrap();
         let error = Mapping::new(&[&given], NoteField::Notes).unwrap_err();
@@ -190,6 +188,61 @@ fn what_contradicts_itself_or_cannot_be_stored_is_refused() {
     ] {
         flags(wrong).unwrap_err();
     }
+}
+
+/// A secret can be pasted under any of them.
+#[test]
+fn a_name_that_is_no_tag_is_refused_without_being_quoted() {
+    let long = "SECRET".repeat(11);
+    let whitespace = "must not contain whitespace";
+    let comma = "must not contain a comma";
+    let too_long = "must not be over linkding's 64 characters";
+    for (toml, wanted) in [
+        (
+            "drop_tags = [\"\", \"SECRET x\"]",
+            ("`drop_tags[1]`", whitespace),
+        ),
+        (
+            "add_tags = [\"\", \"a\", \"SECRET,x\"]",
+            ("`add_tags[2]`", comma),
+        ),
+        (
+            &format!("add_tags = [\"{long}\"]"),
+            ("`add_tags[0]`", too_long),
+        ),
+        ("toread_tag = \"SECRET,x\"", ("`toread_tag`", comma)),
+        (
+            &format!("toread_tag = \"{long}\""),
+            ("`toread_tag`", too_long),
+        ),
+        (
+            "rename_tags = { \"SECRET x\" = \"a\" }",
+            ("an old name in `rename_tags`", whitespace),
+        ),
+        (
+            "rename_tags = { a = \"SECRET x\" }",
+            ("a new name in `rename_tags`", whitespace),
+        ),
+        (
+            &format!("rename_tags = {{ a = \"{long}\" }}"),
+            ("a new name in `rename_tags`", too_long),
+        ),
+        (
+            "drop_tags = [\"a\"]\nrename_tags = { a = \"SECRET x\" }",
+            ("a new name in `rename_tags`", whitespace),
+        ),
+    ] {
+        let error = Mapping::new(&[&table(toml)], NoteField::Notes).unwrap_err();
+        assert_eq!(error.to_string(), format!("{} {}", wanted.0, wanted.1));
+    }
+    let given = flags(&["--add-tag", "a", "--add-tag", "SECRET x"]).unwrap();
+    let error = Mapping::new(&[&given], NoteField::Notes).unwrap_err();
+    assert_eq!(error.to_string(), format!("`add_tags[1]` {whitespace}"));
+    let error = flags(&["--rename-tag", "SECRET x=a", "--rename-tag", "SECRET x=b"]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "`--rename-tag` is given twice for one tag"
+    );
 }
 
 /// linkding makes several tags of one with a comma, so each is mapped, and each can be private.

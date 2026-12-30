@@ -171,6 +171,9 @@
                     isOurs = { assertion, message }: !assertion && lib.hasPrefix "services.saved-bookmark-sync" message;
                   in
                   toString (lib.count isOurs system.config.assertions);
+                settingsExample = import (
+                  builtins.toFile "settings-example.nix" nixos.options.services.saved-bookmark-sync.settings.example.text
+                );
                 linkdingWithoutToken.linkding = [ { url = "https://links.example.com"; } ];
                 linkdingAlone.linkding = [
                   {
@@ -212,6 +215,7 @@
                     ${renderedConfig}
                   grep -Fx 'cookie_file = "/run/credentials/saved-bookmark-sync.service/reddit-0-cookie_file"' \
                     ${renderedConfig}
+                  [[ ${refusals { settings = settingsExample; }} == 0 ]]
                   [[ ${
                     refusals {
                       cleanup.enable = true;

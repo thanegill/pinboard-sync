@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::bookmark::Bookmark;
 use crate::config::{check_taggable, NoteField, NoteTarget, QuoteStyle};
 use crate::linkding::MAX_TAG_CHARS;
-use crate::tags::Tags;
+use crate::tags::{TagCase, Tags};
 
 /// The `import` table, or the flags.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,7 +89,7 @@ pub struct Mapping {
 }
 
 pub(super) fn is_same_tag(one: &str, other: &str) -> bool {
-    one.to_lowercase() == other.to_lowercase()
+    TagCase::Ignored.is_same(one, other)
 }
 
 /// Error if `tag`, set by `setting`, is one linkding or Pinboard can't have.
@@ -111,10 +111,16 @@ impl Mapping {
         ) -> Option<T> {
             tiers.iter().find_map(|tier| pick(tier)).cloned()
         }
-        let tags = |pick: fn(&ImportSettings) -> Option<&Vec<String>>| {
+        let tags = |setting: &str,
+                    check: fn(&str, &str) -> Result<()>,
+                    pick: fn(&ImportSettings) -> Option<&Vec<String>>|
+         -> Result<Vec<String>> {
             let mut tags = first(tiers, pick).unwrap_or_default();
+            for (index, tag) in tags.iter().enumerate() {
+                check(&format!("`{setting}[{index}]`"), tag)?;
+            }
             tags.retain(|tag| !tag.is_empty());
-            tags
+            Ok(tags)
         };
         let mapping = Self {
             note: first(tiers, |t| t.note_field.as_ref()).unwrap_or_else(|| note_field.into()),
@@ -122,22 +128,26 @@ impl Mapping {
             public: first(tiers, |t| t.public.as_ref()).unwrap_or_default(),
             toread: first(tiers, |t| t.toread.as_ref()).unwrap_or_default(),
             toread_tag: first(tiers, |t| t.toread_tag.as_ref()).filter(|tag| !tag.is_empty()),
-            drop: tags(|t| t.drop_tags.as_ref()),
+            drop: tags("drop_tags", check_taggable, |t| t.drop_tags.as_ref())?,
             rename: first(tiers, |t| t.rename_tags.as_ref()).unwrap_or_default(),
-            add: tags(|t| t.add_tags.as_ref()),
+            add: tags("add_tags", check_new_tag, |t| t.add_tags.as_ref())?,
             date: first(tiers, |t| t.date.as_ref()).unwrap_or_default(),
         };
         mapping.check()?;
         Ok(mapping)
     }
 
+    /// A tag is quoted only once every one is known to be one.
     fn check(&self) -> Result<()> {
-        for tag in &self.drop {
-            check_taggable(&format!("`{tag}` in `drop_tags`"), tag)?;
+        for (old, new) in &self.rename {
+            check_taggable("an old name in `rename_tags`", old)?;
+            check_new_tag("a new name in `rename_tags`", new)?;
+        }
+        if let Some(tag) = &self.toread_tag {
+            check_new_tag("`toread_tag`", tag)?;
         }
         let mut renamed: Vec<&str> = Vec::new();
         for (old, new) in &self.rename {
-            check_taggable(&format!("`{old}` in `rename_tags`"), old)?;
             if old.is_empty() || new.is_empty() {
                 bail!("`rename_tags` must not have an empty name; `drop_tags` removes a tag");
             }
@@ -145,12 +155,11 @@ impl Mapping {
                 bail!("`{old}` is in both `drop_tags` and `rename_tags`");
             }
             if renamed.iter().any(|other| is_same_tag(other, old)) {
-                bail!("`rename_tags` has `{old}` twice, as case makes no difference");
+                bail!("`rename_tags` has one tag twice, as case makes no difference");
             }
             renamed.push(old);
         }
         for (setting, tag) in self.new_tags() {
-            check_new_tag(&format!("the new tag `{tag}` in `{setting}`"), tag)?;
             if self.drops(tag) {
                 bail!("`{setting}` gives bookmarks the tag `{tag}`, which `drop_tags` removes");
             }

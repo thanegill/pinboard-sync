@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+To upgrade from 0.7.0, go through the **Breaking** entries below, run `config check` on the
+new config, and then `doctor`, which reads every account: `config check` doesn't notice one
+with no credential.
+
 ### Added
 
 - Several Pinboard accounts, one `[[pinboard]]` entry each. `sync`, `cleanup`, `backup`
@@ -50,6 +54,11 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** setting one secret both inline and by `*_file` is an error.
 - **Breaking:** the NixOS units don't start if a `*_file` in `settings` is missing. For a
   secret you load with your own `LoadCredential`, give the original file's path instead.
+- **Breaking:** two GitHub accounts named like `personal` and `personal-gists` are a config
+  error: rename one. Both backed up to `raw/github-personal-gists.json`, so one of the two
+  snapshots was lost.
+- **Breaking:** `on_auth_failure` in `[defaults.hackernews]` is a config error: remove it.
+  It never ran, as nothing HackerNews is asked for needs a login.
 - **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
   them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
   the destination or pass `--merge-duplicates`.
@@ -59,6 +68,9 @@ All notable changes to this project are documented here. The format is based on
 - A failed run's last line names the accounts and destinations.
 - An account with no name is `github`, no longer `github[default]`, in the log and in the
   `failed` list of a backup's manifest.
+- `config check`, and the log line for a loaded config, also count the `[[pinboard]]` and
+  `[[linkding]]` entries.
+- A config error about a value names its key as well as its line.
 - `doctor` prints `github[work]`, no longer `github [work]`.
 
 ### Removed
@@ -69,6 +81,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A redirect from Pinboard's API is an error. It was followed, which told the server it led
+  to the token, and that server's answer to a write passed for Pinboard's.
 - `sync` no longer overwrites a bookmark saved by hand while it was running.
 - `sync` no longer loses the bookmarks a failing Pinboard didn't take: it retries a
   failure right after the next success, and after three in a row goes on only if Pinboard

@@ -50,6 +50,9 @@ struct PagedStream {
     query: &'static [(&'static str, &'static str)],
 }
 
+/// The stream starred gists are backed up under, ending their file's name.
+pub const GISTS_STREAM: &str = "gists";
+
 /// `/user/starred`. The star+json media type adds each star's `starred_at`, to date its
 /// bookmark by. The sort is pinned, not left to GitHub's default: the incremental read
 /// depends on newest-starred-first.
@@ -69,7 +72,7 @@ const STARS: PagedStream = PagedStream {
 /// newest-starred-first, as every other stream lists.
 const STARRED_GISTS: PagedStream = PagedStream {
     label: "starred gists",
-    raw_stream: "gists",
+    raw_stream: GISTS_STREAM,
     path: "/gists/starred",
     accept: "application/vnd.github+json",
     query: &[("per_page", PER_PAGE)],

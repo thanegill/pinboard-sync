@@ -993,9 +993,9 @@ each timer as a hardened `DynamicUser`:
     };
     # sync.schedule = "*:0/30";               # sync timer; default every 30 minutes
     cleanup.enable = true;                   # cleanup --all on its own timer…
-    # cleanup.schedule = "weekly";           # …default weekly
+    # cleanup.schedule = "Mon *-*-* 00:20:00";  # …default Mondays at 00:20
     backup.enable = true;                    # backup --all on its own timer…
-    # backup.schedule = "daily";             # …default daily
+    # backup.schedule = "*-*-* 00:10:00";   # …default every day at 00:10
     # backup.directory = "/var/lib/saved-bookmark-sync/backup";  # default location
   };
 }
@@ -1005,6 +1005,16 @@ An account with `enable = false` stays configured but is left out of the runs.
 `backup.directory` must stay under the `StateDirectory` (`/var/lib/saved-bookmark-sync`),
 the only place the `DynamicUser` can write. The snapshot is readable by root only, since
 the state directory is under the 0700 `/var/lib/private`, so fetch it with a root job.
+
+The units run one at a time: one that is due while another runs waits for it, with
+systemd 258 or later. A `systemctl start` of one waits too, and returns when that unit's
+own run is over; `systemctl list-jobs` shows what is waiting. If you set schedules of your
+own, keep them more than five minutes apart: Pinboard lists all bookmarks only once in five
+minutes, and a run that starts sooner waits up to that long. A rebuild doesn't stop a run
+that is going. A unit that hangs holds up the other two. There is no limit by default, as a
+first `cleanup` can take hours; to set one, give the unit a `TimeoutStartSec`, such as
+`systemd.services.saved-bookmark-sync.serviceConfig.TimeoutStartSec = "2h"`. The time it
+waits for another unit doesn't count, but a wait for Pinboard does.
 
 systemd reads each account's `*_file` as root and hands the unit a private copy
 (`LoadCredential`), so a root-only secret works, and its value stays out of the store and

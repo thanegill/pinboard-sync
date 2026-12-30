@@ -77,6 +77,9 @@ with no credential.
 - **Breaking:** the NixOS module refuses `settings.backup.directory`, which it ignored: set
   `backup.directory`. It also refuses `sync` or `cleanup` with no enabled source account,
   whose every run failed, and a `backup.directory` with `..` in it.
+- On NixOS, the timers' default times no longer coincide: `backup` runs daily at 00:10 and
+  `cleanup` on Mondays at 00:20, both at midnight before. With systemd 258 or later, the
+  units also run one at a time, whatever their schedules. A rebuild doesn't stop a run.
 - The NixOS module warns of a source's `*_env` key when `environmentFile` isn't set.
 - Every log line about a destination or a source's account starts with its name, such as
   `pinboard:` or `linkding[home]: github[work]:`.

@@ -272,6 +272,16 @@
                     ${unitFile "saved-bookmark-sync-cleanup.service"}
                   grep -F '"--out" "/var/lib/saved-bookmark-sync/100%%"' \
                     ${unitFile "saved-bookmark-sync-backup.service"}
+                  for unit in ${unitFile "saved-bookmark-sync.service"} \
+                    ${unitFile "saved-bookmark-sync-cleanup.service"} \
+                    ${unitFile "saved-bookmark-sync-backup.service"}; do
+                    grep -Fx 'Slice=system-savedbookmarksync.slice' "$unit"
+                    grep -Fx 'X-RestartIfChanged=false' "$unit"
+                  done
+                  grep -Fx 'ConcurrencySoftMax=1' ${unitFile "system-savedbookmarksync.slice"}
+                  grep -Fx 'OnCalendar=*:0/30' ${unitFile "saved-bookmark-sync.timer"}
+                  grep -Fx 'OnCalendar=*-*-* 00:10:00' ${unitFile "saved-bookmark-sync-backup.timer"}
+                  grep -Fx 'OnCalendar=Mon *-*-* 00:20:00' ${unitFile "saved-bookmark-sync-cleanup.timer"}
                   grep -Fx 'StateDirectory=saved-bookmark-sync' ${unitFile "saved-bookmark-sync-backup.service"}
                   grep -Fx 'EnvironmentFile=/run/secrets/pinboard%%-env' ${unitFile "saved-bookmark-sync.service"}
                   grep -Fx 'LoadCredential=pinboard-0-token_file:/run/secrets/pinboard%%-token' \

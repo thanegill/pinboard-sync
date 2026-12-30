@@ -147,6 +147,10 @@ let
   # Must match the backup unit's `StateDirectory`, its only persistent writable path.
   stateDir = "/var/lib/saved-bookmark-sync";
 
+  # Holds every unit, so that they run one at a time. Its name has no `-` of its own, which
+  # would make it several nested slices.
+  slice = "system-savedbookmarksync";
+
   # A hardened oneshot service `name` and its timer, running `saved-bookmark-sync <args>`.
   # The unit environment holds the config path and the hook, never a credential value.
   # systemd also expands specifiers in `EnvironmentFile=` and `LoadCredential=`, so every
@@ -164,6 +168,8 @@ let
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       startAt = schedule;
+      # A rebuild must not stop a run halfway. The next one has the new settings.
+      restartIfChanged = false;
       environment = {
         SAVED_BOOKMARK_SYNC_CONFIG = toString (tomlFormat.generate "${name}.toml" (settingsFor name));
       }
@@ -172,6 +178,7 @@ let
       };
       serviceConfig = {
         Type = "oneshot";
+        Slice = "${slice}.slice";
         ExecStart = utils.escapeSystemdExecArgs ([ (lib.getExe cfg.package) ] ++ args);
         DynamicUser = true;
         NoNewPrivileges = true;
@@ -197,6 +204,7 @@ let
       }
       // extraServiceConfig;
     };
+  apart = "Keep it more than five minutes from the other timers: Pinboard lists all bookmarks only once in five minutes, and a run that starts sooner waits for that.";
   removedFileOption =
     option: setting:
     lib.mkRemovedOptionModule [ "services" "saved-bookmark-sync" option ]
@@ -275,9 +283,9 @@ in
       enable = lib.mkEnableOption "a second timer running `cleanup` over the configured sources";
       schedule = lib.mkOption {
         type = lib.types.str;
-        default = "weekly";
-        example = "*-*-* 03:00:00";
-        description = "systemd OnCalendar schedule for the cleanup timer.";
+        default = "Mon *-*-* 00:20:00";
+        example = "*-*-* 03:20:00";
+        description = "systemd OnCalendar schedule for the cleanup timer (default: Mondays at 00:20). ${apart}";
       };
     };
 
@@ -285,9 +293,9 @@ in
       enable = lib.mkEnableOption "a timer snapshotting every account to disk";
       schedule = lib.mkOption {
         type = lib.types.str;
-        default = "daily";
-        example = "*-*-* 04:00:00";
-        description = "systemd OnCalendar schedule for the backup timer.";
+        default = "*-*-* 00:10:00";
+        example = "*-*-* 04:10:00";
+        description = "systemd OnCalendar schedule for the backup timer (default: every day at 00:10). ${apart}";
       };
       directory = lib.mkOption {
         type = lib.types.str;
@@ -404,6 +412,12 @@ in
     ];
 
     systemd = {
+      slices.${slice} = {
+        description = "saved-bookmark-sync, one unit at a time";
+        # systemd before 258 warns of the setting and goes on without it.
+        sliceConfig.ConcurrencySoftMax = 1;
+      };
+
       services = {
         # SAVED_BOOKMARK_SYNC_CONFIG supplies `--config`; `--all` covers enabled accounts.
         saved-bookmark-sync = lib.mkIf cfg.sync.enable (

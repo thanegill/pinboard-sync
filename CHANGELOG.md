@@ -190,6 +190,8 @@ with no credential.
   and showed the value, `--help` included.
 - `--help` no longer shows the hook command that the environment sets, which can hold a
   secret.
+- `backup` warns when it can't read the last `manifest.json`. It dropped the other targets'
+  entries with nothing said.
 
 ## [0.7.0] - 2026-11-11
 

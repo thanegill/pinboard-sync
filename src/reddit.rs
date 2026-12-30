@@ -173,14 +173,13 @@ impl RedditSession {
             sink.push(PRIMARY_STREAM, RawKind::Json, &body);
             let listing: RedditListing =
                 serde_json::from_str(&body).context("parsing saved listing response")?;
-            let got = listing.data.children.len();
             if on_page(listing.data.children).is_break() {
                 debug!("saved listing for '{username}': page {page} has nothing new; stopping");
                 break;
             }
 
             match listing.data.after {
-                Some(a) if got > 0 => {
+                Some(a) => {
                     if !visited.insert(a.clone()) {
                         warn!(
                             "saved listing for '{username}': 'after' cursor looped back to \
@@ -190,7 +189,7 @@ impl RedditSession {
                     }
                     after = Some(a);
                 }
-                _ => break,
+                None => break,
             }
         }
 

@@ -24,7 +24,7 @@ pub struct RedditListingPage {
     /// Fullname to pass as `after` for the next page; `null` at the end.
     #[serde(default)]
     pub after: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_lenient_children")]
+    #[serde(deserialize_with = "deserialize_lenient_children")]
     pub children: Vec<RedditListingEntry>,
 }
 

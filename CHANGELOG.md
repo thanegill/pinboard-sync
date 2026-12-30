@@ -109,6 +109,8 @@ with no credential.
   comes back, the backup fails and the last one stays.
 - `sync github` and `backup github` fail when GitHub links to a next page in a way they
   can't read. They took the pages so far for the whole list.
+- `sync reddit` and `backup reddit` read past an empty page of the saved listing that has
+  more after it, and fail on an answer with no listing in it. Both passed for its end.
 - A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
   title, no longer fails every command.
 - `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it

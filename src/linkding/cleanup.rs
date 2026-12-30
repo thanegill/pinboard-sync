@@ -10,7 +10,8 @@
 //!
 //! linkding itself can save a whole bookmark from an old copy. A page copy does so when it
 //! ends, but shows as pending until then, and nothing is merged into its bookmark meanwhile.
-//! A refresh of a bookmark's metadata does too, and shows nowhere.
+//! A refresh of a bookmark's metadata does too, and so does the fetch of its page that ends
+//! another program's add. Neither shows anywhere.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

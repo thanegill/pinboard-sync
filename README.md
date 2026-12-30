@@ -254,14 +254,17 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
   in or not.
 - **Saving pages.** linkding isn't asked to fetch titles, nor to save a copy of each page;
   `page_copies = true` lets it, if its own settings have it on. Its Internet Archive
-  setting can't be held back this way: when on, it applies to every bookmark `sync` adds.
+  setting can't be held back this way: when on, it applies to every bookmark `sync` adds, and
+  to each whose URL `cleanup` changes.
 - **Limits.** A title over 512 characters is cut, and so is a tag over 64, such as one made
   from a long Reddit flair; the log names the tag. A longer one that a bookmark in linkding
   already has stays whole. With a `[[linkding]]` entry, a tag or prefix over 64 in a source's
   own settings is a config error, as `cleanup` knows some bookmarks by those. A bookmark with
   a URL over 2048 can't be stored, nor can one whose address linkding thinks invalid, such as
   a host with an underscore or a bare `http://intranet/x` (its `LD_DISABLE_URL_VALIDATION`
-  turns that off). Each counts as a failed write.
+  turns that off). On PostgreSQL, linkding also fails (500) on some shorter URLs, from about
+  1,000 characters, when the query holds many that it encodes, such as `/`. Each counts as a
+  failed write.
 
 ### Moving from Pinboard to linkding
 
@@ -389,8 +392,9 @@ of a new connection for each.
   [Syncing to linkding](#syncing-to-linkding). Two Pinboard URLs that are one to linkding,
   such as with and without a trailing slash, become one bookmark: the older is imported and
   the other named, which doesn't fail the run. An entry whose URL can't be read is named too,
-  and counts as failed. A dry run finds all of these but an address linkding itself thinks
-  invalid.
+  and counts as failed. A dry run finds all of these but two: an address linkding itself
+  thinks invalid, which every `javascript:`, `mailto:` and `file:` bookmark is, and one too
+  long for the index of linkding's PostgreSQL, which answers 500.
 - **URLs** are written as a browser spells them: with a `/` after a bare host, without `:443`
   or `:80` where that is the default, and with a host in another alphabet as `xn--…`.
 - **A tag over 64 characters** is cut to its first 64, and the log names it and the bookmark,

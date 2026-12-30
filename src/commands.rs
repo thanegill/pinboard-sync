@@ -276,6 +276,9 @@ async fn back_up(
 ) -> Result<()> {
     backup::check_stem_collisions(jobs.iter().map(|job| job.stem.as_str()))?;
     backup::check_backup_dir(dir)?;
+    if !mode.is_dry_run() {
+        backup::start_run(dir)?;
+    }
 
     let mut run = AllRun::default();
     let mut entries = Vec::new();

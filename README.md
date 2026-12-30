@@ -800,10 +800,11 @@ notes Pinboard stores cut.
   backup tool (git, borg, Time Machine) at the directory for that. Files are written
   atomically at mode 0600, and a body that doesn't parse never overwrites a good file.
   Run one backup at a time per directory.
-- `manifest.json` is written last. If a target fails it has `complete: false` and lists
-  the `failed` targets. Each file's entry has its own `generated_at` and counts `items`,
-  or `pages` for page envelopes. A narrowed run such as `backup pinboard` updates only
-  its own entries. A file that isn't a trustworthy snapshot gets an `unusable` reason.
+- `manifest.json` is written last, and has `complete: false` while a run is going, so a
+  killed one leaves it so. If a target fails it stays false and lists the `failed`
+  targets. Each file's entry has its own `generated_at` and counts `items`, or `pages`
+  for page envelopes. A narrowed run such as `backup pinboard` updates only its own
+  entries. A file that isn't a trustworthy snapshot gets an `unusable` reason.
 - Each source stops at a page cap against runaway paging. Hitting it fails the target
   rather than overwriting a full snapshot with part of one.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an

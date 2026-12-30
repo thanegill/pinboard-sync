@@ -446,7 +446,7 @@ pub fn probe_writable(dir: &Path) -> Result<DirProbe> {
 }
 
 fn probe_file_in(dir: &Path) -> Result<()> {
-    let (tmp, _file) = create_backup_tmp(dir, "doctor")?;
+    let (tmp, _file) = create_backup_tmp(dir, "probe")?;
     std::fs::remove_file(&tmp).with_context(|| format!("removing the probe file {}", tmp.display()))
 }
 
@@ -557,6 +557,64 @@ fn normalized_path(stem: &str) -> String {
     format!("normalized/{stem}.json")
 }
 
+/// `manifest.json`, a snapshot directory's description of itself.
+#[derive(Serialize, serde::Deserialize)]
+struct Manifest {
+    generated_at: String,
+    version: String,
+    /// Whether the last run finished every target it attempted, and nothing about the rest:
+    /// each entry's `generated_at` tells that. False from [`start_run`] on.
+    complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<String>,
+    files: Vec<ManifestEntry>,
+}
+
+impl Manifest {
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("manifest.json")
+    }
+
+    fn write(&self, dir: &Path) -> Result<()> {
+        let body = serde_json::to_string_pretty(self).context("serializing backup manifest")?;
+        // A first run whose every target failed created no `dir`, and ENOENT would hide why.
+        create_private_dir(dir)?;
+        write_atomically(&Self::path(dir), &body)
+    }
+}
+
+/// The last run's manifest, or `None` when there is none to read. One that can't be parsed
+/// is an error.
+fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
+    let path = Manifest::path(dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("{} exists but could not be parsed", path.display()))
+}
+
+/// Prepare `dir` for a run that writes, before its first fetch: check that it takes files,
+/// and take back the last manifest's `complete`, which a run that is killed or finds the
+/// disk full would leave vouching for a mix of two runs' files.
+pub fn start_run(dir: &Path) -> Result<()> {
+    create_private_dir(dir)?;
+    probe_file_in(dir)?;
+    // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
+    let path = Manifest::path(dir);
+    let Some(mut manifest) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
+    else {
+        return Ok(());
+    };
+    manifest.insert("complete".to_owned(), Value::Bool(false));
+    manifest.remove("failed");
+    let body = serde_json::to_string_pretty(&manifest).context("serializing backup manifest")?;
+    write_atomically(&path, &body)
+}
+
 /// Write the run's manifest, last, so a reader can tell a complete snapshot from a failed
 /// run's. Each file is atomic but the run is not: one whose third target fails mixes its
 /// files with the last run's. `failed` names the failed targets and `complete` is false, so
@@ -571,36 +629,18 @@ pub fn write_manifest(
     failed: &[String],
     generated_at: &str,
 ) -> Result<()> {
-    #[derive(Serialize, serde::Deserialize)]
-    struct Manifest {
-        generated_at: String,
-        version: String,
-        /// Whether this run finished every target it attempted, and nothing about the rest:
-        /// each entry's `generated_at` tells that.
-        complete: bool,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        failed: Vec<String>,
-        files: Vec<ManifestEntry>,
-    }
-
     // Merged, not replaced: a narrowed run (`backup pinboard`) would otherwise leave the
     // other targets' files undescribed.
-    let path = dir.join("manifest.json");
-    let mut files: Vec<ManifestEntry> = std::fs::read_to_string(&path).map_or_else(
-        |_| Vec::new(),
-        |text| match serde_json::from_str::<Manifest>(&text) {
-            Ok(m) => m.files,
-            // Never silent: this undoes the merge.
-            Err(e) => {
-                warn!(
-                    "{} exists but could not be parsed ({e}); its entries are being \
-                     dropped and the manifest rebuilt from this run only",
-                    path.display()
-                );
-                Vec::new()
-            }
-        },
-    );
+    let mut files = match read_manifest(dir) {
+        Ok(manifest) => manifest.map(|m| m.files).unwrap_or_default(),
+        // Never silent: this undoes the merge.
+        Err(e) => {
+            warn!(
+                "{e:#}; its entries are being dropped and the manifest rebuilt from this run only"
+            );
+            Vec::new()
+        }
+    };
     files.retain(|f| !removed.contains(&f.path));
     for entry in entries {
         let mut entry = entry.clone();
@@ -615,17 +655,14 @@ pub fn write_manifest(
     files.retain(|f| dir.join(&f.path).try_exists().unwrap_or(true));
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let body = serde_json::to_string_pretty(&Manifest {
+    Manifest {
         generated_at: generated_at.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         complete: failed.is_empty(),
         failed: failed.to_vec(),
         files,
-    })
-    .context("serializing backup manifest")?;
-    // A first run whose every target failed created no `dir`, and ENOENT would hide why.
-    create_private_dir(dir)?;
-    write_atomically(&path, &body)
+    }
+    .write(dir)
 }
 
 /// The absolute path each file is written to.

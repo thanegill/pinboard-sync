@@ -155,6 +155,8 @@ with no credential.
   `item?id=42#101`. It moved the bookmark to the story's article.
 - `doctor` fails for a backup directory that is something else, such as a file, or that
   `backup` couldn't create.
+- A `backup` that is killed, or finds the disk full, no longer leaves a manifest saying the
+  snapshot is complete: `complete` is false from the start of a run until its end.
 
 ## [0.7.0] - 2026-11-11
 

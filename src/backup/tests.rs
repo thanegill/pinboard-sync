@@ -287,6 +287,59 @@ fn a_partial_run_is_marked_incomplete_in_the_manifest() {
     assert_eq!(partial["failed"][0], "github[work]");
 }
 
+fn manifest_in(dir: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_run_that_never_ends_leaves_the_manifest_incomplete() {
+    let scratch = scratch_dir("backup-start-run");
+    let dir = scratch.path().join("new");
+
+    start_run(&dir).unwrap();
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a first run has no claim to take back"
+    );
+
+    touch(&dir, "raw/pinboard.json");
+    let entry = ManifestEntry {
+        path: "raw/pinboard.json".into(),
+        items: Some(3),
+        pages: None,
+        bytes: 2,
+        generated_at: String::new(),
+        unusable: None,
+    };
+    write_manifest(&dir, &[entry], &[], &[], "2026-08-01T00:00:00Z").unwrap();
+    assert_eq!(manifest_in(&dir)["complete"], true);
+
+    start_run(&dir).unwrap();
+    let interrupted = manifest_in(&dir);
+    assert_eq!(interrupted["complete"], false);
+    assert_eq!(interrupted["generated_at"], "2026-08-01T00:00:00Z");
+    assert_eq!(interrupted["files"][0]["items"], 3, "the entries stay");
+}
+
+#[test]
+fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
+    let scratch = scratch_dir("backup-start-corrupt");
+    std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();
+    start_run(scratch.path()).unwrap();
+}
+
+#[test]
+fn a_run_takes_back_the_claim_of_a_manifest_with_a_malformed_entry() {
+    let scratch = scratch_dir("backup-start-malformed");
+    let dir = scratch.path();
+    let malformed = r#"{"complete": true, "failed": ["x"], "files": [{"path": 7}]}"#;
+    std::fs::write(dir.join("manifest.json"), malformed).unwrap();
+    start_run(dir).unwrap();
+    let expected = serde_json::json!({ "complete": false, "files": [{ "path": 7 }] });
+    assert_eq!(manifest_in(dir), expected);
+}
+
 fn json_file(path: &str, body: &str) -> BackupFile {
     BackupFile {
         path: path.into(),

@@ -398,6 +398,87 @@ pub fn cased_subreddit(subreddit: &str) -> String {
     }
 }
 
+/// The post id, then for a comment its own, in a permalink on any Reddit host or
+/// mirror, lowercased: `/comments/<post>[/<title>[/<comment>]]`, by itself or in a
+/// subreddit or a user's profile (`/r/<sub>`, `/u/<name>` or `/user/<name>`), or
+/// `redd.it/<post>`. Empty segments before `comments` are skipped, but not one right
+/// after it, and the title may be empty (`/comments/<post>//<comment>/`), so one counts
+/// there. Judges no host but `redd.it`.
+pub fn permalink_ids(url: &Url) -> Option<(String, Option<String>)> {
+    let id = |segment: &str| {
+        let id: String = segment
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        (!id.is_empty()).then(|| id.to_ascii_lowercase())
+    };
+    let mut segments = url.path().split('/');
+    let mut next_name = || segments.find(|segment| !segment.is_empty());
+    let first = next_name()?;
+    if is_short_link(url) {
+        let post = id(first)?;
+        return next_name().is_none().then_some((post, None));
+    }
+    let is_subreddit = first.eq_ignore_ascii_case("r");
+    let is_within =
+        is_subreddit || first.eq_ignore_ascii_case("u") || first.eq_ignore_ascii_case("user");
+    let comments = if is_within {
+        next_name()?;
+        next_name()?
+    } else {
+        first
+    };
+    if !comments.eq_ignore_ascii_case("comments") {
+        return None;
+    }
+    let post = id(segments.next()?)?;
+    let title = segments.next().unwrap_or_default();
+    let comment = segments.find(|segment| !segment.is_empty());
+    // A subreddit's gilded comments, a listing.
+    if is_subreddit && post == "gilded" && title.is_empty() && comment.is_none() {
+        return None;
+    }
+    Some((post, comment.and_then(id)))
+}
+
+/// The subdomains of reddit.com that serve the forum, besides the languages'.
+const FORUM_SUBDOMAINS: [&str; 11] = [
+    "www", "old", "new", "np", "sh", "m", "i", "amp", "pay", "simple", "ssl",
+];
+
+/// Whether `url` is on reddit.com's forum: the domain itself, a [`FORUM_SUBDOMAINS`] one or a
+/// language's (`de`, `pt-br`), or a post on any other, as Reddit once redirected
+/// `rust.reddit.com`. Its other sites, such as `developers.reddit.com`, have pages the
+/// forum's hosts don't.
+pub fn is_forum_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host == "reddit.com" {
+        return true;
+    }
+    let Some(subdomain) = host.strip_suffix(".reddit.com") else {
+        return false;
+    };
+    FORUM_SUBDOMAINS.contains(&subdomain)
+        || is_language_subdomain(subdomain)
+        || permalink_ids(url).is_some()
+}
+
+/// Whether `subdomain` is a language code, such as `de` or `pt-br`.
+fn is_language_subdomain(subdomain: &str) -> bool {
+    let is_code = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic());
+    match subdomain.split_once('-') {
+        Some((language, region)) => is_code(language) && is_code(region),
+        None => is_code(subdomain),
+    }
+}
+
+/// Whether `url` is on Reddit's link shortener, whose paths are post ids.
+pub fn is_short_link(url: &Url) -> bool {
+    url.host_str() == Some("redd.it")
+}
+
 /// `url` with every `over18/?dest=` interstitial unwrapped, as `cleanup reddit` moves it
 /// and as [`RedditKeys`] and `HackerNewsKeys` key it.
 pub fn unwrap_over18(url: &Url) -> Url {

@@ -516,6 +516,18 @@ async fn a_story_linking_the_bare_reddit_root_is_not_re_added_after_cleanup_redd
     .await;
 }
 
+#[tokio::test]
+async fn a_story_linking_a_reddit_post_is_not_added_beside_another_link_to_it() {
+    let client = HackerNewsClient::new("u".into(), HackerNewsConfig::default()).unwrap();
+    let drafts = [client.story_draft("https://www.reddit.com/r/rust/comments/abc/title/")];
+    let short = [crate::test_support::stored_at("https://redd.it/abc")];
+    assert_eq!(client.sync_once(&drafts, &short).await, short);
+    let comment = [crate::test_support::stored_at(
+        "https://www.reddit.com/r/rust/comments/abc/title/def/",
+    )];
+    assert_eq!(client.sync_once(&drafts, &comment).await.len(), 2);
+}
+
 /// Favorited stories of one site whose articles differ only in the query, as on a mailing
 /// list's archive, are each saved once.
 #[tokio::test]

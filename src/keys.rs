@@ -10,9 +10,9 @@ use crate::domains::page_suffix;
 use crate::github::gists::{gist_root_id, GIST_HOST};
 use crate::github::repo_path;
 use crate::hackernews::{links_within_page, HackerNewsItemId};
-use crate::reddit::model::unwrap_over18;
+use crate::reddit::model::{is_forum_url, is_short_link, permalink_ids, unwrap_over18};
 use crate::source::{DedupKey, UrlKey};
-use crate::urls::{host_matches, UrlExt};
+use crate::urls::UrlExt;
 
 /// A host+path key: no scheme, query or fragment, the path lowercased without its trailing
 /// slash (`https://GitHub.com/Owner/Repo/?tab=x` -> `github.com/owner/repo`), for a site
@@ -115,11 +115,16 @@ impl UrlKey for GitHubKeys {
     }
 }
 
-/// Reddit's key: the lowercased path without its trailing slash, so a post keys the same on
-/// any Reddit host, or `None` off Reddit and for the bare root. A Reddit host is
-/// reddit.com, a subdomain, or one of `domains`, the accounts' `reddit_domain`s: sync
-/// writes to a mirror outside reddit.com too. An `over18` interstitial keys as its `dest`,
-/// as `cleanup reddit` unwraps it.
+/// Reddit's key: a post's or comment's [ids](permalink_ids), whatever title its
+/// permalink has and whichever Reddit host it is on, `redd.it` too. Any other page keys
+/// by its [path](RedditKeys::path_key) and what of the rest [names the
+/// page](page_suffix), such as a search's `?q=`. `None` off Reddit and for the bare
+/// root.
+///
+/// A Reddit URL is one of [the forum](is_forum_url), not of Reddit's other sites, whose
+/// pages `cleanup reddit` leaves where they are, or one on `domains`, the accounts'
+/// `reddit_domain`s: sync writes to a mirror outside reddit.com too. An `over18`
+/// interstitial keys as its `dest`, as `cleanup reddit` unwraps it.
 #[derive(Debug, Clone, Default)]
 pub struct RedditKeys {
     domains: Vec<String>,
@@ -133,24 +138,46 @@ impl RedditKeys {
     }
 
     fn is_reddit_host(&self, url: &Url) -> bool {
-        url.host_str().is_some_and(|host| {
-            host_matches(host, "reddit.com")
-                || self
-                    .domains
+        is_forum_url(url)
+            || url.host_str().is_some_and(|host| {
+                self.domains
                     .iter()
                     .any(|domain| host.eq_ignore_ascii_case(domain))
-        })
+            })
+    }
+
+    /// The path `url` has on any Reddit host, without its trailing slash and lowercased
+    /// but for the id of a share link (`/r/<sub>/s/<id>`), which goes by its case: how
+    /// `cleanup reddit` compares two URLs. It tells apart two spellings of one post,
+    /// which [`Self::dedup_key`] doesn't, as moving a bookmark to another host only
+    /// helps where the copies then meet on one URL.
+    pub fn path_key(&self, url: &Url) -> Option<String> {
+        let url = &unwrap_over18(url);
+        if !self.is_reddit_host(url) {
+            return None;
+        }
+        let path = url.path().trim_end_matches('/');
+        let lowercase = path.to_ascii_lowercase();
+        let names: Vec<&str> = lowercase.split('/').filter(|s| !s.is_empty()).collect();
+        if let ["r" | "u" | "user", _, "s", id] = names[..] {
+            let (before_id, share_id) = path.split_at(path.len() - id.len());
+            return Some(format!("{}{share_id}", before_id.to_ascii_lowercase()));
+        }
+        (!path.is_empty()).then_some(lowercase)
     }
 }
 
 impl UrlKey for RedditKeys {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey> {
         let url = &unwrap_over18(url);
-        if !self.is_reddit_host(url) {
-            return None;
+        let permalink =
+            permalink_ids(url).filter(|_| self.is_reddit_host(url) || is_short_link(url));
+        if let Some((post, comment)) = permalink {
+            let comment = comment.map_or_else(String::new, |comment| format!("/{comment}"));
+            return Some(format!("/comments/{post}{comment}").into());
         }
-        let key = url.path().trim_end_matches('/').to_ascii_lowercase();
-        (!key.is_empty()).then(|| key.into())
+        let path = self.path_key(url)?;
+        Some(format!("{path}{}", page_suffix(url)).into())
     }
 }
 
@@ -189,9 +216,11 @@ impl UrlKey for HackerNewsKeys {
                 |place| format!("{}#{place}", id.dedup_key().as_str()).into(),
             ));
         }
+        if let Some(key) = self.reddit.dedup_key(url) {
+            return Some(key);
+        }
         if self.reddit.is_reddit_host(url) {
-            let key = self.reddit.dedup_key(url);
-            return Some(key.unwrap_or_else(|| "/".into()));
+            return Some("/".into());
         }
         self.github
             .dedup_key(url)
@@ -245,6 +274,11 @@ mod tests {
             (
                 "https://github.com/topics/rust?l=go",
                 "https://github.com/Topics/rust?l=zig",
+            ),
+            ("https://developers.reddit.com/", "https://www.reddit.com/"),
+            (
+                "https://developers.reddit.com/docs",
+                "https://www.reddit.com/docs",
             ),
             ("http://example.com:8080/", "http://example.com:9090/"),
             ("http://example.com:8080/", "http://example.com/"),
@@ -509,7 +543,7 @@ mod tests {
     #[test]
     fn reddit_keys_treat_the_configured_domain_as_reddit() {
         let mirror = |raw: &str| RedditKeys::new(["redlib.example.org"]).dedup_key(&url(raw));
-        let want = Some(DedupKey::from("/r/rust/comments/abc/title"));
+        let want = Some(DedupKey::from("/comments/abc"));
         assert_eq!(
             mirror("https://redlib.example.org/r/rust/comments/abc/title/"),
             want
@@ -538,7 +572,7 @@ mod tests {
 
     #[test]
     fn reddit_keys_match_across_subdomains_and_query_and_trailing_slash() {
-        let want = "/r/rust/comments/abc/title";
+        let want = "/comments/abc";
         // The same post bookmarked under any host / case / query / no trailing slash.
         for url in [
             "https://old.reddit.com/r/rust/comments/abc/title/",
@@ -551,6 +585,92 @@ mod tests {
     }
 
     #[test]
+    fn reddit_keys_a_post_or_comment_by_its_ids_however_it_is_linked() {
+        for link in [
+            "https://www.reddit.com/comments/abc",
+            "https://www.reddit.com/r/rust/comments/ABC/",
+            "https://www.reddit.com/r/rust/comments/abc/renamed/?context=3#x",
+            "https://www.reddit.com/user/alice/comments/abc/title/",
+            "https://www.reddit.com/r/comments/comments/abc/title/",
+            "https://www.reddit.com/r/user/comments/abc/title/",
+            "https://www.reddit.com/user/user/comments/abc/title/",
+            "https://www.reddit.com/u/r/comments/abc/title/",
+            "https://www.reddit.com//r/rust/comments/abc/t/",
+            "https://www.reddit.com/R/Rust/COMMENTS/Abc/",
+            "https://rust.reddit.com/comments/abc/title/",
+            "https://old.reddit.com/r/rust/comments/abc/title/.json",
+            "https://redd.it/abc",
+        ] {
+            assert_eq!(key(link).as_deref(), Some("/comments/abc"), "{link}");
+        }
+        for link in [
+            "https://www.reddit.com/r/rust/comments/abc/title/def/",
+            "https://www.reddit.com/r/rust/comments/abc/comment/def/?context=3",
+            "https://www.reddit.com/comments/abc//def",
+            "https://www.reddit.com/r/user/comments/abc/comments/def/",
+            "https://old.reddit.com/r/rust/comments/abc/title/def.json",
+        ] {
+            assert_eq!(key(link).as_deref(), Some("/comments/abc/def"), "{link}");
+        }
+    }
+
+    #[test]
+    fn reddit_keys_a_page_that_is_no_post_by_its_path_and_query() {
+        for (page, want) in [
+            ("https://www.reddit.com/r/Rust/", "/r/rust"),
+            ("https://www.reddit.com/r/comments/", "/r/comments"),
+            (
+                "https://www.reddit.com/r/rust/wiki/comments/foo",
+                "/r/rust/wiki/comments/foo",
+            ),
+            (
+                "https://www.reddit.com/info/2hjz/comments/c2hkb",
+                "/info/2hjz/comments/c2hkb",
+            ),
+            (
+                "https://www.reddit.com/r/rust/comments/gilded/",
+                "/r/rust/comments/gilded",
+            ),
+            (
+                "https://www.reddit.com/user/alice/comments/?sort=top",
+                "/user/alice/comments?sort=top",
+            ),
+            (
+                "https://www.reddit.com/r/rust/search?q=async&utm_source=x",
+                "/r/rust/search?q=async",
+            ),
+        ] {
+            assert_eq!(key(page).as_deref(), Some(want), "{page}");
+        }
+        for elsewhere in [
+            "https://redd.it/",
+            "https://redd.it/r/rust",
+            "https://v.redd.it/abc",
+            "https://developers.reddit.com/docs",
+            "https://support.reddit.com/",
+            "https://example.com/comments/abc",
+        ] {
+            assert_eq!(key(elsewhere), None, "{elsewhere}");
+        }
+    }
+
+    /// Reddit reads the id of a share link by its case.
+    #[test]
+    fn reddit_keys_a_share_link_by_its_id_in_its_own_case() {
+        let shared = "https://www.reddit.com/R/Rust/s/AbC";
+        assert_ne!(key(shared), key("https://www.reddit.com/r/rust/s/abc"));
+        assert_ne!(
+            key("https://www.reddit.com/user/alice/s/AbC"),
+            key("https://www.reddit.com/user/alice/s/abc")
+        );
+
+        let cleaned = crate::reddit::cleanup::normalize_url(&url(shared), "old.reddit.com")
+            .expect("cleanup reddit moves a share link");
+        assert_eq!(key(cleaned.as_str()), key(shared), "{cleaned}");
+        assert_eq!(key("http://reddit.com/r/rust/s/AbC/"), key(shared));
+    }
+
+    #[test]
     fn reddit_keys_an_over18_interstitial_as_its_dest() {
         let interstitial = "https://www.reddit.com/over18/?dest=http%3A%2F%2Freddit.com%2Fr%2FA0a%2Fcomments%2F00a0a%2F0";
         for domain in ["old.reddit.com", "www.reddit.com"] {
@@ -558,12 +678,9 @@ mod tests {
                 .expect("cleanup reddit moves an interstitial");
             assert_eq!(key(interstitial), key(cleaned.as_str()), "{cleaned}");
         }
-        assert_eq!(
-            key(interstitial).as_deref(),
-            Some("/r/a0a/comments/00a0a/0")
-        );
+        assert_eq!(key(interstitial).as_deref(), Some("/comments/00a0a"));
         let nested = "https://www.reddit.com/over18?dest=https%3A%2F%2Fwww.reddit.com%2Fover18%3Fdest%3Dhttps%253A%252F%252Fwww.reddit.com%252Fr%252Fx%252Fcomments%252Fa%252Ft%252F";
-        assert_eq!(key(nested).as_deref(), Some("/r/x/comments/a/t"));
+        assert_eq!(key(nested).as_deref(), Some("/comments/a"));
         assert_eq!(
             key("https://www.reddit.com/over18?dest=https%3A%2F%2Fexample.com%2Fpost"),
             None,

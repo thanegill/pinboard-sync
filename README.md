@@ -191,10 +191,14 @@ Each saved item becomes one bookmark:
 A favorited HN story is bookmarked as its article, with the discussion in the notes; a
 favorited comment keeps its HN permalink. A gist's notes quote its description and list
 its files; `gists = false` on a `[[github]]` account skips gists. Dedup is by URL, so an
-item already bookmarked, under any Reddit subdomain or from elsewhere, is left alone. For
-an article, `http` or `https`, a trailing slash, the order of the query, tracking parameters
-such as `utm_source`, and a `#part` of the page make no difference. Any other does, such as
-`?id=1` and `?id=2`, or the case of the path. Reddit caps any listing at about 1000 items.
+item already bookmarked, under any Reddit subdomain or from elsewhere, is left alone.
+For an article, `http` or `https`, a trailing slash, the order of the query, tracking
+parameters such as `utm_source`, and a `#part` of the page make no difference. Any other
+does, such as `?id=1` and `?id=2`, a port, or the case of the path. But of a YouTube
+video's query only the id counts, a repo's own page ignores its query, and case makes no
+difference on GitHub or Reddit, except in a Reddit share link (`/s/<id>`). A Reddit post
+or comment is known by its id, so a `redd.it` link to it, or one with another title, is
+the same. Reddit caps any listing at about 1000 items.
 
 `--limit` (or `limit` in the config) takes `auto`, `all` or a number. `auto`, the
 default, stops reading a source at the first page with nothing new, so a caught-up run

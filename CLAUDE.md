@@ -124,7 +124,9 @@ too many, since an add overwrites. Don't use one for the other.
 **A dedup key must survive cleanup's canonicalization**, or sync re-adds what cleanup moved
 ([`src/keys.rs`](src/keys.rs)). `HackerNewsKeys` keys a Reddit or GitHub article through
 `RedditKeys` / `GitHubKeys`, so a change to either, or a new rewrite in `cleanup reddit` or
-`cleanup github`, needs a matching key test, HN included.
+`cleanup github`, needs a matching key test, HN included. `cleanup reddit` compares URLs
+by `RedditKeys::path_key`, which tells apart two spellings of one post: don't give it
+`sync`'s key, which doesn't.
 
 **To add a source**, implement `Source` ([`src/source.rs`](src/source.rs)), add its account
 array and `config::Account` impl to `config.rs`, and implement `SourceAccount`

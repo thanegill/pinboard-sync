@@ -76,6 +76,9 @@ with no credential.
   `[[linkding]]` entries.
 - A config error about a value names its key as well as its line.
 - `doctor` prints `github[work]`, no longer `github [work]`.
+- The `dedup_key` in a backup's `normalized` files is another for a Reddit post or comment,
+  and for a favorited story whose article's URL has a query, a port, a capital in its path
+  or a `#!` or `#/` route, or is a `youtu.be` link.
 
 ### Removed
 
@@ -94,6 +97,13 @@ with no credential.
   `item?id=42#101`, for the discussion.
 - `cleanup hackernews --link-discussions` no longer links the discussion of another page of
   the same site.
+- `sync` no longer adds a Reddit post or comment beside another link to it, such as
+  `redd.it/<id>` or a permalink with no title or an old one.
+- `sync hackernews` no longer takes two Reddit share links, such as `/r/rust/s/AbC` and
+  `/r/rust/s/abc`, for one.
+- `cleanup reddit` no longer gives a comment linked as `/comments/<post>//<comment>/` the
+  note, tags and date of its post. What an earlier run wrote there, such as the post's text
+  or author tag, stays: remove it by hand.
 - A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
   title, no longer fails every command.
 - `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it

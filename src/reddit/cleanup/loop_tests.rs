@@ -450,6 +450,104 @@ async fn preserves_hand_written_note_on_a_self_post() {
     assert_eq!(updated[0].extended, "my own thoughts -- revisit this later");
 }
 
+/// A comment linked without its thread's title takes nothing of the thread's: no note, no
+/// author, flair or date.
+#[tokio::test]
+async fn a_comment_linked_without_a_title_is_shaped_as_a_comment() {
+    let pinboard = FakePinboard {
+        all: vec![Bookmark {
+            title: "A comment".into(),
+            tags: tag_list(&["reddit"]),
+            timestamp: crate::timefmt::parse_rfc3339("2020-01-01T00:00:00Z"),
+            ..stored_at("https://old.reddit.com/comments/a//def/")
+        }],
+        ..Default::default()
+    };
+    let reddit = FakeReddit {
+        info: vec![listing_entry(
+            "t3",
+            json!({ "name": "t3_a", "subreddit": "rust", "author": "poster",
+                    "permalink": "/r/rust/comments/a/x/", "title": "The thread",
+                    "created_utc": 1_500_000_000.0, "link_flair_text": "News",
+                    "is_self": true, "selftext": "the thread's text" }),
+        )],
+        ..Default::default()
+    };
+    let opts = RedditCleanupOpts {
+        dates: DateOpts {
+            use_post_date: true,
+            ..NO_DATING
+        },
+        ..opts()
+    };
+
+    run(&pinboard.cleanup_store(), Some(&reddit), &opts)
+        .await
+        .unwrap();
+
+    let updated = pinboard.updated.borrow();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].extended, "");
+    assert_eq!(updated[0].tags, ["reddit", "reddit-comment"]);
+    assert_eq!(updated[0].dt, "2020-01-01T00:00:00Z");
+}
+
+/// A subreddit or user may be named like the start of a path. A wiki page that is named
+/// like a post is none.
+#[tokio::test]
+async fn a_post_is_told_by_the_shape_of_its_path() {
+    let shaped = |path: &'static str| async move {
+        let pinboard = FakePinboard {
+            all: vec![bookmark(
+                &format!("https://www.reddit.com{path}"),
+                "Reddit - Dive into anything",
+                "",
+            )],
+            ..Default::default()
+        };
+        let reddit = FakeReddit {
+            info: vec![listing_entry(
+                "t3",
+                json!({ "name": "t3_abc", "subreddit": "user", "permalink": path,
+                        "title": "Real title", "author": "poster" }),
+            )],
+            ..Default::default()
+        };
+        run(&pinboard.cleanup_store(), Some(&reddit), &opts())
+            .await
+            .unwrap();
+        let title = pinboard.updated.borrow()[0].description.clone();
+        title
+    };
+    assert_eq!(shaped("/r/user/comments/abc/x/").await, "Real title");
+    assert_eq!(
+        shaped("/r/rust/wiki/comments/abc").await,
+        "Reddit - Dive into anything"
+    );
+}
+
+/// Two spellings of one post never meet on one URL, so neither is moved to the other
+/// account's domain.
+#[tokio::test]
+async fn two_spellings_of_a_post_stay_on_their_own_mirrors() {
+    let accounts = two_mirrors();
+    let seed = [
+        bookmark(
+            "https://second.example/r/rust/comments/a/",
+            "T",
+            "reddit second subreddit:rust",
+        ),
+        bookmark(
+            "https://first.example/r/rust/comments/a/x/",
+            "T",
+            "reddit first subreddit:rust",
+        ),
+    ];
+    for domain in ["first.example", "second.example"] {
+        assert_eq!(cleanup_as(&accounts, domain, &seed).await.1, 0, "{domain}");
+    }
+}
+
 /// Reddit answering `/api/info` for one self-post, whose body is `selftext`.
 fn self_post_info(selftext: &str) -> FakeReddit {
     FakeReddit {

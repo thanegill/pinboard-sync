@@ -56,6 +56,21 @@ impl<F: Fn(&Bookmark) -> Result<Plan, SourceError>> CleanupPass for FakePass<F> 
     }
 }
 
+/// A [`FakePass`] whose every plan has the note the source gives today.
+struct FakeSourcePass<F>(FakePass<F>);
+impl<F: Fn(&Bookmark) -> Result<Plan, SourceError>> CleanupPass for FakeSourcePass<F> {
+    async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
+        self.0.plan(bookmark).await
+    }
+
+    async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
+        match self.plan(bookmark).await {
+            Ok(Plan::Bookmark(planned)) => Some(planned.note),
+            _ => None,
+        }
+    }
+}
+
 /// A per-item read failure: the kind that must not fail the whole run.
 fn item_error() -> SourceError {
     SourceError::Other(anyhow!("boom"))
@@ -1214,34 +1229,139 @@ async fn a_failed_merge_protects_every_url_its_members_left() {
     run_in_order(vec![z2, z1, x1, x2]).await;
 }
 
-#[tokio::test]
-async fn a_swap_still_writes_both_bookmarks() {
-    // A cycle has no safe order, but it must still be written, once each, and neither
-    // URL deleted: each is the other's target.
-    let books = vec![bookmark("https://x/"), bookmark("https://y/")];
+/// Bookmarks at the first URLs of `moves`, each with a note of its own, and a pass moving
+/// each to its second URL.
+fn moving(moves: &'static [(&'static str, &'static str)]) -> (Vec<Bookmark>, impl CleanupPass) {
+    let books = moves
+        .iter()
+        .map(|(from, _)| Bookmark {
+            note: format!("from {from}"),
+            ..bookmark(from)
+        })
+        .collect();
     let pass = FakePass(|bookmark: &Bookmark| {
-        let target = match bookmark.url.as_str() {
-            "https://x/" => "https://y/",
-            _ => "https://x/",
-        };
+        let to = moves
+            .iter()
+            .find(|(from, _)| bookmark.url.as_str() == *from)
+            .map(|(_, to)| u(to))
+            .expect("a planned move");
         Ok(Plan::Bookmark(Bookmark {
-            url: u(target),
-            title: format!("from {}", bookmark.url),
+            url: to,
             ..unchanged_plan(bookmark)
         }))
     });
+    (books, pass)
+}
+
+/// A Pinboard for each way the moves among `urls` can go: every write made, or those to one
+/// of them failing or refused as too long.
+fn pinboards_failing_at(urls: &[&str]) -> Vec<FakePinboard> {
+    let mut pinboards = vec![FakePinboard::trimming()];
+    for url in urls {
+        pinboards.push(FakePinboard {
+            fail_update_urls: [(*url).to_owned()].into(),
+            ..FakePinboard::trimming()
+        });
+        pinboards.push(FakePinboard {
+            too_long_urls: [(*url).to_owned()].into(),
+            ..FakePinboard::trimming()
+        });
+    }
+    pinboards
+}
+
+/// Whichever write went first would land on a bookmark whose own move might then fail.
+#[tokio::test]
+async fn a_ring_of_moves_is_refused_before_any_write() {
+    const SWAP: &[(&str, &str)] = &[("https://a/", "https://b/"), ("https://b/", "https://a/")];
+    const THREE: &[(&str, &str)] = &[
+        ("https://a/", "https://b/"),
+        ("https://b/", "https://c/"),
+        ("https://c/", "https://a/"),
+    ];
+    for ring in [SWAP, THREE] {
+        let (books, pass) = moving(ring);
+        let urls: Vec<&str> = ring.iter().map(|(from, _)| *from).collect();
+        for pinboard in pinboards_failing_at(&urls) {
+            let failing = (&pinboard.fail_update_urls, &pinboard.too_long_urls);
+            for mode in [WriteMode::DryRun, WriteMode::Live] {
+                let (outcome, logs) = crate::test_support::capturing_logs(run_over(
+                    &pinboard, &books, &books, mode, &pass,
+                ))
+                .await;
+
+                let account = crate::test_support::replay(&books, &pinboard.ops.borrow());
+                assert_eq!(account, books, "{failing:?} {mode:?}");
+                assert_eq!(
+                    (outcome.changed, outcome.refused, outcome.write_failed),
+                    (0, ring.len(), 0),
+                    "{failing:?} {mode:?}"
+                );
+                for (from, to) in ring {
+                    let named = format!("skipping cleanup write to {to} from {from}: ");
+                    assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+                    let header = format!("[dry-run] {to}");
+                    assert_eq!(outcome.preview.contains(&header), mode.is_dry_run());
+                }
+            }
+        }
+    }
+}
+
+/// `a` and `b` swap, and `c` and `d` would merge at `a`, where one note has no room beside
+/// the others: that of `b`, which breaks the ring, or of `d`. Who leads depends on the order.
+#[tokio::test]
+async fn a_ring_loses_nothing_when_one_joining_it_is_held_back() {
+    let (books, pass) = moving(&[
+        ("https://a/", "https://b/"),
+        ("https://b/", "https://a/"),
+        ("https://c/", "https://a/"),
+        ("https://d/", "https://a/"),
+    ]);
+    for long in [1, 3] {
+        let mut books = books.clone();
+        books[long] = with_note_just_under_the_budget(&FakePinboard::trimming(), &books[long]);
+        let mut was_held_back = false;
+        for _ in 0..books.len() {
+            books.rotate_left(1);
+            for pinboard in pinboards_failing_at(&["https://a/", "https://b/"]) {
+                let (outcome, logs) =
+                    crate::test_support::capturing_logs(run(&pinboard, &books, &pass)).await;
+
+                let account = crate::test_support::replay(&books, &pinboard.ops.borrow());
+                assert_eq!(account, books, "{outcome:?}");
+                assert_eq!((outcome.changed, outcome.write_failed), (0, 0));
+                was_held_back |= logs.iter().any(|line| line.contains("merging it would"));
+            }
+        }
+        assert!(was_held_back);
+    }
+}
+
+/// `z` would merge at `y`, and `w` move to the URL `z` then doesn't leave.
+#[tokio::test]
+async fn a_ring_keeps_what_would_join_it_and_nothing_else() {
+    let (books, pass) = moving(&[
+        ("https://x/", "https://y/"),
+        ("https://y/", "https://x/"),
+        ("https://z/", "https://y/"),
+        ("https://w/", "https://z/"),
+        ("https://near/", "https://far/"),
+        ("https://far/", "https://free/"),
+    ]);
     let pinboard = FakePinboard::default();
 
-    let outcome = run(&pinboard, &books, &pass).await;
-    assert_eq!(outcome.changed, 2);
-    let mut written = pinboard.updated_urls();
-    written.sort_unstable();
-    assert_eq!(written, strings(&["https://x/", "https://y/"]));
+    let (outcome, logs) = crate::test_support::capturing_logs(run(&pinboard, &books, &pass)).await;
+
+    let account = crate::test_support::replay(&books, &pinboard.ops.borrow());
     assert!(
-        pinboard.deleted.borrow().is_empty(),
-        "{:?}",
-        pinboard.deleted.borrow()
+        books[..4].iter().all(|stays| account.contains(stays)),
+        "{account:?}"
     );
+    assert_eq!(pinboard.updated_urls(), ["https://free/", "https://far/"]);
+    assert_eq!((outcome.changed, outcome.refused), (2, 3));
+    let at_y = "write to https://y/ from https://x/ https://z/: ";
+    assert!(logs.iter().any(|line| line.contains(at_y)), "{logs:?}");
 }
 
 #[tokio::test]
@@ -2400,25 +2520,160 @@ async fn a_note_stored_cut_shorter_than_a_write_now_keeps_is_rewritten_once() {
     assert_eq!(after[0].note, kept_now);
 }
 
-#[tokio::test]
-async fn tags_a_plan_adds_are_written_whole_and_the_note_cut_for_them() {
-    let pinboard = FakePinboard::trimming();
-    let stored = with_note_just_under_the_budget(&pinboard, &bookmark("https://near/"));
-    let added: Vec<String> = (0..20).map(|n| format!("added-tag-{n:02}")).collect();
-    let retagged = Bookmark {
-        tags: stored.tags.iter().cloned().chain(added).collect(),
-        ..stored.clone()
-    };
-    let planned = retagged.clone();
-    let pass = FakePass(move |_: &Bookmark| Ok(Plan::Bookmark(planned.clone())));
+/// `stored` left as it is by two runs of `pass` and a dry one, each naming it as refused.
+async fn assert_left_whole<C: CleanupPass>(stored: &Bookmark, pass: &C) {
+    let books = std::slice::from_ref(stored);
+    for run_number in 1..=2 {
+        let pinboard = FakePinboard::trimming();
+        let (outcome, logs) =
+            crate::test_support::capturing_logs(run(&pinboard, books, pass)).await;
+        assert!(
+            pinboard.ops.borrow().is_empty(),
+            "run {run_number}: {:?}",
+            pinboard.updated_urls()
+        );
+        assert_eq!((outcome.changed, outcome.refused), (0, 1), "{run_number}");
+        assert_eq!(outcome.write_failed, 0);
+        assert!(
+            crate::test_support::warnings(&logs)
+                .iter()
+                .any(|line| line.contains(stored.url.as_str())
+                    && line.contains("it would cut the end off a note to fit")),
+            "run {run_number}: {logs:#?}"
+        );
+    }
+    let outcome = run_dry(&FakePinboard::trimming(), books, pass).await;
+    assert_eq!((outcome.changed, outcome.refused), (0, 1));
+    assert!(
+        outcome
+            .preview
+            .iter()
+            .any(|line| line.contains("(refused: it would cut the end off a note")),
+        "{:?}",
+        outcome.preview
+    );
+}
 
-    let (first, _, after) = run_twice(std::slice::from_ref(&stored), &pass).await;
-    assert_eq!(first.changed, 1);
-    assert_eq!(after[0].tags, retagged.tags);
-    let kept = pinboard
-        .kept_of_cut(&after[0].note)
-        .expect("the note is cut to make room");
-    assert!(stored.note.starts_with(kept), "{}", after[0].note);
+/// A bookmark with a note only Pinboard's website can save, longer than any write holds.
+fn with_a_note_too_long_to_write(url: &str) -> Bookmark {
+    Bookmark {
+        note: note_pinboard_trims(),
+        ..bookmark(url)
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_would_cut_a_whole_note_leaves_the_bookmark_alone() {
+    let retag = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            tags: tag_list(&["a", "b", "new"]),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let retitle_and_append = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            title: "New".into(),
+            note: format!("{}\n\nmore", bookmark.note),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let stored = with_a_note_too_long_to_write("https://long/");
+    assert_left_whole(&stored, &retag).await;
+    assert_left_whole(&stored, &retitle_and_append).await;
+    assert_left_whole(&stored, &onto_target()).await;
+}
+
+#[tokio::test]
+async fn tags_with_no_room_beside_a_whole_note_leave_the_bookmark_alone() {
+    let stored =
+        with_note_just_under_the_budget(&FakePinboard::trimming(), &bookmark("https://near/"));
+    let pass = FakePass(|bookmark: &Bookmark| {
+        let added = (0..20).map(|n| format!("added-tag-{n:02}"));
+        Ok(Plan::Bookmark(Bookmark {
+            tags: bookmark.tags.iter().cloned().chain(added).collect(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    assert_left_whole(&stored, &pass).await;
+}
+
+#[tokio::test]
+async fn tags_with_no_room_beside_a_note_already_cut_leave_the_bookmark_alone() {
+    let stored = FakePinboard::trimming().fit(with_a_note_too_long_to_write("https://cut/"));
+    assert!(stored.note.ends_with(TRUNCATION_MARKER));
+    let pass = FakePass(|bookmark: &Bookmark| {
+        let added = (0..20).map(|n| format!("added-tag-{n:02}"));
+        Ok(Plan::Bookmark(Bookmark {
+            tags: bookmark.tags.iter().cloned().chain(added).collect(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    assert_left_whole(&stored, &pass).await;
+}
+
+#[test]
+fn a_needed_line_is_held_only_whole() {
+    let link = "HN Link: https://news.ycombinator.com/item?id=20";
+    assert!(has_line(&format!("mine\n\n{link}"), link));
+    assert!(!has_line(&format!("mine\n\n{link}0"), link));
+}
+
+#[tokio::test]
+async fn a_rebuilt_note_is_still_cut() {
+    let stored = Bookmark {
+        note: "<blockquote>old</blockquote>".into(),
+        ..bookmark("https://rebuilt/")
+    };
+    let pass = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            note: note_pinboard_trims(),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let (first, _, after) = run_twice(&[stored], &pass).await;
+    assert_eq!((first.changed, first.refused), (1, 0));
+    assert!(after[0].note.ends_with(TRUNCATION_MARKER));
+}
+
+#[tokio::test]
+async fn a_merge_leaves_out_a_bookmark_whose_whole_note_it_would_cut() {
+    // Whichever comes first, the short ones merge without the long one, which nothing at
+    // the target holds back.
+    let long = with_a_note_too_long_to_write("https://long/");
+    let short = |url: &str| Bookmark {
+        note: "short".into(),
+        ..bookmark(url)
+    };
+    let (one, two) = (short("https://one/"), short("https://two/"));
+    for books in [
+        vec![long.clone(), one.clone(), two.clone()],
+        vec![one.clone(), long.clone(), two.clone()],
+        vec![one, two, long.clone()],
+    ] {
+        let (first, second, after) = run_twice(&books, &onto_target()).await;
+        assert_eq!((first.changed, first.refused), (1, 1), "{books:?}");
+        assert_eq!((second.changed, second.refused), (0, 1), "{books:?}");
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(after.contains(&long), "{after:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_bookmark_is_not_merged_into_a_cut_copy_of_its_whole_note() {
+    let pinboard = FakePinboard::trimming();
+    let long = with_a_note_too_long_to_write("https://long/");
+    let resident = pinboard.fit(Bookmark {
+        url: u("https://target/"),
+        ..long.clone()
+    });
+    let all = vec![long.clone(), resident];
+    let outcome = run_over(&pinboard, &all, &[long], WriteMode::Live, &onto_target()).await;
+    assert!(
+        pinboard.ops.borrow().is_empty(),
+        "{:?}",
+        pinboard.ops.borrow()
+    );
+    assert_eq!((outcome.changed, outcome.refused), (0, 1));
 }
 
 #[tokio::test]
@@ -2534,8 +2789,8 @@ async fn a_refusal_behind_a_failed_write_says_the_write_failed() {
     assert!(pinboard.ops.borrow().is_empty(), "nothing may land");
     assert!(
         logs.contains(
-            &"WARN skipping cleanup write to https://a/: occupied by a bookmark whose own \
-              rewrite failed"
+            &"WARN skipping cleanup write to https://a/ from https://b/: occupied by a bookmark \
+              whose own rewrite failed"
                 .to_owned()
         ),
         "{logs:#?}"
@@ -2886,11 +3141,11 @@ async fn an_incumbent_is_never_held_back_for_its_own_cut() {
 }
 
 #[tokio::test]
-async fn a_held_mover_in_a_cycle_of_moves_loses_no_bookmark() {
+async fn a_held_mover_in_a_ring_of_moves_loses_no_bookmark() {
     // `p` at the target moves to `u`, whose `m` moves to the target, as does `n`. `m`'s
     // note fits alone, not beside `n`'s. With `n` first, `m` is held at `u`, which refuses
     // `p` there, which keeps `p` at the target and refuses the merge too. With `m` first,
-    // `n` is held and the swap goes ahead. No order may lose any of the three.
+    // `n` is held and the swap is refused. No order may lose any of the three.
     let p = bookmark("https://target/");
     let m = with_note_just_under_the_budget(&FakePinboard::trimming(), &bookmark("https://u/"));
     let mut n = bookmark("https://n/");
@@ -2942,16 +3197,27 @@ async fn a_held_mover_in_a_cycle_of_moves_loses_no_bookmark() {
 
 #[tokio::test]
 async fn a_merge_cuts_its_leading_note_as_a_lone_rewrite_would() {
-    // Nothing is stored at the target, so the first mover's note is the base, cut as a lone
-    // rewrite would cut it. A member whose note the kept part holds merges beside it.
+    // Nothing is stored at the target, so the first mover's rebuilt note is the base, cut as
+    // a lone rewrite would cut it. A member whose note the kept part holds merges beside it.
     let pinboard = FakePinboard::trimming();
-    let mut first = bookmark("https://first/");
-    first.note = note_pinboard_trims();
+    let first = bookmark("https://first/");
     let mut second = bookmark("https://second/");
     second.note = "block 000".into();
     let books = vec![first, second];
 
-    let outcome = run(&pinboard, &books, &onto_target()).await;
+    let pass = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            url: u("https://target/"),
+            note: if bookmark.url.as_str() == "https://first/" {
+                note_pinboard_trims()
+            } else {
+                bookmark.note.clone()
+            },
+            ..unchanged_plan(bookmark)
+        }))
+    });
+
+    let outcome = run(&pinboard, &books, &pass).await;
     assert_eq!(outcome.refused, 0);
     assert_eq!(
         *pinboard.deleted.borrow(),
@@ -3746,8 +4012,8 @@ async fn an_append_beside_a_tag_change_keeps_the_whole_stored_note() {
 }
 
 #[tokio::test]
-async fn an_append_beside_a_longer_tag_cuts_the_stored_note_once() {
-    // The longer tag leaves the stored note no room to stay whole; the cut then settles.
+async fn an_append_beside_a_longer_tag_leaves_the_bookmark_alone() {
+    // The longer tag leaves the stored note no room to stay whole.
     let pinboard = FakePinboard::trimming();
     let stored = with_note_just_under_the_budget(
         &pinboard,
@@ -3765,19 +4031,7 @@ async fn an_append_beside_a_longer_tag_cuts_the_stored_note_once() {
         retagged,
         "the new tag must overflow"
     );
-    let books = vec![stored];
-    let pass = appending_a_link(&["hackernews-discussed"]);
-
-    let first = run(&pinboard, &books, &pass).await;
-    assert_eq!(first.changed, 1);
-    let after = crate::test_support::replay(&books, &pinboard.ops.take());
-    assert!(
-        after[0].note.ends_with(TRUNCATION_MARKER),
-        "{}",
-        after[0].note
-    );
-    let again = FakePinboard::trimming();
-    assert_eq!(run(&again, &after, &pass).await.changed, 0);
+    assert_left_whole(&stored, &appending_a_link(&["hackernews-discussed"])).await;
 }
 
 #[tokio::test]
@@ -4224,7 +4478,7 @@ async fn assert_a_fragment_is_not_credited_after_a_shift(lead_url: &'static str,
                 .is_some_and(|cut| cut.starts_with("HN Link: https://") && !cut.contains("id="))
         })
         .expect("a title that cuts inside the link, before its id");
-    let pass = FakePass(move |bookmark: &Bookmark| {
+    let pass = FakeSourcePass(FakePass(move |bookmark: &Bookmark| {
         let note = if bookmark.url.as_str() == lead_url {
             lead_note.clone()
         } else {
@@ -4235,7 +4489,7 @@ async fn assert_a_fragment_is_not_credited_after_a_shift(lead_url: &'static str,
             note,
             ..unchanged_plan(bookmark)
         }))
-    });
+    }));
 
     let pinboard = FakePinboard::trimming();
     let books = [lead, mover.clone()];
@@ -4829,41 +5083,6 @@ async fn a_live_run_prints_no_preview() {
     assert_eq!(out, "");
 }
 
-/// No order is safe in a cycle, but the move onto `x` lands first, so the merge at `y`
-/// absorbing `x`'s old record must leave the record that just landed there alone.
-#[tokio::test]
-async fn a_merge_in_a_cycle_never_deletes_a_url_another_group_writes() {
-    let moves = [
-        ("https://x/", "https://y/"),
-        ("https://y/", "https://x/"),
-        ("https://z/", "https://y/"),
-    ];
-    let books: Vec<Bookmark> = moves
-        .iter()
-        .map(|(from, _)| Bookmark {
-            note: format!("from {from}"),
-            ..bookmark(from)
-        })
-        .collect();
-    let pass = FakePass(move |bookmark: &Bookmark| {
-        let to = moves
-            .iter()
-            .find(|(from, _)| bookmark.url.as_str() == *from)
-            .map(|(_, to)| *to)
-            .expect("a planned move");
-        Ok(Plan::Bookmark(Bookmark {
-            url: u(to),
-            ..unchanged_plan(bookmark)
-        }))
-    });
-    let pinboard = FakePinboard::default();
-
-    let outcome = run(&pinboard, &books, &pass).await;
-
-    assert_eq!(outcome.write_failed, 0, "{outcome:?}");
-    assert_eq!(*pinboard.deleted.borrow(), ["https://z/"]);
-}
-
 /// A Pinboard that refuses every write to `https://target/` as too long, with a 414.
 fn refusing_writes_to_the_target() -> FakePinboard {
     FakePinboard {
@@ -4987,80 +5206,10 @@ async fn a_three_member_merge_refused_as_too_long_protects_every_member() {
     );
 }
 
-/// Pinboard refuses a swap's second write after the first wrote over the record it would
-/// have moved, so the run fails instead of counting a refusal.
-#[tokio::test]
-async fn a_swap_whose_second_write_is_refused_fails_the_run() {
-    let mut a = bookmark("https://a/");
-    a.note = "a's own note".into();
-    let mut b = bookmark("https://b/");
-    b.note = "b's own note".into();
-    let books = vec![a, b];
-    let pass = FakePass(|bookmark: &Bookmark| {
-        let to = if bookmark.url.as_str() == "https://a/" {
-            "https://b/"
-        } else {
-            "https://a/"
-        };
-        Ok(Plan::Bookmark(Bookmark {
-            url: u(to),
-            ..unchanged_plan(bookmark)
-        }))
-    });
-    let pinboard = FakePinboard {
-        too_long_urls: ["https://b/".to_owned()].into(),
-        ..FakePinboard::trimming()
-    };
-
-    let outcome = run(&pinboard, &books, &pass).await;
-    assert_eq!(
-        (outcome.changed, outcome.refused, outcome.write_failed),
-        (1, 0, 1)
-    );
-    outcome.into_result().unwrap_err();
-}
-
-/// Pinboard refuses a three-way cycle's middle write, so the group behind it is refused
-/// after the first write already wrote over its record.
-#[tokio::test]
-async fn a_cycle_whose_refusal_strands_a_written_over_record_fails_the_run() {
-    let books: Vec<Bookmark> = ["a", "b", "c"]
-        .iter()
-        .map(|name| Bookmark {
-            note: format!("{name}'s own note"),
-            ..bookmark(&format!("https://{name}/"))
-        })
-        .collect();
-    let pass = FakePass(|bookmark: &Bookmark| {
-        let to = match bookmark.url.as_str() {
-            "https://a/" => "https://b/",
-            "https://b/" => "https://c/",
-            _ => "https://a/",
-        };
-        Ok(Plan::Bookmark(Bookmark {
-            url: u(to),
-            ..unchanged_plan(bookmark)
-        }))
-    });
-    let pinboard = FakePinboard {
-        too_long_urls: ["https://c/".to_owned()].into(),
-        ..FakePinboard::trimming()
-    };
-
-    let outcome = run(&pinboard, &books, &pass).await;
-    let after = crate::test_support::replay(&books, &pinboard.ops.borrow());
-    assert!(
-        !after.iter().any(|bookmark| bookmark.note == books[0].note),
-        "a's record is written over: {after:?}"
-    );
-    assert_eq!(outcome.write_failed, 1, "{outcome:?}");
-    outcome.into_result().unwrap_err();
-}
-
-/// The three-way cycle `a -> b -> c -> a`, whose writes land on `a`, `c`, then `b`, with a
-/// fourth bookmark `d` heading for `b` too and held back there: `a`'s note just fits on its
-/// own, and not beside `d`'s. Checks that `d` is left as stored, and returns the outcome.
-async fn cycle_with_a_held_back_plan(pinboard: &FakePinboard) -> PassOutcome {
+/// The chain `a -> b -> c -> e`, written from its far end, with a fourth bookmark `d`
+/// heading for `b` too and held back there: `a`'s note just fits on its own, and not beside
+/// `d`'s. Checks that none is lost and `d` is left as stored, and returns the outcome.
+async fn chain_with_a_held_back_plan(pinboard: &FakePinboard) -> PassOutcome {
     let a = with_note_just_under_the_budget(pinboard, &bookmark("https://a/"));
     let mut b = bookmark("https://b/");
     b.note = "b's own note".into();
@@ -5072,7 +5221,7 @@ async fn cycle_with_a_held_back_plan(pinboard: &FakePinboard) -> PassOutcome {
     let pass = FakePass(|bookmark: &Bookmark| {
         let to = match bookmark.url.as_str() {
             "https://b/" => "https://c/",
-            "https://c/" => "https://a/",
+            "https://c/" => "https://e/",
             _ => "https://b/",
         };
         Ok(Plan::Bookmark(Bookmark {
@@ -5083,39 +5232,27 @@ async fn cycle_with_a_held_back_plan(pinboard: &FakePinboard) -> PassOutcome {
     let outcome = run(pinboard, &books, &pass).await;
     let after = crate::test_support::replay(&books, &pinboard.ops.borrow());
     assert!(after.contains(&d), "{after:?}");
+    for book in &books {
+        let is_kept = after.iter().any(|kept| kept.note == book.note);
+        assert!(is_kept, "{}: {after:?}", book.url);
+    }
     outcome
 }
 
-/// A cycle wrote over a member of the group a plan was held back from, then a cycle write
-/// failed: the group is a failed write, the held-back plan still its own refusal.
-#[tokio::test]
-async fn a_plan_held_back_from_a_group_a_failed_write_strands_is_still_refused() {
-    let pinboard = FakePinboard {
-        fail_update_urls: ["https://c/".to_owned()].into(),
-        ..FakePinboard::trimming()
-    };
-    let outcome = cycle_with_a_held_back_plan(&pinboard).await;
-    assert_eq!(
-        (outcome.changed, outcome.refused, outcome.write_failed),
-        (1, 1, 2)
-    );
-}
-
-/// With no write refused, or each cycle write refused as too long, the plan held back at
-/// `b` counts once, alone or with its group refused whole.
+/// The plan held back at `b` counts once, alone or with its group refused whole.
 #[tokio::test]
 async fn a_held_back_plan_counts_once_whichever_write_is_refused() {
     for (too_long, tally) in [
         (None, (3, 1, 0)),
-        (Some("https://a/"), (0, 3, 0)),
-        (Some("https://c/"), (1, 2, 1)),
-        (Some("https://b/"), (2, 1, 1)),
+        (Some("https://e/"), (0, 3, 0)),
+        (Some("https://c/"), (1, 2, 0)),
+        (Some("https://b/"), (2, 2, 0)),
     ] {
         let pinboard = FakePinboard {
             too_long_urls: too_long.iter().map(ToString::to_string).collect(),
             ..FakePinboard::trimming()
         };
-        let outcome = cycle_with_a_held_back_plan(&pinboard).await;
+        let outcome = chain_with_a_held_back_plan(&pinboard).await;
         assert_eq!(
             (outcome.changed, outcome.refused, outcome.write_failed),
             tally,
@@ -5185,8 +5322,6 @@ async fn a_mover_whose_merge_can_never_be_sent_stays_where_it_is() {
     assert_eq!((live.changed, live.refused, live.write_failed), (0, 2, 0));
 }
 
-/// Refused before any write, so no record is written over, unlike a swap only Pinboard's
-/// 414 refuses (`a_swap_whose_second_write_is_refused_fails_the_run`).
 #[tokio::test]
 async fn a_swap_with_a_write_that_can_never_be_sent_writes_neither() {
     let books = vec![bookmark("https://a/"), bookmark("https://target/")];

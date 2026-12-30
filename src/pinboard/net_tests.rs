@@ -726,7 +726,8 @@ mod between_the_budget_and_the_limit {
     use crate::source::SourceError;
     use crate::test_support::NO_DATING;
 
-    /// Plans the bookmark at `0`'s URL as `0`, and leaves every other one unchanged.
+    /// Plans the bookmark at `0`'s URL as `0`, whose note is what the source gives today, and
+    /// leaves every other one unchanged.
     struct Planned(Bookmark);
 
     impl CleanupPass for Planned {
@@ -736,6 +737,10 @@ mod between_the_budget_and_the_limit {
             } else {
                 Plan::Unchanged
             })
+        }
+
+        async fn own_note(&self, _bookmark: &Bookmark) -> Option<String> {
+            Some(self.0.note.clone())
         }
     }
 

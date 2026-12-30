@@ -983,6 +983,28 @@ async fn cleanup_canonicalizes_a_synced_gist_and_refreshes_what_sync_wrote() {
     assert_eq!(second_writes, 0, "settles after one run");
 }
 
+#[tokio::test]
+async fn cleanup_keeps_words_added_to_the_files_line_of_a_synced_gist() {
+    let server = MockServer::start().await;
+    mount_gist(&server, "2020-01-02T03:04:05Z").await;
+    for note in [
+        "<blockquote>Fresh</blockquote>\n\nFiles: main.rs and my own words",
+        "<blockquote>Stale</blockquote>\n\nFiles: main.rs, my own words",
+        "Files: main.rs, my own words",
+    ] {
+        let seed = vec![Bookmark {
+            title: "Fresh".into(),
+            note: note.into(),
+            tags: tag_list(&["github-star", "github-gist"]),
+            ..stored_at(&gist_url(None))
+        }];
+
+        let (writes, stored) = run_and_store(seed, &github_client(&server), NO_DATING).await;
+        assert_eq!(writes, 1, "the URL is canonicalized");
+        assert_eq!(stored[0].note, note);
+    }
+}
+
 /// The inherited `github-star` is not a gist's marker, so a hand-saved gist tagged with it
 /// only has its URL canonicalized.
 #[tokio::test]
@@ -1566,4 +1588,29 @@ async fn cleanup_leaves_the_gists_sync_wrote_as_they_are() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn cleanup_keeps_the_query_of_a_page_that_is_no_repo() {
+    // No mocks: GitHub knows none of them as a repo and answers 404.
+    let server = MockServer::start().await;
+    let kept = [
+        "https://github.com/search/advanced?q=cli",
+        "https://github.com/topics/rust?l=go",
+        "https://github.com/topics/rust?l=c",
+        "https://github.com/features/copilot#pricing",
+        "https://github.com/gone/repo?tab=readme-ov-file",
+    ];
+    let gone = "http://www.github.com/gone/other.git";
+    let account: Vec<Bookmark> = kept
+        .iter()
+        .chain([&gone])
+        .map(|url| stored_at(url))
+        .collect();
+
+    let (_, after) = run_and_store(account, &github_client(&server), NO_DATING).await;
+
+    let urls: Vec<&str> = after.iter().map(|bookmark| bookmark.url.as_str()).collect();
+    let canonical = "https://github.com/gone/other";
+    assert_eq!(urls, [&kept[..], &[canonical]].concat());
 }

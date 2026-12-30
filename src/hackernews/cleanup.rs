@@ -8,7 +8,8 @@ use log::debug;
 use url::Url;
 
 use super::{
-    hn_link_line, AlgoliaClient, HackerNewsConfig, HackerNewsItem, HackerNewsItemId, HN_LINK,
+    hn_link_line, AlgoliaClient, HackerNewsConfig, HackerNewsItem, HackerNewsItemId,
+    HackerNewsItemKind, HN_LINK,
 };
 use crate::backup::RawSink;
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
@@ -38,15 +39,17 @@ pub struct HackerNewsCleanupOpts {
 }
 
 /// Re-shape every HN item bookmark from a fresh read (a story moves to its article),
-/// keeping its tags, and its date unless `use_post_date` re-dates it. With
-/// `link_discussions` set, [`link_discussions`] then links tagged articles.
+/// keeping its tags, and its date unless `use_post_date` re-dates it. One that
+/// [`links_within_page`] is left alone. With `link_discussions` set, [`link_discussions`]
+/// then links tagged articles.
 pub async fn run<S: BookmarkStore + AccountState>(
     store: &S,
     client: &AlgoliaClient,
     opts: &HackerNewsCleanupOpts,
 ) -> Result<(), SourceError> {
-    let hackernews_bookmarks =
-        store.snapshot(|bookmark| HackerNewsItemId::try_from(&bookmark.url).is_ok());
+    let hackernews_bookmarks = store.snapshot(|bookmark| {
+        HackerNewsItemId::try_from(&bookmark.url).is_ok() && !links_within_page(&bookmark.url)
+    });
 
     let unconverted = |bookmark: &Bookmark| {
         store.may_convert(bookmark)
@@ -117,6 +120,12 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
     run_pass(store, &candidates, "HN discussion", opts.dates, &pass).await
 }
 
+/// Whether `url` points at a place within its page, such as one comment of a discussion
+/// (`item?id=42#101`), which the page's item says nothing of.
+fn links_within_page(url: &Url) -> bool {
+    url.fragment().is_some_and(|fragment| !fragment.is_empty())
+}
+
 /// The item id in a note's `HN Link: <url>` marker. Sync points it at the bookmark's own
 /// discussion, so it names the source item whatever the bookmark's URL.
 fn hn_link_marker_id(note: &str) -> Option<HackerNewsItemId> {
@@ -165,6 +174,16 @@ fn generated_hn_link(note: &str) -> Option<&str> {
     note.lines().find(|line| line.starts_with(HN_LINK))
 }
 
+/// The `HN Link:` line of a plan at another URL than the item's own: with the item's URL, or
+/// the marker tag, gone from the bookmark, only the line leads to the discussion.
+fn needed_link(planned: &Bookmark) -> Option<&str> {
+    let linked = hn_link_marker_id(&planned.note)?;
+    if HackerNewsItemId::try_from(&planned.url).ok() == Some(linked) {
+        return None;
+    }
+    planned.note.lines().find(|line| is_hn_link_line(line))
+}
+
 /// Re-shapes one HN item bookmark from its fresh item, keeping its tags and any stored note
 /// verbatim, the `HN Link:` line appended when absent: an annotated story keeps its link.
 struct HackerNewsCleanupPass<'a> {
@@ -201,6 +220,11 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         else {
             return Ok(Plan::Skipped);
         };
+        let is_untitled = item.kind != HackerNewsItemKind::Comment
+            && item.title.as_deref().is_none_or(str::is_empty);
+        if is_untitled && !bookmark.title.trim().is_empty() {
+            new.title = collapse_whitespace(&bookmark.title, " ");
+        }
         let mut tags = bookmark.tags.clone();
         tags.push_all(&new.tags);
         new.tags = tags;
@@ -220,6 +244,10 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         let item = self.items.get(&id)?.clone();
         let draft = item.into_draft(self.config, &HackerNewsKeys::default())?;
         Some(draft.bookmark.note)
+    }
+
+    fn needed_line<'n>(&self, planned: &'n Bookmark) -> Option<&'n str> {
+        needed_link(planned)
     }
 }
 
@@ -274,6 +302,10 @@ impl CleanupPass for HackerNewsLinkPass<'_> {
             public: bookmark.public,
             read_later: bookmark.read_later,
         }))
+    }
+
+    fn needed_line<'n>(&self, planned: &'n Bookmark) -> Option<&'n str> {
+        needed_link(planned)
     }
 }
 
@@ -480,6 +512,28 @@ mod tests {
             planned.note,
             "HN Link: https://news.ycombinator.com/item?id=42"
         );
+    }
+
+    #[tokio::test]
+    async fn plan_keeps_the_title_of_an_item_without_one() {
+        let config = HackerNewsConfig::default();
+        for untitled in [
+            json!({ "id": 42, "type": "story", "by": "alice" }),
+            json!({ "id": 42, "type": "story", "by": "alice", "title": "" }),
+        ] {
+            let pass = HackerNewsCleanupPass {
+                items: HashMap::from([(HackerNewsItemId::from(42u64), item(untitled))]),
+                config: &config,
+            };
+            for (stored, kept) in [("my  title", "my title"), ("", "HN: story by alice")] {
+                let stored = Bookmark {
+                    title: stored.into(),
+                    ..stored_at("https://news.ycombinator.com/item?id=42")
+                };
+                let planned = pass.plan(&stored).await.unwrap().bookmark().unwrap();
+                assert_eq!(planned.title, kept);
+            }
+        }
     }
 }
 

@@ -536,27 +536,34 @@ couldn't read is tried again next run; resolve the others by hand.
 `/%C3%A9/`, or a host in capitals. Where Pinboard lists both, a change to one could reach
 the other. `cleanup` names both on every run; delete one by hand.
 
-**Long notes are cut.** Pinboard's API carries the note in the request URL, so a note
-too long for it is cut, with a marker, when written (and logged). Tags and other fields
-are always sent whole, which leaves the note less room; when they leave none, the note
-is cut to Pinboard's own limit or dropped. `cleanup` doesn't rewrite a note already
-stored cut, or cut a long one for a change past the cut. If Pinboard still rejects a
-`cleanup` write as too long, nothing is written or deleted for that bookmark and it
-counts as refused; `--dry-run` can't foresee this. `sync` retries a new bookmark with a
-shorter note instead. A bookmark too long even with no note is never sent: `sync` fails
-it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` shows
-(`sync`'s dry run can't).
+**Long notes are cut, but not yours.** Pinboard's API carries the note in the request URL,
+so a note too long for it is cut, with a marker, when written (and logged). Tags and other
+fields are always sent whole, which leaves the note less room; when they leave none, the
+note is cut to Pinboard's own limit or dropped. All of it together may take about 8,000
+bytes, but Pinboard's website can save a longer note. `cleanup` leaves such a bookmark
+alone, its tags and URL too, and names it on every run, `--dry-run` included, as long as it
+would change anything there. Shorten the note by hand to have it cleaned up. Only a note
+that `sync` wrote, and `cleanup` writes anew, may still be cut.
+
+`cleanup` doesn't rewrite a note already stored cut, and cuts it no further unless `sync`
+wrote it. If Pinboard still rejects a `cleanup` write as too long, nothing is written or
+deleted for that bookmark and it counts as refused; `--dry-run` can't foresee this. `sync`
+retries a new bookmark with a shorter note instead. A bookmark too long even with no note
+is never sent: `sync` fails it, and `cleanup` refuses it before writing anything, which
+`cleanup --dry-run` shows (`sync`'s dry run can't).
 
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
-  `old.reddit.com`), unwrapping `over18` redirects. A bookmark already on some
+  `old.reddit.com`), unwrapping `over18` redirects. One on a site of Reddit's that isn't
+  the forum, such as `developers.reddit.com`, is left alone. A bookmark already on some
   `[[reddit]]` account's domain stays there, with that account's tag settings, and with
   merging on, a post stored on several collapses onto the first listed. It normalizes tags
   (every `tags` entry and a correctly-cased `subreddit:<sub>`, dropping legacy duplicates)
-  and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the cookie,
-  it tags `over_18` posts `nsfw`, replaces placeholder titles, and adds the author,
-  flair and media tags `sync` writes, each only when no tag with that prefix exists yet.
-  A comment is tagged from its own entry, never its post's. With `--no-nsfw --no-titles`
-  and no `use_post_date`, it skips `/api/info` and needs no cookie.
+  and tags comments `reddit-comment`. Through Reddit's `/api/info`, which needs the
+  cookie, it tags `over_18` posts `nsfw`, replaces placeholder titles, fills the empty
+  note of a post with what `sync` would write, also on a bookmark you saved by hand, and
+  adds the author, flair and media tags `sync` writes, each only when no tag with that
+  prefix exists yet. A comment is tagged from its own entry, never its post's. With
+  `--no-nsfw --no-titles` and no `use_post_date`, it skips `/api/info` and needs no cookie.
 - **GitHub** (needs the GitHub token): canonicalizes repo URLs to
   `https://github.com/<owner>/<repo>` (https, lowercase host, no `.git`, trailing slash,
   query or fragment), leaving deeper links like `/issues` alone, and follows renames and
@@ -565,10 +572,11 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
   the title while it is still `owner/repo`; and, under `use_post_date`, the running
-  account's star date while title and notes are still the tool's. So a repo saved by
-  hand or by `sync hackernews` keeps its title, tags and date. A repo gone (404),
-  blocked (DMCA 451, ToS 403) or behind SSO the token can't use keeps only the URL fix,
-  with a warning for the last two.
+  account's star date while title and notes are still the tool's. So a repo saved by hand
+  or by `sync hackernews` keeps its title, tags and date. A repo gone (404), blocked (DMCA
+  451, ToS 403) or behind SSO the token can't use keeps only the URL fix, with a warning
+  for the last two. With a query or fragment its URL stays too, as it may be a page that
+  is no repo, such as `github.com/topics/rust?l=go`.
 
   Gists get the same treatment in a second pass, unless the running account has
   `gists = false`. Each is canonicalized to `https://gist.github.com/<owner>/<id>`,
@@ -580,11 +588,15 @@ it, and `cleanup` refuses it before writing anything, which `cleanup --dry-run` 
   synced. Under `use_post_date` a gist is re-dated by `gist_post_date` while its title
   and notes are still the tool's. A deleted gist keeps its URL.
 - **HackerNews**: rewrites favorited story bookmarks on `news.ycombinator.com/item?id=…`
-  to the linked article, re-deriving title, `HN Link:` notes and tags; comments keep
-  their permalink. It needs only the destinations' tokens. `--link-discussions` goes the other
-  way: for each article bookmark you tagged with the marker (`find-hn`, or `--tag-link`
-  / `tag_link`), it looks the URL up on HN and, if there is a discussion, adds an
-  `HN Link:` line and swaps the marker for the HN base tags.
+  to the linked article, re-deriving title, `HN Link:` notes and tags; comments keep their
+  permalink. The title Hacker News gives replaces the bookmark's, also one you edited by
+  hand, and a comment's becomes `HN: Comment by <user>`. A link to a comment within a page
+  (`item?id=1#2`) is left alone. It needs only the destinations' tokens.
+  `--link-discussions` goes the other way: for each article bookmark you tagged with the
+  marker (`find-hn`, or `--tag-link` / `tag_link`), it looks the URL up on HN and, if
+  there is a discussion, adds an `HN Link:` line and swaps the marker for the HN base
+  tags. A bookmark whose note leaves no room for that line on Pinboard is left alone, with
+  a warning on every run.
 
 `cleanup reddit` also moves, re-tags and (under `use_post_date`) re-dates an HN story
 that links a Reddit post, and `cleanup github` canonicalizes and follows renames for one
@@ -603,8 +615,6 @@ names), one of them has to go. By default none does:
 - When several would move to a URL nothing has, one moves and the others are left. The next
   `sync` finds the one that moved, so it doesn't add another.
 - One that would move to the URL of a bookmark left alone stays too.
-- Two that would swap URLs, or more in a ring, are refused and stay, unless one of them is
-  left alone for another reason.
 
 Each run logs them, `--dry-run` lists them too, and the run doesn't fail:
 
@@ -625,6 +635,11 @@ is then deleted**, and when the merge adds nothing, that delete is all it does. 
 saved-bookmark-sync cleanup --all --merge-duplicates --dry-run
 ```
 
+Merging or not, bookmarks that would swap URLs, as after two repos swapped names, or move
+in a longer ring, are refused and stay, and so is any that would merge into one of them,
+or that waits for one that stays. Every run names them. One would have to be written over
+another, which a failed write would lose.
+
 With merging off:
 
 - The log lines come back on every run, as the tool keeps no record of what it told you.
@@ -634,8 +649,6 @@ With merging off:
   the other. With merging on, it is written over.
 - If Pinboard doesn't answer a move at first, the next try can't tell its own first write from
   such a bookmark, so the old copy stays. The log says so.
-- A note too long for Pinboard's API, as its website can save, is [cut](#what-cleanup-does) by
-  a move, and the whole one goes with the old copy.
 - Of several on linkding, the one left behind may have saved page copies or uploaded files.
   It can't be merged later, as that would lose them. With merging on from the start, `cleanup`
   picks the one to keep by that.

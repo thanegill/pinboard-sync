@@ -93,8 +93,26 @@ with no credential.
   fence of a code block, when it merges that bookmark into another.
 - `cleanup` no longer writes over or deletes the wrong one of two Pinboard bookmarks whose
   URLs differ only in spelling, such as `/é/` and `/%C3%A9/`: it leaves both alone.
+- `cleanup` leaves bookmarks that would move onto each other's URLs, such as two repos that
+  swapped names, where they are and names them. One was lost if a write failed midway.
+- `cleanup github` keeps a note `sync` wrote as it is once you add words after its homepage
+  or its list of files. It replaced the note, words and all.
 - `cleanup` changes a Pinboard bookmark under the spelling it was saved with, such as
   `https://example.com` with no slash. It could add a second one beside it.
+- `cleanup` no longer replaces or empties a note that starts with a link to its own GitHub
+  repo or Reddit post, if that link has a `?` or `#` part.
+- `cleanup` leaves a Pinboard bookmark alone, and names it on every run, when its note is
+  too long for Pinboard's API. Any change, even of a tag, cut off the end of the note.
+- `cleanup hackernews` leaves a bookmark alone when its note has no room for the `HN Link:`
+  line. It moved a story to its article, or dropped the `find-hn` tag, without the line.
+- `cleanup github` keeps the query and fragment of a GitHub page that is no repo, such as
+  `github.com/topics/rust?l=go`. Without them, two such bookmarks became one URL.
+- `cleanup reddit` leaves bookmarks on Reddit's other sites alone, such as
+  `developers.reddit.com`. It moved them to `old.reddit.com`, where the pages don't exist.
+- `cleanup hackernews` keeps the title of a story that Hacker News gives none for. It wrote
+  `HN: story by <user>` over it.
+- `cleanup hackernews` leaves a link to a comment within a discussion page alone, such as
+  `item?id=42#101`. It moved the bookmark to the story's article.
 
 ## [0.7.0] - 2026-11-11
 

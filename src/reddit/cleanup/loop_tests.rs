@@ -526,6 +526,25 @@ async fn keeps_a_note_that_only_starts_like_the_rebuild_or_a_cut_of_it() {
 }
 
 #[tokio::test]
+async fn keeps_a_note_that_is_more_than_a_link_to_its_post() {
+    // Asked of a post Reddit has and of one it has no more.
+    let post = "https://www.reddit.com/r/rust/comments/a/x/";
+    for reddit in [self_post_info("the body text"), FakeReddit::default()] {
+        for note in [
+            format!("{post}?utm_source=share&utm_medium=web2x\n\nmy own words"),
+            format!("{post}?context=3 my own words"),
+            format!("{post}#lightbox"),
+            format!("Mirror\n{post}"),
+        ] {
+            let (writes, cleaned) =
+                run_trimmed(vec![self_post_bookmark("www.reddit.com", &note)], &reddit).await;
+            assert_eq!(writes, 1, "the URL moves: {note:?}");
+            assert_eq!(cleaned[0].note, note);
+        }
+    }
+}
+
+#[tokio::test]
 async fn retrofits_empty_note_from_authoritative_selftext() {
     // An empty stored note is the tool's to fill, so the rebuild does. The www host forces
     // the rewrite that carries the write.
@@ -1560,4 +1579,78 @@ async fn settles_after_one_run_when_backfilling_from_a_lookup() {
     assert_eq!(first_writes, 2);
     let (second_writes, _) = run_and_store(stored, Some(&reddit), &opts()).await;
     assert_eq!(second_writes, 0);
+}
+
+#[tokio::test]
+async fn cuts_a_note_the_tool_wrote_for_a_new_tag() {
+    // The whole note just fits, quoted or bare as the tool once wrote it. The flair tag
+    // takes some of its room.
+    for quoted in [true, false] {
+        let post_with = |length: usize| {
+            let selftext = "a".repeat(length);
+            let note = if quoted {
+                crate::htmltext::blockquote(&selftext)
+            } else {
+                selftext
+            };
+            self_post_bookmark("old.reddit.com", &note)
+        };
+        let pinboard = FakePinboard::trimming();
+        let longest = (0..9000)
+            .rev()
+            .find(|&length| pinboard.fit(post_with(length)) == post_with(length))
+            .expect("an empty post fits");
+        let reddit = FakeReddit {
+            info: vec![listing_entry(
+                "t3",
+                json!({ "name": "t3_a", "subreddit": "rust",
+                        "permalink": "/r/rust/comments/a/x/", "title": "A real title",
+                        "selftext": "a".repeat(longest), "link_flair_text": "discussion" }),
+            )],
+            ..Default::default()
+        };
+
+        let (writes, cleaned) = run_trimmed(vec![post_with(longest)], &reddit).await;
+        assert_eq!(writes, 1, "quoted: {quoted}");
+        assert!(cleaned[0].tags.has("reddit-flair:discussion"));
+        assert!(cleaned[0].note.ends_with(TRUNCATION_MARKER));
+        let (writes, _) = run_trimmed(cleaned, &reddit).await;
+        assert_eq!(writes, 0, "quoted: {quoted}: the cut settles");
+    }
+}
+
+#[tokio::test]
+async fn leaves_reddits_other_sites_alone() {
+    let others = [
+        "https://developers.reddit.com/docs/quickstart",
+        "https://support.reddit.com/hc/en-us/articles/1",
+    ];
+    let pinboard = FakePinboard {
+        all: others
+            .into_iter()
+            .chain([
+                "https://de.reddit.com/r/rust/",
+                "https://rust.reddit.com/over18?dest=https%3A%2F%2Fwww.reddit.com%2Fr%2Fgo%2F",
+            ])
+            .map(stored_at)
+            .collect(),
+        ..Default::default()
+    };
+
+    run(
+        &pinboard.cleanup_store(),
+        Some(&FakeReddit::default()),
+        &opts(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        pinboard.updated_urls(),
+        [
+            "https://old.reddit.com/r/rust/",
+            "https://old.reddit.com/r/go/"
+        ],
+        "only the forum's are moved and tagged"
+    );
 }

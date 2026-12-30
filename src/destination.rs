@@ -49,7 +49,8 @@ pub enum Destination<'a> {
 }
 
 /// Whose bookmarks a destination holds, as far as its settings tell. Never shown: a linkding
-/// user is known by the token alone, and a Pinboard one's name is part of theirs.
+/// user is known by the token alone, and a Pinboard one's name is part of theirs. That name
+/// is in lower case, so two that differ only in case count as one user.
 #[derive(PartialEq, Eq, Hash)]
 enum User {
     Pinboard { name: String },
@@ -212,7 +213,8 @@ impl<'a> Destination<'a> {
         match self {
             Self::Pinboard { entry, .. } => {
                 let token = SecretSpec::PINBOARD_TOKEN.peek(pinboard_token_setting(*entry))?;
-                let name = token.split(':').next().unwrap_or_default().to_owned();
+                let name = token.split(':').next().unwrap_or_default();
+                let name = name.to_ascii_lowercase();
                 Some(User::Pinboard { name })
             }
             Self::Linkding { entry, .. } => Some(User::Linkding {
@@ -713,6 +715,29 @@ mod tests {
             );
             assert_eq!(names(Destination::select(&config, Some("b"), None)), ["b"]);
         }
+    }
+
+    /// As a `--pinboard-token` is compared with an entry's own.
+    #[test]
+    fn two_entries_whose_users_differ_only_in_case_are_refused() {
+        let config = |second: &str| {
+            Config::parse(&format!(
+                "[[pinboard]]\ntoken = \"alice:SECRET\"\n\
+                 [[pinboard]]\nname = \"b\"\ntoken = \"{second}\"\n"
+            ))
+            .unwrap()
+        };
+        let same = config("Alice:SECRET2");
+        let error = Destination::select(&same, None, None)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(error.contains("the same Pinboard account"), "{error}");
+        let other = config("alicia:SECRET2");
+        assert_eq!(
+            names(Destination::select(&other, None, None)),
+            ["pinboard", "b"]
+        );
     }
 
     #[test]

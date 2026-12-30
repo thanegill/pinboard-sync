@@ -2583,6 +2583,33 @@ async fn a_change_that_would_cut_a_whole_note_leaves_the_bookmark_alone() {
     assert_left_whole(&stored, &onto_target()).await;
 }
 
+/// The address goes along as the title, which leaves the note less room than it has now.
+#[tokio::test]
+async fn an_untitled_bookmark_is_left_alone_when_its_address_would_cut_its_note() {
+    let retag = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            tags: tag_list(&["a", "c"]),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    let url = format!("https://near/{}", "long-path/".repeat(10));
+    let titled = Bookmark {
+        title: "T".into(),
+        ..bookmark(&url)
+    };
+    let titled = with_note_just_under_the_budget(&FakePinboard::trimming(), &titled);
+    let pinboard = FakePinboard::trimming();
+    let outcome = run(&pinboard, std::slice::from_ref(&titled), &retag).await;
+    assert_eq!((outcome.changed, outcome.refused), (1, 0));
+    assert_eq!(pinboard.updated.borrow()[0].extended, titled.note);
+
+    let untitled = Bookmark {
+        title: String::new(),
+        ..titled
+    };
+    assert_left_whole(&untitled, &retag).await;
+}
+
 #[tokio::test]
 async fn tags_with_no_room_beside_a_whole_note_leave_the_bookmark_alone() {
     let stored =
@@ -3638,6 +3665,98 @@ fn distinct_note(count: u64) -> String {
         .map(|n| format!("{:016x} para", n.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ n))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// A write titles an untitled bookmark with its address, which must not turn into a title of
+/// its own by moving again: a merge would keep it over a duplicate's real one.
+#[tokio::test]
+async fn an_address_as_title_follows_each_move_and_a_real_title_stays() {
+    const FIRST: &str = "https://x/first";
+    const SECOND: &str = "https://x/second";
+    const THIRD: &str = "https://x/third";
+    const DUPLICATE: &str = "https://x/duplicate";
+    const ELSEWHERE: &str = "https://elsewhere/";
+    for (title, second, third, merged) in [
+        ("", SECOND, THIRD, "Real"),
+        (FIRST, SECOND, THIRD, "Real"),
+        ("Mine", "Mine", "Mine", "Mine"),
+        (ELSEWHERE, ELSEWHERE, ELSEWHERE, ELSEWHERE),
+    ] {
+        let titled = |url: &str, title: &str| Bookmark {
+            title: title.into(),
+            ..bookmark(url)
+        };
+        let mut account = vec![titled(FIRST, title)];
+        for (from, to, expected) in [
+            (FIRST, SECOND, second),
+            (SECOND, THIRD, third),
+            (DUPLICATE, THIRD, merged),
+        ] {
+            if from == DUPLICATE {
+                account.push(titled(DUPLICATE, "Real"));
+            }
+            let pass = FakePass(|bookmark: &Bookmark| {
+                let is_moved = bookmark.url.as_str() == from;
+                Ok(Plan::Bookmark(Bookmark {
+                    url: if is_moved {
+                        u(to)
+                    } else {
+                        bookmark.url.clone()
+                    },
+                    ..unchanged_plan(bookmark)
+                }))
+            });
+            for expected_changes in [1, 0] {
+                let pinboard = FakePinboard::default();
+                let outcome = run(&pinboard, &account, &pass).await;
+                assert_eq!(outcome.changed, expected_changes, "{title:?} to {to}");
+                account = crate::test_support::replay(&account, &pinboard.ops.borrow());
+            }
+            let titles: Vec<&str> = account.iter().map(|b| b.title.as_str()).collect();
+            assert_eq!(titles, [expected], "{title:?} to {to}");
+        }
+    }
+}
+
+/// Pinboard is sent the address as title of an untitled bookmark, so a later merge must not
+/// take it for one a user gave.
+#[tokio::test]
+async fn a_merge_takes_a_real_title_over_a_blank_one_or_an_address() {
+    const TARGET: &str = "https://x/target";
+    const MOVER: &str = "https://x/mover";
+    for (target_title, mover_title, merged) in [
+        (TARGET, "Real", "Real"),
+        ("", "Real", "Real"),
+        (" ", "Real", "Real"),
+        ("Real", MOVER, "Real"),
+        ("", MOVER, TARGET),
+        (TARGET, "", TARGET),
+        (MOVER, "Real", MOVER),
+    ] {
+        for is_in_slice in [true, false] {
+            let titled = |url: &str, title: &str| Bookmark {
+                title: title.into(),
+                note: format!("note of {url}"),
+                ..bookmark(url)
+            };
+            let all = [titled(TARGET, target_title), titled(MOVER, mover_title)];
+            let slice = if is_in_slice { &all[..] } else { &all[1..] };
+            let pass = FakePass(|bookmark: &Bookmark| {
+                Ok(Plan::Bookmark(Bookmark {
+                    url: u(TARGET),
+                    ..unchanged_plan(bookmark)
+                }))
+            });
+            let pinboard = FakePinboard::default();
+
+            let outcome = run_over(&pinboard, &all, slice, WriteMode::Live, &pass).await;
+            assert_eq!(outcome.write_failed, 0);
+
+            let updated = pinboard.updated.borrow();
+            let titles: Vec<&str> = updated.iter().map(|b| b.description.as_str()).collect();
+            assert_eq!(titles, [merged], "{target_title:?} and {mover_title:?}");
+        }
+    }
 }
 
 #[tokio::test]

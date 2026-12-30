@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use url::Url;
 
 use super::{html_quotes, is_word_or_current, retag};
-use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
+use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
 use crate::config::own_then_configured;
 use crate::github::gists::{gist_root_id, is_gist_host, GistConfig, GitHubGist, FILES};
@@ -145,7 +145,9 @@ impl CleanupPass for GistCleanupPass<'_> {
         let is_users_quote =
             !self.html_quotes.contains(&bookmark.url) && !note_is_current(&bookmark.note, gist);
         let quoting_note = if is_users_quote { "" } else { &bookmark.note };
-        let owns_title = synced && title_is_tool_generated(&title, quoting_note, gist);
+        let owns_title = synced
+            && (is_no_title(&title, &bookmark.url)
+                || title_is_tool_generated(&title, quoting_note, gist));
         let owns_note = !is_users_quote && note_is_tool_generated(&bookmark.note, gist, synced);
         if owns_note {
             note = gist.note();

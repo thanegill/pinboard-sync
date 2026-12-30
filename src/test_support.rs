@@ -499,9 +499,13 @@ impl FakePinboard {
         )
     }
 
-    /// `b` as the Pinboard client sends it: fitted, and each tag once.
+    /// `b` as the Pinboard client sends it: fitted, each tag once, and its address for a
+    /// title it hasn't.
     fn as_sent(&self, b: &Bookmark) -> Bookmark {
-        let fitted = self.fit(b.clone());
+        let mut fitted = self.fit(b.clone());
+        if fitted.title.trim().is_empty() {
+            fitted.title = fitted.url.to_string();
+        }
         Bookmark {
             tags: Tags::parse(&fitted.tags.joined()),
             ..fitted

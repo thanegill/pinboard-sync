@@ -808,6 +808,52 @@ mod between_the_budget_and_the_limit {
         );
     }
 
+    /// Pinboard requires a title. One is added only to a bookmark written for another reason.
+    #[tokio::test]
+    async fn an_untitled_bookmark_gets_its_address_as_title_once_it_is_rewritten() {
+        let server = MockServer::start().await;
+        Mock::given(path("/posts/add"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result_code": "done"})))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        for (title, note) in [("", "short".to_owned()), (" ", "a long note ".repeat(800))] {
+            let before = sent_urls(&server).await.len();
+            let stored = client.fit(Bookmark {
+                title: title.into(),
+                note,
+                ..post()
+            });
+            let same = cleanup(&client, &stored, &stored, WriteMode::Live).await;
+            assert_eq!((same.changed, same.write_failed), (0, 0));
+            assert_eq!(sent_urls(&server).await.len(), before);
+
+            let retagged = Bookmark {
+                tags: tag_list(&["retagged"]),
+                ..stored.clone()
+            };
+            let run = cleanup(&client, &stored, &retagged, WriteMode::Live);
+            let (first, logs) = capturing_logs(Box::pin(run)).await;
+            assert_eq!((first.changed, first.write_failed), (1, 0));
+            let named = format!("{} has no title", stored.url);
+            assert!(logs.iter().any(|line| line.contains(&named)), "{logs:?}");
+            let sent = sent_urls(&server).await.remove(before);
+            let sent_as = |name| {
+                let mut pairs = sent.query_pairs();
+                let value = pairs.find(|(key, _)| key == name).map(|(_, value)| value);
+                value.unwrap().into_owned()
+            };
+            assert_eq!(sent_as("description"), stored.url.as_str());
+            let rewritten = Bookmark {
+                title: sent_as("description"),
+                note: sent_as("extended"),
+                ..retagged.clone()
+            };
+            assert_eq!(rewritten.note, client.fit(retagged.clone()).note);
+            assert_eq!(client.fit(rewritten.clone()), rewritten);
+        }
+    }
+
     #[tokio::test]
     async fn a_rewrite_over_the_limit_is_refused_up_front_dry_run_included() {
         let server = MockServer::start().await;

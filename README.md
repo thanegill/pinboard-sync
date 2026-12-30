@@ -552,6 +552,11 @@ retries a new bookmark with a shorter note instead. A bookmark too long even wit
 is never sent: `sync` fails it, and `cleanup` refuses it before writing anything, which
 `cleanup --dry-run` shows (`sync`'s dry run can't).
 
+**A Pinboard bookmark with no title gets its address as one** when `cleanup` changes
+something else about it, as Pinboard requires a title. The log says so; `--dry-run` doesn't.
+When a bookmark whose title is only its address moves, the old address goes: Pinboard gets the
+new one as title, and linkding none, for which it shows the address.
+
 - **Reddit**: moves each Reddit bookmark to your `reddit_domain` (default
   `old.reddit.com`), unwrapping `over18` redirects. One on a site of Reddit's that isn't
   the forum, such as `developers.reddit.com`, is left alone. A bookmark already on some
@@ -571,12 +576,12 @@ is never sent: `sync` fails it, and `cleanup` refuses it before writing anything
   capitals stays as it is spelled. It refreshes only what `sync github` wrote: notes when
   empty or in sync's shape; base, `lang:` and owner tags on bookmarks carrying an
   account's first non-empty `tags` entry (`github-star`), with that account's settings;
-  the title while it is still `owner/repo`; and, under `use_post_date`, the running
-  account's star date while title and notes are still the tool's. So a repo saved by hand
-  or by `sync hackernews` keeps its title, tags and date. A repo gone (404), blocked (DMCA
-  451, ToS 403) or behind SSO the token can't use keeps only the URL fix, with a warning
-  for the last two. With a query or fragment its URL stays too, as it may be a page that
-  is no repo, such as `github.com/topics/rust?l=go`.
+  the title while it is still `owner/repo`, blank or the bookmark's address; and, under
+  `use_post_date`, the running account's star date while title and notes are still the
+  tool's. So a repo saved by hand or by `sync hackernews` keeps its title, tags and date.
+  A repo gone (404), blocked (DMCA 451, ToS 403) or behind SSO the token can't use keeps
+  only the URL fix, with a warning for the last two. With a query or fragment its URL stays
+  too, as it may be a page that is no repo, such as `github.com/topics/rust?l=go`.
 
   Gists get the same treatment in a second pass, unless the running account has
   `gists = false`. Each is canonicalized to `https://gist.github.com/<owner>/<id>`,
@@ -627,9 +632,10 @@ INFO  pinboard: hackernews: 1 bookmark(s) left alone because of duplicates, each
 `[defaults.pinboard]` or `[defaults.linkding]`, has `cleanup` merge them there, on scheduled
 runs too. `--merge-duplicates` does it for one run on every destination it covers, and
 `--merge-duplicates=false` turns it off for one. Tags are unioned, notes concatenated, and
-the bookmark already there keeps its title, date and to-read state. **The absorbed bookmark
-is then deleted**, and when the merge adds nothing, that delete is all it does. So read the
-`absorb <url>` lines first, one per bookmark a merge would delete:
+the bookmark already there keeps its title, date and to-read state, but takes the other's
+title when its own is blank or only its address. **The absorbed bookmark is then deleted**,
+and when the merge adds nothing, that delete is all it does. So read the `absorb <url>` lines
+first, one per bookmark a merge would delete:
 
 ```sh
 saved-bookmark-sync cleanup --all --merge-duplicates --dry-run

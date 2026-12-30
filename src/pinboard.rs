@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use log::{debug, warn};
+use log::{debug, info, warn};
 use serde::Deserialize;
 use url::Url;
 
@@ -75,6 +75,10 @@ const ALREADY_EXISTS: &str = "item already exists";
 /// The `result_code` of a failure Pinboard doesn't explain, which may be its own; any other
 /// says what is wrong with the bookmark.
 const UNEXPLAINED: &str = "something went wrong";
+
+fn is_untitled(b: &Bookmark) -> bool {
+    b.title.trim().is_empty()
+}
 
 /// Half of `budget`, or `None` below [`MIN_URL_BYTES`].
 fn halved(budget: usize) -> Option<usize> {
@@ -380,12 +384,20 @@ impl PinboardClient {
             // Once the trim is final: a warning per halved budget would read like several
             // notes were cut. `cleanup` warns itself of notes `fit` already cut.
             warn_note_cut(self, &b.url, &b.note, &extended);
+            if is_untitled(b) {
+                info!(
+                    "{} has no title, which Pinboard requires: written with its address as one",
+                    b.url
+                );
+            }
             return Ok(posted);
         }
     }
 
     /// Every `posts/add` param except `extended` and `replace`, none of them trimmed. `href`,
-    /// `tags` and `dt` are `b`'s, rendered; with no `dt` the param is left out.
+    /// `tags` and `dt` are `b`'s, rendered; with no `dt` the param is left out. With no title,
+    /// which Pinboard requires, `b` gets its `href` as one. [`Self::fit`] leaves that out, or
+    /// `cleanup` would rewrite every untitled bookmark for that alone.
     fn add_params<'a>(
         &'a self,
         b: &'a Bookmark,
@@ -393,9 +405,10 @@ impl PinboardClient {
         tags: &'a str,
         dt: Option<&'a str>,
     ) -> Vec<(&'a str, &'a str)> {
+        let title = if is_untitled(b) { href } else { &b.title };
         let mut fixed = vec![
             ("url", href),
-            ("description", b.title.as_str()),
+            ("description", title),
             ("tags", tags),
             ("shared", if b.public { "yes" } else { "no" }),
             ("toread", if b.read_later { "yes" } else { "no" }),
@@ -968,11 +981,12 @@ mod tests {
         let c = test_client();
         let titled = |len: usize, timestamp| {
             let mut b = Bookmark {
+                title: "t".into(),
                 note: "a long note ".repeat(800),
                 timestamp,
                 ..crate::test_support::stored_at("https://example.com/long")
             };
-            b.title = "t".repeat(len - c.sent_without_note(&b));
+            b.title = "t".repeat(1 + len - c.sent_without_note(&b));
             assert_eq!(c.sent_without_note(&b), len);
             b
         };

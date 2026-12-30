@@ -160,6 +160,8 @@ with no credential.
 - `backup` no longer overwrites a good snapshot with an incomplete read, such as one that
   stopped at a page cap, or one in an unknown shape. That read goes in `incomplete/` beside
   it, or nothing is written.
+- `backup` fails, and keeps the last snapshot, when an account that had bookmarks answers
+  with none. The error says how to accept it if you did delete them all.
 - `backup` removes the temporary files that killed runs left in its directory.
 
 ## [0.7.0] - 2026-11-11

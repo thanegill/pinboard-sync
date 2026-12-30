@@ -664,6 +664,61 @@ async fn a_good_read_of_one_target_keeps_what_another_set_aside() {
     assert!(dir.join("incomplete/raw/github-work.json").exists());
 }
 
+/// A source with this many bookmarks.
+struct Holding(usize);
+
+impl BackupSource for Holding {
+    async fn dump(&self) -> Result<BackupDump, SourceError> {
+        let body = serde_json::to_string(&vec![0; self.0]).unwrap();
+        Ok(BackupDump {
+            raw: vec![page("", RawKind::Json, &body)],
+            records: Ok(vec![ExportBookmark::from(&bookmark()); self.0]),
+            truncated: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_answer_with_no_bookmarks_does_not_replace_a_snapshot_that_has_some() {
+    let scratch = scratch_dir("backup-emptied");
+    let dir = scratch.path();
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    back_up_once(&Holding(2), "pinboard", dir).await;
+    let kept = snapshot(dir);
+
+    let normalized = dir.join("normalized/pinboard.json");
+    for mode in [WriteMode::DryRun, WriteMode::Live] {
+        let error = run_job(&Holding(0), "pinboard", dir, mode).await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains("the last snapshot has 2"), "{error}");
+        assert!(error.contains(&normalized.display().to_string()), "{error}");
+        assert_eq!(snapshot(dir), kept);
+    }
+
+    back_up_once(&Holding(1), "pinboard", dir).await;
+    std::fs::remove_file(normalized).unwrap();
+    back_up_once(&Holding(0), "pinboard", dir).await;
+    let emptied = [
+        ("normalized/pinboard.json", "[]"),
+        ("raw/pinboard.json", "[]"),
+    ];
+    assert_eq!(snapshot(dir), files(&emptied));
+}
+
+#[tokio::test]
+async fn an_empty_answer_replaces_nothing_after_a_first_run_that_died_between_the_halves() {
+    let scratch = scratch_dir("backup-died-between");
+    let dir = scratch.path();
+    // Dies after the first file, and so before `write_manifest`.
+    run_with_no_room_for_raw(&Holding(1), dir).await;
+    let landed = snapshot(dir);
+
+    let refused = run_job(&Holding(0), "pinboard", dir, WriteMode::Live).await;
+    assert!(refused.is_err());
+    assert_eq!(snapshot(dir), landed);
+}
+
 #[tokio::test]
 async fn an_unusable_read_replaces_an_unusable_one() {
     let scratch = scratch_dir("backup-partial-twice");

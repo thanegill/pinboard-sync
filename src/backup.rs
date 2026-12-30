@@ -500,6 +500,10 @@ pub async fn run_job<S: BackupSource>(
         check_writable(file)?;
     }
 
+    if dump.truncated.is_none() && dump.records.as_ref().is_ok_and(Vec::is_empty) {
+        check_was_empty(&dir.join(normalized_path(stem)))?;
+    }
+
     // Before the dry-run branch too. Neither is an `Err`: a schema break is when the
     // verbatim body is worth keeping, and a truncated snapshot beats none.
     let mut unusable: Vec<String> = Vec::new();
@@ -546,6 +550,8 @@ pub async fn run_job<S: BackupSource>(
     if unusable.is_none() {
         forget_unusable(dir, &in_place)?;
     }
+    // First, as `check_was_empty` goes by it: a run killed after the raw half alone would
+    // leave that to be replaced by an empty answer.
     let normalized = normalized_path(stem);
     files.sort_by_key(|file| file.path != normalized);
 
@@ -582,6 +588,25 @@ pub async fn run_job<S: BackupSource>(
     }
 
     Ok(outcome)
+}
+
+/// Error if the snapshot half at `normalized` holds bookmarks, for a read that found none: a
+/// service that wrongly answers with an empty list looks like an emptied account, and only
+/// the user can tell the two apart.
+fn check_was_empty(normalized: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(normalized) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read.with_context(|| format!("reading {}", normalized.display()))?,
+    };
+    let held = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text).map_or(0, |b| b.len());
+    if held > 0 {
+        bail!(
+            "it answered with no bookmarks, and the last snapshot has {held}, so that one \
+             stays; if they really are all gone, delete {} and run this again",
+            normalized.display()
+        );
+    }
+    Ok(())
 }
 
 /// Where a read that can't be vouched for goes, in the layout of the directory it is in,

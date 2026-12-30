@@ -813,6 +813,9 @@ notes Pinboard stores cut.
   good run deletes it. With no good snapshot yet, it is written in the usual place. An answer
   in a shape the tool doesn't know fails the target too. It is kept the same way where it
   could be read to the end, and otherwise nothing is written.
+- An account that suddenly has no bookmarks at all fails its target and keeps its last
+  snapshot, since a service's fault looks the same. If you did empty it, delete the
+  `normalized/` file the error names and run the backup again.
 - The directory comes from `--out DIR` or `[backup].directory`, with no default, and an
   empty one is an error. `backup <target>` runs one service or account, and `--all` every
   Pinboard account plus every configured account. With `[[linkding]]` entries and no

@@ -20,6 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
 use reqwest::header::AUTHORIZATION;
 use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use time::{Duration, OffsetDateTime};
@@ -36,7 +37,7 @@ use crate::config::{NoteField, QuoteStyle};
 use crate::github::gists::FILES;
 use crate::hackernews::HN_LINK;
 use crate::htmltext::{has_one_quote_apart, markdown_quote_to_html, quotes_to_markdown};
-use crate::http::answered_a_retry;
+use crate::http::{answered_a_retry, redact};
 use crate::reddit::model::THREAD;
 use crate::tags::{folded, Tags};
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
@@ -906,7 +907,7 @@ impl LinkdingClient {
         for listing in Listing::ALL {
             let endpoint = self.endpoint(listing)?;
             let changed = self.read(&endpoint, &query, |page| {
-                let page: Page = serde_json::from_value(page)?;
+                let page: Page = self.listed(page)?;
                 let changed = page.results.into_iter().map(|raw| {
                     let id = id_of(&raw)?;
                     let stored = self.parse(id, raw.clone())?;
@@ -977,7 +978,9 @@ impl LinkdingClient {
                 return Ok(None);
             }
             let raw = self.answer(endpoint, resp, Access::Read).await?;
-            parse(raw).map(Some)
+            parse(raw)
+                .map(Some)
+                .with_context(|| format!("reading {endpoint}"))
         }
         .await;
         if was_retried {
@@ -1021,13 +1024,20 @@ impl LinkdingClient {
         .await
     }
 
+    /// The page of a listing in `answer`.
+    fn listed<T: DeserializeOwned>(&self, answer: Value) -> Result<T> {
+        serde_json::from_value(answer).map_err(|e| {
+            let problem = redact(&e.to_string(), &[&self.token]);
+            anyhow!("malformed listing: {problem}")
+        })
+    }
+
     /// The page copies and uploaded files of the bookmark `id`, unfinished ones too.
     async fn assets(&self, id: i64) -> Result<Vec<Asset>> {
         let endpoint = self.bookmark_endpoint(id, "assets/")?;
         let query = page_query(0, WHOLE_LISTING);
         let assets = self.read(&endpoint, &query, |raw| {
-            let page: AssetPage = serde_json::from_value(raw)
-                .with_context(|| format!("parsing the assets {endpoint} listed"))?;
+            let page: AssetPage = self.listed(raw)?;
             Ok(page.results)
         });
         // A bookmark that is gone has none to lose.

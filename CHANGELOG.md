@@ -64,6 +64,12 @@ with no credential.
 - **Breaking:** `cleanup` leaves bookmarks that would end up at one URL alone, and reports
   them. To merge them as before, which deletes all but one, set `merge_duplicates = true` on
   the destination or pass `--merge-duplicates`.
+- **Breaking:** `backup` refuses a flag for another user than the account whose files it
+  would write: a username, or a Pinboard token, that isn't the account's. Give that user an
+  entry of their own.
+- **Breaking:** with several accounts of a source, `backup` takes `--github-token`,
+  `--reddit-username`, `--reddit-cookie` and `--hn-username` only beside an account's name.
+  `sync <source> --all` and `backup <source> --all` refuse them then.
 - Every log line about a destination or a source's account starts with its name, such as
   `pinboard:` or `linkding[home]: github[work]:`.
 - A dry run's listing has the destination as a heading.

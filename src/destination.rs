@@ -167,6 +167,24 @@ impl<'a> Destination<'a> {
         }
     }
 
+    /// Error if `token`, from `--pinboard-token`, is known to be another user's than the
+    /// entry's own: a backup would write that user's bookmarks into this entry's files.
+    pub fn refuse_another_users_token(&self, token: &str) -> Result<()> {
+        let (Some(User::Pinboard { name: own }), Some((given, _))) =
+            (self.user(), token.trim().split_once(':'))
+        else {
+            return Ok(());
+        };
+        if given.eq_ignore_ascii_case(&own) {
+            return Ok(());
+        }
+        bail!(
+            "--pinboard-token is another user's than the token of {}, so that user's bookmarks \
+             would be written to its files; give that user a `[[pinboard]]` entry",
+            self.label()
+        );
+    }
+
     /// Error if two of `selected` are known to be for one [`User`].
     fn check_accounts_differ(selected: &[Self]) -> Result<()> {
         let mut first_of_user = HashMap::new();

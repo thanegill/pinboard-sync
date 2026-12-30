@@ -913,6 +913,12 @@ backup filename (`a.b` and `a/b`, `Alice` and `alice`, `default` and no selector
 GitHub, whose gists get a file of their own, `personal` and `personal-gists`). A username
 from a flag, a variable or a file doesn't count.
 
+A credential or username flag is for one account. With several of the source, `backup`
+takes it only beside an account's name, and `<source> --all` not at all. `backup` refuses
+one that is known to be another user's than the account's, whose files it would write. A
+GitHub token or Reddit cookie doesn't say whose it is, so be sure to name the right
+account.
+
 **Tags are config-only**; there are no tag flags. Setting `tags` replaces the default
 list, so include the base tag yourself. Setting a prefixed or conditional tag to `""`
 disables it. A tag or prefix with whitespace or a comma is rejected, and values placed

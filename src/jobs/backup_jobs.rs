@@ -8,8 +8,8 @@ use anyhow::{bail, Context, Result};
 use log::warn;
 
 use super::{
-    build_every, build_job, build_selected, Built, Selection, SkippedTarget, SourceAccount,
-    SourceClient, SyncJob, SyncOverrides,
+    build_every, build_job, build_selected, refuse_secret_flag_for_several, Built, Selection,
+    SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
 };
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
@@ -23,6 +23,7 @@ use crate::linkding::LinkdingClient;
 use crate::log_context::{
     expect_destination, naming_destination, naming_destination_sync, naming_source,
 };
+use crate::secrets::SecretRung;
 use crate::source::SourceError;
 
 /// One backup target: which client to dump and what to name its files.
@@ -135,6 +136,9 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let token_flag = args.pinboard_token.as_deref();
             let destinations =
                 Destination::select_pinboard(config, args.account.as_deref(), token_flag)?;
+            if let (Some(token), [only]) = (token_flag, destinations.as_slice()) {
+                only.refuse_another_users_token(token)?;
+            }
             let Built { targets, skipped } = match destinations.as_slice() {
                 [only] => Built::one(
                     build_destination_backup_job(only, |each| {
@@ -245,6 +249,9 @@ fn build_source_backup_plan<A: SourceAccount>(
     mode: WriteMode,
     config: &Config,
 ) -> Result<BackupPlan> {
+    if selection == Selection::One(None) {
+        refuse_secret_flag_for_several::<A>(overrides, config)?;
+    }
     let Built { targets, skipped } =
         build_selected(selection, overrides, config, build_backup_job::<A>)?;
     Ok(BackupPlan {
@@ -253,6 +260,25 @@ fn build_source_backup_plan<A: SourceAccount>(
         out,
         mode,
     })
+}
+
+/// Error if a flag names another user than `account`, whose files the backup would write.
+fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverrides) -> Result<()> {
+    let Some(own) = account.username() else {
+        return Ok(());
+    };
+    for (spec, flag) in A::secret_flags(overrides) {
+        let given = flag.as_deref().unwrap_or_default().trim();
+        if spec.is_username() && spec.accepts(given) && !A::is_same_user(given, &own) {
+            bail!(
+                "{} is not this account's `username`, so another user's bookmarks would be \
+                 written to its files; give that user a `[[{}]]` entry",
+                spec.source(SecretRung::Flag),
+                A::SOURCE
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One account's `SyncJob` as a backup job, without the settings only a write uses.
@@ -267,6 +293,9 @@ fn build_backup_job<A: SourceAccount>(
         hook,
         settings: _,
     } = build_job(account, overrides, config)?;
+    if let Some(account) = account {
+        refuse_another_username(account, overrides)?;
+    }
     Ok(BackupJob {
         stem: config::source_backup_stem(account),
         label,
@@ -371,6 +400,93 @@ mod tests {
         };
         let plan = build_backup_plan(backup_all(), &config).expect("plans");
         assert_eq!(plan.jobs[0].hook.as_deref(), Some("env-hook"));
+    }
+
+    const ACCOUNTS: &str = "[[reddit]]\nname = \"main\"\nusername = \"Alice\"\ncookie = \"a\"\n\
+                            [[github]]\nname = \"work\"\ntoken = \"a\"\n\
+                            [[hackernews]]\nusername = \"alice\"\n\
+                            [[pinboard]]\ntoken = \"alice:a\"\n";
+
+    /// The file stems `backup <args>` plans for, or its error.
+    fn plan(config: &str, args: &str) -> Result<Vec<String>> {
+        let argv = ["saved-bookmark-sync", "backup"];
+        let cli = crate::test_support::parse_cli(argv.into_iter().chain(args.split(' ')))?;
+        let crate::cli::Command::Backup(cmd) = cli.command else {
+            panic!("not a backup");
+        };
+        let mut plan = build_backup_plan(cmd, &Config::parse(config)?)?;
+        if let Some(skipped) = plan.skipped.pop() {
+            return Err(skipped.reason);
+        }
+        Ok(plan.jobs.into_iter().map(|job| job.stem).collect())
+    }
+
+    #[test]
+    fn a_flag_for_another_user_never_takes_an_accounts_files() {
+        for args in [
+            "reddit --reddit-username bob",
+            "reddit main --reddit-username bob",
+            "reddit --all --reddit-username bob",
+            "hackernews --hn-username bob",
+            "hackernews --hn-username Alice",
+            "pinboard --pinboard-token bob:b",
+            "pinboard pinboard --pinboard-token bob:b",
+        ] {
+            let error = format!("{:#}", plan(ACCOUNTS, args).unwrap_err());
+            assert!(error.contains("written to its files"), "{args}: {error}");
+        }
+        for (args, stem) in [
+            ("reddit --reddit-username alice", "reddit-main"),
+            ("reddit --reddit-cookie b", "reddit-main"),
+            ("github --github-token b", "github-work"),
+            ("github --all --github-token b", "github-work"),
+            ("hackernews --hn-username alice", "hackernews-alice"),
+            ("pinboard --pinboard-token Alice:b", "pinboard"),
+        ] {
+            assert_eq!(plan(ACCOUNTS, args).unwrap(), [stem], "{args}");
+        }
+    }
+
+    #[test]
+    fn flags_alone_back_up_with_no_config() {
+        for (args, stem) in [
+            (
+                "reddit --reddit-username bob --reddit-cookie b",
+                "reddit-default",
+            ),
+            ("github --github-token b", "github-default"),
+            ("hackernews --hn-username bob", "hackernews-default"),
+            ("pinboard --pinboard-token bob:b", "pinboard"),
+        ] {
+            assert_eq!(plan("", args).unwrap(), [stem], "{args}");
+        }
+    }
+
+    #[test]
+    fn a_secret_flag_with_several_accounts_needs_the_one_it_is_for() {
+        let two = format!(
+            "{ACCOUNTS}[[reddit]]\nname = \"alt\"\nusername = \"bob\"\ncookie = \"b\"\n\
+             [[github]]\nname = \"home\"\ntoken = \"b\"\n\
+             [[hackernews]]\nusername = \"bob\"\n"
+        );
+        for args in [
+            "github --github-token c",
+            "github --all --github-token c",
+            "reddit --reddit-cookie c",
+            "reddit --all --reddit-cookie c",
+            "hackernews --hn-username bob",
+        ] {
+            let error = plan(&two, args).unwrap_err().to_string();
+            assert!(error.contains("is for one account"), "{args}: {error}");
+        }
+        for (args, stem) in [
+            ("github", "github-work"),
+            ("github home --github-token c", "github-home"),
+            ("reddit alt --reddit-username bob", "reddit-alt"),
+            ("hackernews bob --hn-username bob", "hackernews-bob"),
+        ] {
+            assert_eq!(plan(&two, args).unwrap(), [stem], "{args}");
+        }
     }
 
     #[tokio::test]

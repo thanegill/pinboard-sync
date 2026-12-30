@@ -87,6 +87,8 @@ with no credential.
   changes one, it gives it its address as title. Such a write failed on every run. A merge
   prefers a duplicate's real title to such an address, and `cleanup github` replaces it on a
   star or gist that `sync` wrote.
+- `cleanup` waits `rate_limit_secs` before a delete on Pinboard too, as Pinboard asks, so a
+  run that moves or merges many bookmarks takes longer.
 - A redirect from Pinboard's API is an error. It was followed, which told the server it led
   to the token, and that server's answer to a write passed for Pinboard's.
 - `sync` no longer overwrites a bookmark saved by hand while it was running.

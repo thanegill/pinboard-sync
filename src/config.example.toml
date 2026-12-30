@@ -23,7 +23,7 @@
 # token_file = "/run/secrets/pinboard-token"
 public = false                           # write bookmarks public
 toread = false                           # mark new bookmarks unread
-rate_limit_secs = 3                      # seconds between posts/add writes
+rate_limit_secs = 3                      # seconds between writes, deletes included
 # limit = "auto"                         # "auto", "all", or a cap on new bookmarks per run
 use_post_date = false                    # date bookmarks by the source post date
 post_date_max_age_days = 30              # only backdate posts this recent; older use now

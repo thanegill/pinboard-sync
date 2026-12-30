@@ -1213,12 +1213,11 @@ async fn a_first_delete_that_finds_no_item_fails() {
 }
 
 #[tokio::test]
-async fn successive_adds_wait_out_the_rate_limit_between_them() {
+async fn successive_writes_wait_out_the_rate_limit_between_them() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/posts/add"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result_code": "done"})))
-        .expect(2)
+        .expect(4)
         .mount(&server)
         .await;
     let rate_limit = Duration::from_secs(7);
@@ -1232,12 +1231,14 @@ async fn successive_adds_wait_out_the_rate_limit_between_them() {
 
     let (written, waits) = crate::http::recording_waits(async {
         pinboard.add(&post()).await?;
-        pinboard.add(&post()).await
+        pinboard.add(&post()).await?;
+        pinboard.delete(&post().url).await?;
+        pinboard.delete(&post().url).await
     })
     .await;
 
     written.unwrap();
-    assert_eq!(waits, [rate_limit], "a pause before the second add only");
+    assert_eq!(waits, [rate_limit; 3], "none before the first");
 }
 
 /// Cleanup runs over the real client against a Pinboard whose limit is below the budget:

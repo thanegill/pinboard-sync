@@ -23,7 +23,7 @@ use crate::tags::Tags;
 
 const PINBOARD_BASE: &str = "https://api.pinboard.in/v1";
 
-/// The wait between `posts/add` calls, a 414's retry included (Pinboard asks for ~3s).
+/// The wait between writes, a 414's retry included (Pinboard asks for ~3s between calls).
 pub const RATE_LIMIT: Duration = Duration::from_secs(3);
 /// 5 tries, each retry waiting at least the ~3s Pinboard asks for.
 const BACKOFF: LinearBackoff = LinearBackoff::new(5, RATE_LIMIT);
@@ -205,7 +205,7 @@ pub struct PinboardClient {
     http: RetryingClient,
     /// `username:TOKEN`.
     auth_token: String,
-    /// The pause between successive `posts/add` writes.
+    /// The pause between successive `posts/add` and `posts/delete` calls.
     rate_limit: Duration,
     /// Set by the first write, so [`Self::pace`] spaces only later ones. The futures aren't
     /// `Send`, so a `Cell` is enough.
@@ -253,8 +253,8 @@ impl PinboardClient {
         format!("{}/{path}", self.base)
     }
 
-    /// Pause before each `posts/add` after the first, a 414's retry included: a failed
-    /// attempt still hit the API.
+    /// Pause before each `posts/add` and `posts/delete` after the first, a 414's retry
+    /// included: a failed attempt still hit the API.
     async fn pace(&self) {
         if self.wrote.get() {
             crate::http::sleep(self.rate_limit).await;
@@ -620,6 +620,7 @@ impl BookmarkStore for PinboardClient {
             ("auth_token", self.auth_token.as_str()),
             ("format", "json"),
         ];
+        self.pace().await;
         let resp = self
             .get_with_backoff(&self.url("posts/delete"), &params)
             .await?;

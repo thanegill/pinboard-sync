@@ -181,7 +181,7 @@ pub struct PinboardAccount {
     pub token: Option<String>,
     pub token_env: Option<String>,
     pub token_file: Option<String>,
-    /// Seconds to pause between `posts/add` writes (default 3, what Pinboard asks for).
+    /// Seconds to pause between writes and deletes (default 3, what Pinboard asks for).
     pub rate_limit_secs: Option<u64>,
     /// Write bookmarks public (default private).
     pub public: Option<bool>,

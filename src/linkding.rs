@@ -2,7 +2,7 @@
 //! one, never over one already there, and rewriting those there ([`cleanup`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{anyhow, bail, Context, Result};
 use log::{debug, warn};
@@ -22,7 +22,7 @@ use crate::http::{
 };
 use crate::secrets::SecretSpec;
 use crate::source::SourceError;
-use crate::tags::Tags;
+use crate::tags::{folded, Tags};
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
@@ -328,11 +328,52 @@ enum Access {
     Write,
 }
 
+/// linkding saves a bookmark's tags last.
+const MAYBE_UNTAGGED: &str = "linkding may have saved it without its tags";
+
+/// Whether the request that failed with `error`, and got no answer, may have been received.
+fn may_have_arrived(error: &anyhow::Error) -> bool {
+    let sent = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>());
+    sent.is_some_and(|error| !error.is_connect())
+}
+
+/// That `held`, if the unanswered POST of `sent` stored it, has its tags. A POST that added
+/// them would replace what has been changed there since.
+fn check_tagged(sent: &Saved, held: &Saved) -> Result<(), AddError> {
+    let is_held = |tag: &str| held.tags.iter().any(|held| folded(held) == folded(tag));
+    let mut missing = sent.tags.clone();
+    missing.retain(|tag| !is_held(tag));
+    if missing.is_empty() || held.added != sent.added {
+        return Ok(());
+    }
+    Err(AddError::Refused(anyhow!(
+        "linkding saved it, but failed before its tags; add them there: {}",
+        missing.join(" ")
+    )))
+}
+
 /// What came of a POST.
 enum PostOutcome {
     Written,
     /// linkding held the URL after all, and replaced what it could of that bookmark.
     Replaced,
+}
+
+/// What tells whether a POST made the bookmark found at its URL, and made it whole.
+struct Saved {
+    tags: Vec<String>,
+    added: Option<OffsetDateTime>,
+}
+
+/// What [`LinkdingClient::add`] goes by, each bookmark by its [`url_identity`].
+#[derive(Default)]
+struct Adds {
+    /// Every bookmark, read before the first write and again after one that failed.
+    held: Option<HashMap<String, Saved>>,
+    /// Those sent in a POST that failed and may have been stored.
+    unanswered: HashMap<String, Saved>,
 }
 
 pub struct LinkdingClient {
@@ -343,9 +384,7 @@ pub struct LinkdingClient {
     /// Where an import writes notes. They may be a user's, which [`Self::styled`] then takes
     /// care with.
     import_notes_to: Option<NoteTarget>,
-    /// The [`url_identity`] of every bookmark, read before the first write and again after
-    /// one that failed.
-    held: RefCell<Option<HashSet<String>>>,
+    adds: Box<RefCell<Adds>>,
     /// What [`Self::all`] read, as the writes since left it.
     records: RefCell<cleanup::Records>,
     failures: cleanup::Failures,
@@ -387,7 +426,7 @@ impl LinkdingClient {
             server,
             style: WriteStyle::new(account, defaults),
             import_notes_to: None,
-            held: RefCell::new(None),
+            adds: Box::default(),
             records: RefCell::default(),
             failures: cleanup::Failures::default(),
         })
@@ -444,28 +483,46 @@ impl LinkdingClient {
     /// overwrites the title, notes and tags of the bookmark already there. So the first add
     /// reads every bookmark again, as the run's own read is as old as its sources' reads.
     pub async fn add(&self, b: &Bookmark) -> Result<AddOutcome, AddError> {
-        if self.held.borrow().is_none() {
+        if self.adds.borrow().held.is_none() {
             let held = self
                 .read_held()
                 .await
                 .context("checking what linkding holds before writing")?;
-            self.held.replace(Some(held));
+            self.adds.borrow_mut().held = Some(held);
         }
         let identity = url_identity(b.url.as_str());
-        let is_held = |held: &HashSet<String>| held.contains(&identity);
-        if self.held.borrow().as_ref().is_some_and(is_held) {
-            return Ok(AddOutcome::AlreadyExists);
+        {
+            let mut adds = self.adds.borrow_mut();
+            let Adds { held, unanswered } = &mut *adds;
+            if let Some(held) = held.as_ref().and_then(|held| held.get(&identity)) {
+                if let Some(sent) = unanswered.get(&identity) {
+                    check_tagged(sent, held)?;
+                    unanswered.remove(&identity);
+                }
+                return Ok(AddOutcome::AlreadyExists);
+            }
         }
-        let posted = self.post(b).await;
-        if matches!(posted, Err(AddError::Service(_))) {
-            // It may have been stored all the same, and trying again would replace it.
-            self.held.replace(None);
-        }
-        let outcome = posted?;
-        self.held
-            .borrow_mut()
-            .get_or_insert_default()
-            .insert(identity);
+        let added = utc_whole_seconds(b.timestamp.unwrap_or_else(OffsetDateTime::now_utc))
+            .context("its date can't be written")
+            .map_err(AddError::Refused)?;
+        let sent = Saved {
+            tags: self.fit_new(b.clone()).tags.to_vec(),
+            added: Some(added),
+        };
+        let posted = self.post(b, added).await;
+        let mut adds = self.adds.borrow_mut();
+        let outcome = match posted {
+            Err(AddError::Service(error)) => {
+                // It may have been stored all the same, and trying again would replace it.
+                adds.held = None;
+                adds.unanswered.insert(identity, sent);
+                return Err(AddError::Service(error));
+            }
+            posted => posted?,
+        };
+        adds.unanswered.remove(&identity);
+        adds.held.get_or_insert_default().insert(identity, sent);
+        drop(adds);
         match outcome {
             PostOutcome::Written => Ok(AddOutcome::Written),
             PostOutcome::Replaced => Err(AddError::Refused(anyhow!(
@@ -475,19 +532,24 @@ impl LinkdingClient {
         }
     }
 
-    /// The [`url_identity`] of every bookmark. One whose URL can't be read is an error, since
-    /// a write could then replace it unnoticed.
-    async fn read_held(&self) -> Result<HashSet<String>> {
+    /// Every bookmark by its [`url_identity`]. One whose URL can't be read is an error, since a
+    /// write could then replace it unnoticed.
+    async fn read_held(&self) -> Result<HashMap<String, Saved>> {
         let read = self.read_all().await?;
         read.listings
             .iter()
             .flat_map(|(_, bookmarks)| bookmarks)
             .map(|(id, stored)| {
-                stored
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(url_identity)
-                    .with_context(|| format!("bookmark {id} has no readable `url`"))
+                let url = stored.get("url").and_then(Value::as_str);
+                let url = url.with_context(|| format!("bookmark {id} has no readable `url`"))?;
+                let tags = stored.get("tag_names").and_then(Value::as_array);
+                let tags = tags.into_iter().flatten().filter_map(Value::as_str);
+                let added = stored.get("date_added").and_then(Value::as_str);
+                let saved = Saved {
+                    tags: tags.map(str::to_owned).collect(),
+                    added: added.and_then(parse_rfc3339),
+                };
+                Ok((url_identity(url), saved))
             })
             .collect()
     }
@@ -511,13 +573,11 @@ impl LinkdingClient {
         }
     }
 
-    async fn post(&self, b: &Bookmark) -> Result<PostOutcome, AddError> {
+    /// Send `b`, dated `added`.
+    async fn post(&self, b: &Bookmark, added: OffsetDateTime) -> Result<PostOutcome, AddError> {
         if let Some(why) = over_limit(b) {
             return Err(AddError::Refused(anyhow!(why)));
         }
-        let added = utc_whole_seconds(b.timestamp.unwrap_or_else(OffsetDateTime::now_utc))
-            .context("its date can't be written")
-            .map_err(AddError::Refused)?;
         let Bookmark {
             title, note, tags, ..
         } = self.fit_new(b.clone());
@@ -528,6 +588,7 @@ impl LinkdingClient {
             );
         }
         self.warn_cut_tags(b);
+        let has_tags = tags.iter().next().is_some();
         let (notes, description) = self.note_fields(&note);
         let body = json!({
             "url": b.url.as_str(),
@@ -556,13 +617,23 @@ impl LinkdingClient {
                     .query(&query)
                     .json(&body)
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                if has_tags && may_have_arrived(&error) {
+                    error.context(MAYBE_UNTAGGED)
+                } else {
+                    error
+                }
+            })?;
         let status = resp.status();
         let stored: Written =
             self.answer(&endpoint, resp, Access::Write)
                 .await
                 .map_err(|error| match status {
                     StatusCode::FORBIDDEN => AddError::RefusedForNow(error),
+                    _ if status.is_server_error() && has_tags => {
+                        AddError::Service(error.context(MAYBE_UNTAGGED))
+                    }
                     _ => AddError::for_status(status, error),
                 })?;
         // A retry of a lost answer finds what the first attempt stored, which matches.
@@ -750,10 +821,11 @@ impl BackupSource for LinkdingClient {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use proptest::prelude::*;
 
     use super::*;
-    use crate::tags::folded;
     use crate::test_support::stored_at;
 
     #[test]

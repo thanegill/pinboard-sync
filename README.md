@@ -238,6 +238,10 @@ entry. To see what `sync` alone would write, stop the scheduled runs, add the en
   just before its first write and skips every URL linkding counts as the same, which
   ignores the host's case, a trailing slash and the order of the query. If one is saved
   there while the writes are going on, `sync` can only report that it was replaced.
+- **A bookmark saved without its tags**, when linkding fails halfway through, is an error. It
+  names the tags if linkding works again during the run, and otherwise says that they may be
+  missing. Check the bookmark and add them by hand: the next `sync` finds it there and says
+  nothing.
 - **Notes** go in linkding's Markdown notes, with quotes as `>` lines. `note_field =
   "description"` puts them in the plain text under the title, and `quote_style = "html"`
   keeps `<blockquote>`. linkding doesn't render a fenced code block inside a quote. After

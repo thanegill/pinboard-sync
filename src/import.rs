@@ -128,8 +128,8 @@ pub async fn import(
             done.failed += report.tally.failed;
             done.left = report.tally.left;
             done.written = report.written.into_iter().collect();
-            // Saved there during the run, by another program or by a write that failed
-            // halfway, as linkding saves a bookmark before its tags.
+            // Saved there during the run, by another program or by a write whose answer was
+            // lost.
             done.already_there += report.already_there.len();
             let (differing, uncompared) = plan.compare_late(client, &report.already_there).await;
             log_differing(&differing);

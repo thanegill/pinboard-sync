@@ -481,17 +481,21 @@ async fn a_bookmark_saved_meanwhile_is_kept_or_named_as_replaced() {
 
 /// linkding saves a bookmark before its tags, so a failure in between leaves one without.
 #[tokio::test]
-async fn a_bookmark_saved_without_its_tags_is_named_as_different() {
+async fn a_bookmark_saved_without_its_tags_fails_and_then_shows_as_different() {
     let fake = Fake::holding(Vec::new()).await;
     let every_attempt_at_one = 5;
     fake.fail(Fault::halfway(every_attempt_at_one));
     let bookmarks = [on_pinboard(1), on_pinboard(2)];
     let (result, logs) = import_into(&fake, &bookmarks, WriteMode::Live).await;
-    result.unwrap();
+    result.unwrap_err();
     assert!(
-        summary(&logs).contains("1 written, 1 already there (1 of them different)"),
+        summary(&logs).contains("1 written, 0 already there (0 of them different)"),
         "{logs:?}"
     );
+    assert!(summary(&logs).contains("1 failed"), "{logs:?}");
+
+    let (result, logs) = import_into(&fake, &bookmarks, WriteMode::Live).await;
+    result.unwrap();
     let named = "INFO linkding: https://new.test/1 is already there and left as it is, but \
                  differs in: tags";
     assert!(logs.iter().any(|line| line == named), "{logs:?}");

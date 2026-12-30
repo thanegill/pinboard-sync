@@ -188,6 +188,8 @@ with no credential.
 - `backup` removes the temporary files that killed runs left in its directory.
 - A `.env` with a NUL byte in a value is an error that names its line. Every command crashed
   and showed the value, `--help` included.
+- `--help` no longer shows the hook command that the environment sets, which can hold a
+  secret.
 
 ## [0.7.0] - 2026-11-11
 

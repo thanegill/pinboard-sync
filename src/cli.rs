@@ -371,7 +371,11 @@ pub struct RedditBackupArgs {
     pub reddit_cookie: Option<String>,
     /// Shell command run when the Reddit cookie needs refreshing (a 401/403, or a
     /// redirect to the login page).
-    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
+    #[arg(
+        long,
+        env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE",
+        hide_env_values = true
+    )]
     pub on_auth_failure: Option<String>,
     #[command(flatten)]
     pub out: OutFlag,
@@ -391,7 +395,11 @@ pub struct GitHubBackupArgs {
     #[arg(long)]
     pub github_token: Option<String>,
     /// Shell command run when the GitHub token needs refreshing (a 401).
-    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
+    #[arg(
+        long,
+        env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE",
+        hide_env_values = true
+    )]
     pub on_auth_failure: Option<String>,
     #[command(flatten)]
     pub out: OutFlag,
@@ -487,7 +495,11 @@ pub struct RedditSyncArgs {
     pub flags: SyncFlags,
     /// Shell command run when the Reddit cookie needs refreshing (a 401/403, or a
     /// redirect to the login page).
-    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
+    #[arg(
+        long,
+        env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE",
+        hide_env_values = true
+    )]
     pub on_auth_failure: Option<String>,
     /// Fetch and print what would be written, without writing it.
     #[arg(long)]
@@ -507,7 +519,11 @@ pub struct GitHubSyncArgs {
     #[command(flatten)]
     pub flags: SyncFlags,
     /// Shell command run when the GitHub token needs refreshing (a 401).
-    #[arg(long, env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE")]
+    #[arg(
+        long,
+        env = "SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE",
+        hide_env_values = true
+    )]
     pub on_auth_failure: Option<String>,
     /// Fetch and print what would be written, without writing it.
     #[arg(long)]
@@ -1324,8 +1340,15 @@ mod tests {
         fn env_vars(command: &clap::Command) -> BTreeSet<String> {
             command
                 .get_arguments()
-                .filter_map(clap::Arg::get_env)
-                .map(|var| var.to_string_lossy().into_owned())
+                .filter_map(|arg| arg.get_env().map(|var| (arg, var)))
+                .inspect(|(arg, _)| {
+                    assert!(
+                        arg.is_hide_env_values_set(),
+                        "`{} --help` prints the command, which may hold a secret",
+                        command.get_name()
+                    );
+                })
+                .map(|(_, var)| var.to_string_lossy().into_owned())
                 .chain(command.get_subcommands().flat_map(env_vars))
                 .collect()
         }

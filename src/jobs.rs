@@ -11,7 +11,7 @@ use log::error;
 use url::Url;
 
 use crate::backup::{self, BackupSource};
-use crate::bookmark::{Bookmark, WriteMode};
+use crate::bookmark::WriteMode;
 use crate::cli::SyncFlags;
 use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount, SyncLimit};
 use crate::destination::OpenDestination;
@@ -282,14 +282,6 @@ impl UrlKey for SourceClient {
             Self::Reddit(c) => c.dedup_key(url),
             Self::GitHub(c) => c.dedup_key(url),
             Self::HackerNews(c) => c.dedup_key(url),
-        }
-    }
-
-    fn synced_keys(&self, existing: &[Bookmark]) -> HashSet<DedupKey> {
-        match self {
-            Self::Reddit(c) => c.synced_keys(existing),
-            Self::GitHub(c) => c.synced_keys(existing),
-            Self::HackerNews(c) => c.synced_keys(existing),
         }
     }
 }

@@ -154,6 +154,64 @@ fn a_save_on_another_reddit_accounts_mirror_is_not_re_added() {
     assert!(new.is_empty(), "re-added: {:?}", new[0].bookmark.url);
 }
 
+/// Paging stops by `synced_keys` and `filter_new` leaves out drafts: were the two to differ,
+/// a page would look synced while one of its items never is.
+#[test]
+fn paging_and_the_filter_agree_on_what_is_synced_on_every_reddit_domain() {
+    use crate::source::page_is_caught_up;
+    use crate::sync::filter_new;
+    use crate::test_support::stored_at;
+
+    let account = |name: &str, domain: Option<&str>| RedditAccount {
+        username: Some(name.into()),
+        cookie: Some("reddit_session=x".into()),
+        reddit_domain: domain.map(Into::into),
+        ..Default::default()
+    };
+    let config = Config {
+        reddit: vec![
+            account("alice", Some("own.example")),
+            account("bob", Some("mirror.example")),
+            account("carol", None),
+        ],
+        ..Default::default()
+    };
+    let overrides = SyncOverrides {
+        hackernews_username: Some("alice".into()),
+        ..Default::default()
+    };
+    let clients = [
+        RedditAccount::client(config.reddit.first(), &overrides, &config).expect("builds"),
+        HackerNewsAccount::client(None, &overrides, &config).expect("builds"),
+    ];
+    let draft = BookmarkDraft {
+        bookmark: stored_at("https://own.example/r/rust/comments/abc/title/"),
+        dedup_key: "/comments/abc".into(),
+    };
+    for (stored, is_synced) in [
+        ("https://own.example/r/rust/comments/abc/title/", true),
+        ("https://mirror.example/r/Rust/comments/abc/other/", true),
+        ("https://old.reddit.com/comments/abc", true),
+        ("https://redd.it/abc", true),
+        ("https://own.example/r/rust/comments/abd/title/", false),
+        ("https://unknown.example/r/rust/comments/abc/title/", false),
+        ("https://github.com/rust-lang/rust", false),
+    ] {
+        let existing = [stored_at("https://example.com/"), stored_at(stored)];
+        for client in &clients {
+            let page = [draft.clone()];
+            let synced_keys = client.synced_keys(&existing);
+            assert_eq!(
+                page_is_caught_up(page.len(), &page, &synced_keys),
+                is_synced,
+                "paging past {stored}"
+            );
+            let new = filter_new(client, page.to_vec(), &existing);
+            assert_eq!(new.is_empty(), is_synced, "filtering {stored}");
+        }
+    }
+}
+
 /// With no token a GitHub account fails to build; `sync --all` counts it and goes on.
 #[test]
 fn build_all_jobs_isolates_a_failing_account() {

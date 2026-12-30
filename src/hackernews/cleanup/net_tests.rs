@@ -661,3 +661,41 @@ async fn a_text_post_with_nothing_to_change_is_not_warned_about() {
     assert!(pinboard.ops.borrow().is_empty());
     assert!(warnings(&logs).is_empty(), "{logs:#?}");
 }
+
+#[tokio::test]
+async fn cleanup_leaves_a_link_to_a_comment_within_a_page_alone() {
+    let algolia = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [
+                { "objectID": "42", "title": "Cool", "url": "https://example.com/x",
+                  "author": "alice", "_tags": ["story", "author_alice", "story_42"] }
+            ]
+        })))
+        .expect(0)
+        .mount(&algolia)
+        .await;
+    let pinboard = FakePinboard {
+        all: vec![Bookmark {
+            title: "A good comment".into(),
+            ..stored_at("https://news.ycombinator.com/item?id=42#101")
+        }],
+        ..Default::default()
+    };
+    let opts = HackerNewsCleanupOpts {
+        link_discussions: false,
+        dates: NO_DATING,
+        config: HackerNewsConfig::default(),
+    };
+
+    run(&pinboard.cleanup_store(), &algolia_client(&algolia), &opts)
+        .await
+        .unwrap();
+
+    assert!(
+        pinboard.ops.borrow().is_empty(),
+        "{:?}",
+        pinboard.updated_urls()
+    );
+}

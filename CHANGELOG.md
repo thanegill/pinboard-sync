@@ -109,6 +109,8 @@ with no credential.
   `developers.reddit.com`. It moved them to `old.reddit.com`, where the pages don't exist.
 - `cleanup hackernews` keeps the title of a story that Hacker News gives none for. It wrote
   `HN: story by <user>` over it.
+- `cleanup hackernews` leaves a link to a comment within a discussion page alone, such as
+  `item?id=42#101`. It moved the bookmark to the story's article.
 
 ## [0.7.0] - 2026-11-11
 

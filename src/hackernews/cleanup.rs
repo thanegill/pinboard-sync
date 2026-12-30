@@ -39,15 +39,17 @@ pub struct HackerNewsCleanupOpts {
 }
 
 /// Re-shape every HN item bookmark from a fresh read (a story moves to its article),
-/// keeping its tags, and its date unless `use_post_date` re-dates it. With
-/// `link_discussions` set, [`link_discussions`] then links tagged articles.
+/// keeping its tags, and its date unless `use_post_date` re-dates it. One that
+/// [`links_within_page`] is left alone. With `link_discussions` set, [`link_discussions`]
+/// then links tagged articles.
 pub async fn run<S: BookmarkStore + AccountState>(
     store: &S,
     client: &AlgoliaClient,
     opts: &HackerNewsCleanupOpts,
 ) -> Result<(), SourceError> {
-    let hackernews_bookmarks =
-        store.snapshot(|bookmark| HackerNewsItemId::try_from(&bookmark.url).is_ok());
+    let hackernews_bookmarks = store.snapshot(|bookmark| {
+        HackerNewsItemId::try_from(&bookmark.url).is_ok() && !links_within_page(&bookmark.url)
+    });
 
     let unconverted = |bookmark: &Bookmark| {
         store.may_convert(bookmark)
@@ -116,6 +118,12 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
         tag_case,
     };
     run_pass(store, &candidates, "HN discussion", opts.dates, &pass).await
+}
+
+/// Whether `url` points at a place within its page, such as one comment of a discussion
+/// (`item?id=42#101`), which the page's item says nothing of.
+fn links_within_page(url: &Url) -> bool {
+    url.fragment().is_some_and(|fragment| !fragment.is_empty())
 }
 
 /// The item id in a note's `HN Link: <url>` marker. Sync points it at the bookmark's own

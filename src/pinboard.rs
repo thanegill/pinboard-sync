@@ -117,20 +117,38 @@ impl AddResponse {
 pub struct PinboardBookmark {
     #[serde(rename = "href")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub extended: String,
     /// Space-separated.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub tags: String,
     /// ISO 8601.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub time: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub shared: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub toread: String,
+}
+
+/// Pinboard has answered `false` and `null` for an empty text.
+fn text_or_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "expected a string, `false` or `null`")]
+    enum Answered {
+        Text(String),
+        Flag(bool),
+        Nothing(()),
+    }
+    match Answered::deserialize(deserializer)? {
+        Answered::Text(text) => Ok(text),
+        Answered::Flag(false) | Answered::Nothing(()) => Ok(String::new()),
+        Answered::Flag(true) => Err(serde::de::Error::custom(
+            "expected a string, `false` or `null`",
+        )),
+    }
 }
 
 /// A wire bookmark whose `href` doesn't parse as a URL.

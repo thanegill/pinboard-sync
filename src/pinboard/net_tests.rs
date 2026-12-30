@@ -957,6 +957,62 @@ async fn all_parses_bookmarks() {
     assert_eq!(all[1].timestamp, None); // empty time -> no timestamp
 }
 
+/// Pinboard has answered both for an empty title.
+#[tokio::test]
+async fn false_and_null_are_read_as_empty_text() {
+    let server = MockServer::start().await;
+    let fields = [
+        "description",
+        "extended",
+        "tags",
+        "time",
+        "shared",
+        "toread",
+    ];
+    let whole = json!({ "href": "https://example.com/", "description": "E", "extended": "n",
+        "tags": "t", "time": "2020-01-01T00:00:00Z", "shared": "yes", "toread": "yes" });
+    let mut answered = Vec::new();
+    let mut wanted = Vec::new();
+    for field in fields {
+        for empty in [json!(false), json!(null)] {
+            let with = |value| {
+                let mut bookmark = whole.clone();
+                bookmark[field] = value;
+                bookmark
+            };
+            answered.push(with(empty));
+            wanted.push(with(json!("")));
+        }
+    }
+    let body = json!(answered).to_string();
+    Mock::given(path("/posts/all"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body.clone()))
+        .mount(&server)
+        .await;
+    let wanted = wire_to_bookmarks(serde_json::from_value(json!(wanted)).unwrap());
+
+    assert_eq!(client(&server).all().await.unwrap(), wanted);
+    let dump = client(&server).dump().await.unwrap();
+    assert_eq!(dump.raw[0].body, body, "the raw half is byte-for-byte");
+    assert_eq!(dump.records.unwrap().len(), wanted.len());
+}
+
+#[test]
+fn any_other_type_in_a_text_field_is_an_error() {
+    for wrong in [json!(true), json!(0), json!([]), json!({})] {
+        let answered = json!([{ "href": "https://example.com/", "description": wrong }]);
+        let error = serde_json::from_value::<Vec<PinboardBookmark>>(answered).unwrap_err();
+        assert!(error.to_string().contains("expected a string"), "{error}");
+    }
+    let cut_off = r#"[{ "href": "https://example.com/", "description": "ti"#;
+    let error = serde_json::from_str::<Vec<PinboardBookmark>>(cut_off).unwrap_err();
+    assert!(error.is_eof(), "{error}");
+    for href in [json!(false), json!(null)] {
+        let answered = json!([{ "href": href }]);
+        assert!(serde_json::from_value::<Vec<PinboardBookmark>>(answered).is_err());
+    }
+}
+
 #[tokio::test]
 async fn all_skips_bookmark_with_unparseable_href() {
     let server = MockServer::start().await;

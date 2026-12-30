@@ -81,6 +81,8 @@ with no credential.
 
 ### Fixed
 
+- A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
+  title, no longer fails every command.
 - A redirect from Pinboard's API is an error. It was followed, which told the server it led
   to the token, and that server's answer to a write passed for Pinboard's.
 - `sync` no longer overwrites a bookmark saved by hand while it was running.

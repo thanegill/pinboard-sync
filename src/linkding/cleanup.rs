@@ -37,7 +37,7 @@ use crate::hackernews::HN_LINK;
 use crate::htmltext::{has_one_quote_apart, markdown_quote_to_html, quotes_to_markdown};
 use crate::http::answered_a_retry;
 use crate::reddit::model::THREAD;
-use crate::tags::Tags;
+use crate::tags::{folded, Tags};
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 /// A stored bookmark as this run last read or wrote it.
@@ -161,7 +161,7 @@ impl HeldByUrl {
 #[derive(Default)]
 pub(super) struct Records {
     known: Vec<Known>,
-    /// Each tag as linkding spells it, by its lowercase form.
+    /// Each tag as linkding spells it, by its [`folded`] form.
     tags: HashMap<String, String>,
     /// A time, by linkding's clock, up to which every change is known.
     latest_change: Option<OffsetDateTime>,
@@ -190,7 +190,7 @@ impl Records {
 
     fn saw_tags(&mut self, stored: &LinkdingBookmark) {
         for tag in &stored.tag_names {
-            self.tags.insert(tag.to_lowercase(), tag.clone());
+            self.tags.insert(folded(tag), tag.clone());
         }
     }
 
@@ -215,12 +215,12 @@ impl Records {
         let mut stored = HashSet::new();
         tag_names(tags)
             .map(|name| self.cut(&name).unwrap_or_else(|| self.spelled(&name)))
-            .filter(|name| stored.insert(name.to_lowercase()))
+            .filter(|name| stored.insert(folded(name)))
             .collect()
     }
 
     fn spelled(&self, name: &str) -> String {
-        let known = self.tags.get(&name.to_lowercase());
+        let known = self.tags.get(&folded(name));
         known.map_or(name, String::as_str).to_owned()
     }
 
@@ -228,7 +228,7 @@ impl Records {
     /// bookmark there already has stays whole: on `SQLite` linkding doesn't enforce the limit,
     /// so a user can have longer ones.
     fn cut(&self, name: &str) -> Option<String> {
-        if name.chars().count() <= MAX_TAG_CHARS || self.tags.contains_key(&name.to_lowercase()) {
+        if name.chars().count() <= MAX_TAG_CHARS || self.tags.contains_key(&folded(name)) {
             return None;
         }
         let kept: String = name.chars().take(MAX_TAG_CHARS).collect();
@@ -283,7 +283,7 @@ impl Write<'_> {
         };
         let holds = |tag: &str| {
             let mut held = now.tag_names.iter();
-            held.any(|held| held.to_lowercase() == tag.to_lowercase())
+            held.any(|held| folded(held) == folded(tag))
         };
         let has_the_tags = changes
             .get("tag_names")
@@ -683,7 +683,7 @@ impl LinkdingClient {
         };
         let mut tags = planned.tags.clone();
         for tag in removed {
-            if automatic.contains(&tag.to_lowercase()) {
+            if automatic.contains(&folded(tag)) {
                 debug!(
                     "keeping {tag} on {}, which linkding adds itself",
                     stored.url
@@ -694,7 +694,7 @@ impl LinkdingClient {
         tags
     }
 
-    /// The tags linkding's auto-tagging rules give `url`, in lowercase.
+    /// The tags linkding's auto-tagging rules give `url`, [`folded`].
     async fn auto_tags(&self, url: &Url) -> Result<HashSet<String>> {
         #[derive(Deserialize)]
         struct Checked {
@@ -717,7 +717,7 @@ impl LinkdingClient {
         self.failures.saw(resp.status());
         let checked: Checked = self.answer(&endpoint, resp, Access::Read).await?;
         let tags = checked.auto_tags.iter();
-        Ok(tags.map(|tag| tag.to_lowercase()).collect())
+        Ok(tags.map(|tag| folded(tag)).collect())
     }
 
     /// Store `update` in the bookmark that lives on, moving it there if it is elsewhere, and

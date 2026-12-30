@@ -130,12 +130,30 @@ pub enum TagCase {
     Ignored,
 }
 
+/// What two tags have in common when linkding counts them as one, which goes beyond their
+/// case: the micro sign and the Greek mu are one letter to it, and so are both forms of a
+/// small sigma. A letter that becomes several in the other case stays as it is, since to
+/// linkding a sharp s isn't `ss`, and so does the dotless i, which isn't an `i` there.
+pub fn folded(tag: &str) -> String {
+    fn only(mut letters: impl Iterator<Item = char>) -> Option<char> {
+        letters.next().filter(|_| letters.next().is_none())
+    }
+    let fold = |letter: char| {
+        if letter == '\u{131}' {
+            return letter;
+        }
+        let capital = only(letter.to_uppercase()).unwrap_or(letter);
+        only(capital.to_lowercase()).unwrap_or(capital)
+    };
+    tag.chars().map(fold).collect()
+}
+
 impl TagCase {
     /// What two tags that are one to the store have in common.
     fn key(self, tag: &str) -> String {
         match self {
             Self::Exact => tag.to_owned(),
-            Self::Ignored => tag.to_lowercase(),
+            Self::Ignored => folded(tag),
         }
     }
 
@@ -230,6 +248,31 @@ mod tests {
             assert!(!case.has(&held, ""));
             assert!(!case.has_prefix("a-lang:rust", "lang:"));
             assert!(!case.has_prefix("Lang:Rust", ""));
+        }
+    }
+
+    /// The pairs are from linkding 1.47.0's own comparison.
+    #[test]
+    fn a_folded_tag_is_the_same_for_every_spelling_linkding_counts_as_one() {
+        for (one, other) in [
+            ("\u{b5}-ziq", "\u{3bc}-ziq"),
+            ("\u{39c}-ZIQ", "\u{b5}-ziq"),
+            ("\u{3bf}\u{3c2}", "\u{3bf}\u{3c3}"),
+            ("\u{39f}\u{3a3}", "\u{3bf}\u{3c2}"),
+            ("\u{17f}et", "Set"),
+            ("\u{3d1}", "\u{398}"),
+            ("\u{1e9e}", "\u{df}"),
+            ("\u{c9}t\u{e9}", "\u{e9}T\u{c9}"),
+        ] {
+            assert_eq!(folded(one), folded(other), "{one} {other}");
+        }
+        for (one, other) in [
+            ("stra\u{df}e", "strasse"),
+            ("\u{131}", "i"),
+            ("\u{130}", "i"),
+            ("\u{e9}", "e"),
+        ] {
+            assert_ne!(folded(one), folded(other), "{one} {other}");
         }
     }
 

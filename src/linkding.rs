@@ -753,6 +753,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::tags::folded;
     use crate::test_support::stored_at;
 
     #[test]
@@ -909,6 +910,22 @@ mod tests {
         }
     }
 
+    /// Else the plan would differ from what linkding stores, and be written again every run.
+    #[test]
+    fn a_tag_is_fitted_to_the_spelling_linkding_keeps_for_it() {
+        for (held, tag) in [
+            ("\u{b5}-ziq", "\u{3bc}-ziq"),
+            (
+                "\u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c3}",
+                "\u{39b}\u{3cc}\u{3b3}\u{3bf}\u{3c2}",
+            ),
+        ] {
+            let client = holding_tags(&[held.to_owned()]);
+            let both = tagged(vec![tag.to_owned(), held.to_owned()].into());
+            assert_eq!(client.fit(both).tags, [held]);
+        }
+    }
+
     #[test]
     fn a_long_tag_is_cut_to_64_characters_and_kept_once_whatever_its_case() {
         let e = |length: usize| "é".repeat(length);
@@ -953,7 +970,7 @@ mod tests {
                 prop_assert!(tag.chars().count() <= 64 || held.contains(tag), "{tag:?}");
             }
             let distinct: HashSet<String> =
-                fitted.tags.iter().map(|tag| tag.to_lowercase()).collect();
+                fitted.tags.iter().map(|tag| folded(tag)).collect();
             prop_assert_eq!(distinct.len(), fitted.tags.iter().count());
             prop_assert_eq!(&client.fit(fitted.clone()), &fitted);
             prop_assert_eq!(client.fit_new(fitted.clone()).tags, fitted.tags);

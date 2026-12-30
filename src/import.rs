@@ -24,6 +24,7 @@ use crate::preview::INDENT;
 use crate::source::BookmarkDraft;
 use crate::stdout::outln;
 use crate::sync::{self, LaterRuns};
+use crate::tags::folded;
 use mapping::{Mapping, Sharedness};
 
 pub async fn run_import(cmd: ImportCmd, config: &Config) -> Result<()> {
@@ -414,11 +415,8 @@ fn difference(
 ) -> Option<Difference> {
     let wanted = to.fit_new(bookmark);
     let lacks_a_tag = wanted.tags.iter().any(|tag| {
-        let tag = tag.to_lowercase();
-        !there
-            .tag_names
-            .iter()
-            .any(|held| held.to_lowercase() == tag)
+        let tag = folded(tag);
+        !there.tag_names.iter().any(|held| folded(held) == tag)
     });
     let (notes, description) = to.note_fields(&wanted.note);
     // linkding trims its texts.

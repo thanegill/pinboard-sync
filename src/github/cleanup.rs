@@ -17,10 +17,11 @@ use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, Plan};
 use crate::config::own_then_configured;
 use crate::htmltext::{collapse_whitespace, html_to_plain, is_lone_blockquote};
 use crate::keys::url_key;
+use crate::pinboard::TRUNCATION_MARKER;
 use crate::source::SourceError;
 use crate::tags::{prefixed, TagCase, Tags};
 use crate::timefmt::DateOpts;
-use crate::urls::UrlExt;
+use crate::urls::{lone_url, UrlExt};
 
 mod gists;
 
@@ -256,21 +257,33 @@ pub fn markers(cfg: &GitHubConfig, tag_case: TagCase) -> Vec<(String, &'static s
     stars.into_iter().chain(gists).collect()
 }
 
+/// Whether `text`, which ends a note, can be the tool's: one word, or one of `current`, what
+/// it would write today. In a note cut to fit, the start of either.
+fn is_word_or_current<'c>(text: &str, current: impl IntoIterator<Item = &'c str>) -> bool {
+    let kept_of_cut = text.strip_suffix(TRUNCATION_MARKER);
+    !kept_of_cut.unwrap_or(text).contains(char::is_whitespace)
+        || current
+            .into_iter()
+            .any(|current| kept_of_cut.map_or(current == text, |kept| current.starts_with(kept)))
+}
+
 /// Whether a repo bookmark's `note` is the tool's, so a rebuild may replace it, rather than
 /// the user's or another source's (an HN `HN Link:`). The tool's shapes, each with or
 /// without its `Project homepage:` line: empty, the current description in a `<blockquote>`
 /// or bare (a legacy shape), or a bare link to the repo (the no-description fallback). When it
 /// `may_quote_old_text`, as a synced star's stored in HTML may ([`html_quotes`]), any lone
 /// `<blockquote>` counts, so an upstream description edit still refreshes; elsewhere it may be
-/// a passage the user quoted.
+/// a passage the user quoted. Words after the homepage are the user's, unless the repo's own
+/// has them.
 fn note_is_tool_generated(
     note: &str,
     repo: &GitHubRepo,
     names: &[RepoName],
     may_quote_old_text: bool,
 ) -> bool {
+    let current_homepage = repo.homepage.as_deref().map(str::trim);
     let body = match note.rsplit_once(HOMEPAGE_SEPARATOR) {
-        Some((body, homepage)) if !homepage.contains('\n') => body,
+        Some((body, homepage)) if is_word_or_current(homepage.trim(), current_homepage) => body,
         _ => note,
     }
     .trim();
@@ -313,8 +326,7 @@ fn is_one_of(owner: &str, name: &str, names: &[RepoName]) -> bool {
 
 /// Whether `text` is a bare URL of the root of the repo going by `names`.
 fn links_to_repo(text: &str, names: &[RepoName]) -> bool {
-    Url::parse(text)
-        .ok()
+    lone_url(text)
         .as_ref()
         .and_then(repo_root)
         .is_some_and(|linked| is_one_of(&linked.owner, &linked.name, names))
@@ -517,11 +529,34 @@ mod tests {
             "<blockquote>a</blockquote> and <blockquote>b</blockquote>",
             "https://github.com/someone/else",
             "https://github.com/old/name/issues/1",
+            "https://github.com/old/name#usage",
+            "https://github.com/old/name#usage\n\nmy own words",
+            "https://github.com/old/name?tab=readme-ov-file my own words",
+            "Mirror\n\nhttps://github.com/old/name",
             "An older description",
             "Fresh\n\nProject homepage: https://h.example\nmore of my notes",
+            "<blockquote>Fresh</blockquote>\n\nProject homepage: https://h.example and my words",
         ] {
             assert!(!tool_shaped(note, true), "{note:?} is hand-written");
         }
+    }
+
+    #[test]
+    fn a_homepage_with_spaces_is_the_tools_while_it_is_the_repos() {
+        let current = GitHubRepo {
+            homepage: Some("see h.example".into()),
+            ..repo(Some("Fresh"))
+        };
+        let is_tools = |homepage: &str| {
+            let note = format!("<blockquote>Fresh</blockquote>\n\nProject homepage: {homepage}");
+            note_is_tool_generated(&note, &current, &[], true)
+        };
+        assert!(is_tools("see h.example"));
+        assert!(!is_tools("see h.example too"));
+
+        assert!(is_tools(&format!("see h.ex{TRUNCATION_MARKER}")));
+        assert!(is_tools(&format!("https://old.ex{TRUNCATION_MARKER}")));
+        assert!(!is_tools(&format!("see my own{TRUNCATION_MARKER}")));
     }
 
     #[test]

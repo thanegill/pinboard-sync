@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use url::Url;
 
-use super::{html_quotes, retag};
+use super::{html_quotes, is_word_or_current, retag};
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
 use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
 use crate::config::own_then_configured;
@@ -182,20 +182,29 @@ impl CleanupPass for GistCleanupPass<'_> {
 }
 
 /// `note` split from the `Files:` line [`gist_note`](crate::github::gists::gist_note) ends
-/// it with: after a blank line, or the whole note for a gist with no description.
-fn split_files_line(note: &str) -> (&str, Option<&str>) {
+/// it with: after a blank line, or the whole note for a gist with no description. Not split
+/// from one with words of the user's in it: the list must be `gist`'s current one, or each
+/// entry a current filename or free of whitespace.
+fn split_files_line<'n>(note: &'n str, gist: &GitHubGist) -> (&'n str, Option<&'n str>) {
+    let filenames: Vec<&str> = gist.filenames().collect();
+    let is_a_list = |files: &str| {
+        is_word_or_current(files, [filenames.join(", ").as_str()])
+            || files
+                .split(", ")
+                .all(|name| is_word_or_current(name, filenames.iter().copied()))
+    };
     match note.rsplit_once(&format!("\n\n{FILES}")) {
-        Some((body, files)) if !files.contains('\n') => (body, Some(files)),
+        Some((body, files)) if is_a_list(files.trim()) => (body, Some(files.trim())),
         _ => match note.strip_prefix(FILES) {
-            Some(files) if !files.contains('\n') => ("", Some(files)),
+            Some(files) if is_a_list(files.trim()) => ("", Some(files.trim())),
             _ => (note, None),
         },
     }
 }
 
 /// `note` without its `Files:` line ([`split_files_line`]).
-fn without_files_line(note: &str) -> &str {
-    split_files_line(note).0
+fn without_files_line<'n>(note: &'n str, gist: &GitHubGist) -> &'n str {
+    split_files_line(note, gist).0
 }
 
 /// Whether a gist's `note` is the tool's, so a rebuild may replace it: empty, or the
@@ -203,7 +212,7 @@ fn without_files_line(note: &str) -> &str {
 /// lone `<blockquote>` and file list count, so an upstream edit still refreshes; elsewhere
 /// the quote may be the user's and the list must be the current one.
 fn note_is_tool_generated(note: &str, gist: &GitHubGist, synced: bool) -> bool {
-    let (body, files) = split_files_line(note);
+    let (body, files) = split_files_line(note, gist);
     let current_files = gist.filenames().collect::<Vec<_>>().join(", ");
     if !synced && files.is_some_and(|files| files != current_files) {
         return false;
@@ -213,7 +222,7 @@ fn note_is_tool_generated(note: &str, gist: &GitHubGist, synced: bool) -> bool {
 
 /// Whether `note`, less its `Files:` line, is empty or the current description quoted.
 fn note_is_current(note: &str, gist: &GitHubGist) -> bool {
-    let body = without_files_line(note).trim();
+    let body = without_files_line(note, gist).trim();
     let description = gist
         .description
         .as_deref()
@@ -226,7 +235,7 @@ fn note_is_current(note: &str, gist: &GitHubGist) -> bool {
 /// filename, or the description its `note` quotes, from before an upstream edit.
 fn title_is_tool_generated(title: &str, note: &str, gist: &GitHubGist) -> bool {
     let title = title.trim();
-    let quoted = without_files_line(note)
+    let quoted = without_files_line(note, gist)
         .trim()
         .strip_prefix("<blockquote>")
         .and_then(|rest| rest.strip_suffix("</blockquote>"))

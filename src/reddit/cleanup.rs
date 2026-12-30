@@ -26,7 +26,7 @@ use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, Halt, SourceError, UrlKey};
 use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
-use crate::urls::{host_matches, UrlExt};
+use crate::urls::{host_matches, lone_url, UrlExt};
 use url::Url;
 
 pub struct RedditCleanupOpts {
@@ -623,7 +623,7 @@ fn note_is_tool_generated(
 /// Whether `notes` is only a link to the post at `url`, by `keys`, so across hosts and
 /// case: the self-link the tool once wrote into an empty self-post.
 fn is_self_link_notes(notes: &str, url: &Url, keys: &RedditKeys) -> bool {
-    let notes_key = Url::parse(notes.trim()).ok();
+    let notes_key = lone_url(notes);
     let notes_key = notes_key
         .as_ref()
         .and_then(|notes_url| keys.dedup_key(notes_url));

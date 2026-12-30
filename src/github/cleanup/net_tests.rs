@@ -983,6 +983,28 @@ async fn cleanup_canonicalizes_a_synced_gist_and_refreshes_what_sync_wrote() {
     assert_eq!(second_writes, 0, "settles after one run");
 }
 
+#[tokio::test]
+async fn cleanup_keeps_words_added_to_the_files_line_of_a_synced_gist() {
+    let server = MockServer::start().await;
+    mount_gist(&server, "2020-01-02T03:04:05Z").await;
+    for note in [
+        "<blockquote>Fresh</blockquote>\n\nFiles: main.rs and my own words",
+        "<blockquote>Stale</blockquote>\n\nFiles: main.rs, my own words",
+        "Files: main.rs, my own words",
+    ] {
+        let seed = vec![Bookmark {
+            title: "Fresh".into(),
+            note: note.into(),
+            tags: tag_list(&["github-star", "github-gist"]),
+            ..stored_at(&gist_url(None))
+        }];
+
+        let (writes, stored) = run_and_store(seed, &github_client(&server), NO_DATING).await;
+        assert_eq!(writes, 1, "the URL is canonicalized");
+        assert_eq!(stored[0].note, note);
+    }
+}
+
 /// The inherited `github-star` is not a gist's marker, so a hand-saved gist tagged with it
 /// only has its URL canonicalized.
 #[tokio::test]

@@ -526,6 +526,25 @@ async fn keeps_a_note_that_only_starts_like_the_rebuild_or_a_cut_of_it() {
 }
 
 #[tokio::test]
+async fn keeps_a_note_that_is_more_than_a_link_to_its_post() {
+    // Asked of a post Reddit has and of one it has no more.
+    let post = "https://www.reddit.com/r/rust/comments/a/x/";
+    for reddit in [self_post_info("the body text"), FakeReddit::default()] {
+        for note in [
+            format!("{post}?utm_source=share&utm_medium=web2x\n\nmy own words"),
+            format!("{post}?context=3 my own words"),
+            format!("{post}#lightbox"),
+            format!("Mirror\n{post}"),
+        ] {
+            let (writes, cleaned) =
+                run_trimmed(vec![self_post_bookmark("www.reddit.com", &note)], &reddit).await;
+            assert_eq!(writes, 1, "the URL moves: {note:?}");
+            assert_eq!(cleaned[0].note, note);
+        }
+    }
+}
+
+#[tokio::test]
 async fn retrofits_empty_note_from_authoritative_selftext() {
     // An empty stored note is the tool's to fill, so the rebuild does. The www host forces
     // the rewrite that carries the write.

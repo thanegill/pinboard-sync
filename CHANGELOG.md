@@ -104,6 +104,9 @@ with no credential.
 - `cleanup reddit` no longer gives a comment linked as `/comments/<post>//<comment>/` the
   note, tags and date of its post. What an earlier run wrote there, such as the post's text
   or author tag, stays: remove it by hand.
+- `sync hackernews` and `backup hackernews` warn of favorites Algolia doesn't return, which
+  were left out with nothing said, and `sync` reads on past a page of only those. If none
+  comes back, the backup fails and the last one stays.
 - A bookmark for which Pinboard answers `false` or `null` instead of a text, such as an empty
   title, no longer fails every command.
 - `cleanup` can write a Pinboard bookmark that has no title, which Pinboard refuses: when it

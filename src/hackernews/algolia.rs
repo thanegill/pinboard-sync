@@ -25,7 +25,6 @@ const URL_SEARCH_HITS: &str = "5";
 /// An Algolia HN search response.
 #[derive(Debug, Deserialize)]
 struct AlgoliaSearchResponse {
-    #[serde(default)]
     hits: Vec<AlgoliaHit>,
 }
 

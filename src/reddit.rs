@@ -185,6 +185,7 @@ impl RedditSession {
                             "saved listing for '{username}': 'after' cursor looped back to \
                              {a}; stopping"
                         );
+                        sink.mark_truncated(format!("saved listing looped back to {a}"));
                         break;
                     }
                     after = Some(a);

@@ -98,6 +98,7 @@ impl HackerNewsClient {
                     "{stream} for '{}': 'More' link looped back to {url}; stopping",
                     self.username
                 );
+                sink.mark_truncated(format!("{stream} looped back to an earlier page"));
                 break;
             }
             if page > 1 {
@@ -157,7 +158,15 @@ impl HackerNewsClient {
                 );
                 break;
             }
-            next = more.and_then(|href| self.resolve(&href, stream));
+            let Some(href) = more else {
+                break;
+            };
+            next = self.resolve(&href, stream);
+            if next.is_none() {
+                sink.mark_truncated(format!(
+                    "{stream} stopped at page {page}, whose 'More' link can't be followed"
+                ));
+            }
         }
         Ok(FavoriteIds { ids: out, drafts })
     }
@@ -252,10 +261,19 @@ impl HackerNewsClient {
     }
 
     /// A "More" href (usually relative, `favorites?id=u&p=2`) resolved against `base`, or
-    /// `None` for another host, so a hostile page can't steer the crawler elsewhere.
+    /// `None`, with a warning, for one that is no URL or on another host, so a hostile page
+    /// can't steer the crawler elsewhere.
     pub(super) fn resolve(&self, href: &str, stream: &str) -> Option<String> {
         let base = Url::parse(&self.base).ok()?;
-        let resolved = base.join(href).ok()?;
+        let resolved = base
+            .join(href)
+            .map_err(|e| {
+                warn!(
+                    "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
+                    self.username
+                );
+            })
+            .ok()?;
         if resolved.host_str() != base.host_str() {
             warn!(
                 "{stream} for '{}': ignoring 'More' link to foreign host {resolved}",

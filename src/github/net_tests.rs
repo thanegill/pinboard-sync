@@ -202,6 +202,14 @@ async fn fetch_terminates_when_next_link_loops_back() {
     let drafts = client.fetch().await.unwrap();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].bookmark.title, "a/one");
+
+    let truncated = client.dump().await.unwrap().truncated;
+    assert!(
+        truncated
+            .as_ref()
+            .is_some_and(|why| why.contains("looped back to page 1")),
+        "{truncated:?}"
+    );
 }
 
 /// Ending the read there would pass a first page off as the whole list, and a later `sync`

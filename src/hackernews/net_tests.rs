@@ -996,3 +996,43 @@ async fn an_algolia_answer_without_hits_is_an_error() {
         assert!(error.contains("parsing Algolia's response"), "{error}");
     }
 }
+
+/// A favorites walk that ends anywhere but at a last page didn't read them all, so a backup
+/// counts it as incomplete.
+#[tokio::test]
+async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
+    for (more, reason) in [
+        ("favorites?id=psophis", "looped back to an earlier page"),
+        ("https://elsewhere.example/favorites", "can't be followed"),
+        ("https://[/favorites", "can't be followed"),
+    ] {
+        let (hn, algolia) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(query_param_is_missing("comments"))
+            .and(path("/favorites"))
+            .respond_with(favorites_page(&[1], Some(more)))
+            .expect(1)
+            .mount(&hn)
+            .await;
+        Mock::given(query_param("comments", "t"))
+            .and(path("/favorites"))
+            .respond_with(favorites_page(&[], None))
+            .mount(&hn)
+            .await;
+        Mock::given(path("/api/v1/search"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "hits": [text_post(1)] })),
+            )
+            .mount(&algolia)
+            .await;
+        let client = hackernews_client(hn.uri(), algolia.uri());
+
+        let (dump, warnings) = with_warnings(client.dump()).await;
+
+        let truncated = dump.unwrap().truncated;
+        assert!(
+            truncated.as_ref().is_some_and(|why| why.contains(reason)),
+            "{more}: {truncated:?}"
+        );
+        assert_eq!(warnings.len(), 1, "{more}: {warnings:?}");
+    }
+}

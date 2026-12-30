@@ -172,6 +172,15 @@ async fn fetch_saved_terminates_when_after_cursor_loops() {
     let (entries, waits) = crate::http::recording_waits(client.fetch_saved()).await;
     assert_eq!(entries.unwrap().len(), 2);
     assert_eq!(waits, [REQUEST_PAUSE]);
+
+    let dump = crate::http::recording_waits(client.dump()).await.0.unwrap();
+    assert!(
+        dump.truncated
+            .as_ref()
+            .is_some_and(|why| why.contains("looped back to t3_loop")),
+        "{:?}",
+        dump.truncated
+    );
 }
 
 #[tokio::test]

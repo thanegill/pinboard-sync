@@ -5,6 +5,18 @@ use crate::keys::RedditKeys;
 use crate::source::UrlKey;
 
 #[test]
+fn an_unknown_media_type_is_refused() {
+    let parse = |types: &str| Config::parse(&format!("[[reddit]]\ntag_media_types = {types}\n"));
+    for types in ["[]", "[\"video\"]", "[\"image\", \"video\"]"] {
+        parse(types).expect(types);
+    }
+    assert_eq!(
+        parse("[\"image\", \"videos\"]").unwrap_err().to_string(),
+        "config: `reddit[0].tag_media_types[1]` must be `image` or `video`"
+    );
+}
+
+#[test]
 fn empty_config_is_all_defaults() {
     let cfg = Config::parse("").unwrap();
     assert!(cfg.reddit.is_empty(), "{:?}", cfg.reddit);

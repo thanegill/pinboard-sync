@@ -270,6 +270,9 @@ pub struct DetailTag<'c> {
     pub tag: String,
 }
 
+/// Every media type a post can have, as [`post_media_type`] tells them.
+pub const MEDIA_TYPES: [&str; 2] = ["image", "video"];
+
 /// Per-account Reddit config: the host of bookmark and thread URLs, and the tags. An empty
 /// tag or prefix disables it; `media_types` lists the media types tagged `media_prefix`.
 #[derive(Debug, Clone)]
@@ -296,7 +299,7 @@ impl Default for RedditConfig {
             author_prefix: "author:reddit:".into(),
             flair_prefix: "reddit-flair:".into(),
             media_prefix: "type:".into(),
-            media_types: vec!["image".into(), "video".into()],
+            media_types: MEDIA_TYPES.map(String::from).to_vec(),
         }
     }
 }

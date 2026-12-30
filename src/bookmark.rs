@@ -389,6 +389,7 @@ pub enum UpdateOutcome {
 }
 
 /// What a store did with a bookmark moving to a URL.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveOutcome {
     Written,
@@ -471,7 +472,7 @@ impl WriteOutcome {
                 if self.error.is_none() {
                     self.error = Some(e);
                 } else {
-                    warn!("deleting absorbed URL {url}: {e:#}");
+                    warn!("{e:#}");
                 }
             }
         }

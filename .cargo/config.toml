@@ -1,0 +1,4 @@
+# Bad versions are often found within days. Before Rust 1.100, Cargo only warns that it
+# ignores this.
+[registry]
+global-min-publish-age = "7 days"

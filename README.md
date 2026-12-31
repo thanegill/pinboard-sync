@@ -1081,6 +1081,9 @@ needs a package providing `bin/sh` on each unit's `path`.
   retried on the next run.
 - **"leaving … alone" on every `cleanup`**: two bookmarks belong at one URL. Delete one, or
   [let `cleanup` merge them](#duplicates).
+- **Behind a proxy**: set `HTTPS_PROXY` to its address, and every `https://` request goes
+  through it. If it makes certificates of its own, set `SSL_CERT_FILE` on Linux to a PEM
+  file with its root certificate. macOS trusts what is in the keychain instead.
 
 ## Roadmap
 

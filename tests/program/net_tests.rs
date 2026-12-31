@@ -1,6 +1,12 @@
-//! Whole runs against a fake linkding on this machine, whose address is a setting.
+//! Whole runs against servers on this machine, which need a network of its own at least.
+//! linkding's address is a setting. The other services' are fixed in the program, so they
+//! are reached through a proxy, on Linux only ([`services`]).
 
 mod fake_linkding;
+#[cfg(target_os = "linux")]
+mod fake_services;
+#[cfg(target_os = "linux")]
+mod services;
 
 use serde_json::{json, Value};
 

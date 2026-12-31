@@ -53,6 +53,11 @@ impl FakeLinkding {
         Self { held, server }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn hold(&self, bookmark: Value) {
+        self.held.lock().unwrap().bookmarks.push(bookmark);
+    }
+
     /// A `[[linkding]]` entry for this server.
     pub fn config(&self, token: &str) -> String {
         let url = self.server.uri();

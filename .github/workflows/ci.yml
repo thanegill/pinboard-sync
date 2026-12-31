@@ -4,9 +4,12 @@ name: CI
 # build, all tests, clippy, the docs, the dependencies, the formatting and spelling of the
 # tree, the workflows, the NixOS module, and the VM tests of the module and the linkding
 # API. `lint` checks what needs the internet and so can't be part of that: RustSec's
-# advisories, and zizmor's audits that ask GitHub about the actions. `gate` passes only if
-# all of them did, so that master's ruleset covers a new job once `gate` needs it. A push
-# to a PR's branch runs once, as the PR; a branch with no PR doesn't run.
+# advisories, and zizmor's audits that ask GitHub about the actions.
+# `minimum-rust-version` builds with the `rust-version` of Cargo.toml, `coverage` fails
+# below a share of tested lines, and `mutants` warns of changed lines that no test
+# notices. `gate` passes only if all but `mutants` did, so that master's ruleset covers a
+# new job once `gate` needs it. A push to a PR's branch runs once, as the PR; a branch
+# with no PR doesn't run.
 
 on:
   push:
@@ -55,11 +58,80 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: nix develop --command zizmor .github/
 
+  minimum-rust-version:
+    name: minimum-rust-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build with the oldest Rust that Cargo.toml promises
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].rust_version')
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      # Files that hold only tests don't count, but a test module inside another file does.
+      - name: cargo llvm-cov
+        run: >-
+          nix develop --command cargo llvm-cov --fail-under-lines 97
+          --ignore-filename-regex '/(net_tests/|fake\.rs|test_support\.rs)'
+
+  # Only a warning: some changes that no test notices don't matter. So `gate` doesn't need it.
+  mutants:
+    name: mutants
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Mutation tests on the changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE...HEAD" > "$RUNNER_TEMP/changes.diff"
+          nix develop --command true
+          status=0
+          timeout --signal=INT --kill-after=60 45m \
+            nix develop --command cargo mutants --in-diff "$RUNNER_TEMP/changes.diff" || status=$?
+          # 2: no test noticed some changes. 3: with some, a test never ended, which hides a 2.
+          # 124: out of time.
+          case $status in
+            0 | 2 | 3) ;;
+            124) echo "::warning::Out of time: only some of the changes were tested" ;;
+            *) exit "$status" ;;
+          esac
+          if [[ -s mutants.out/missed.txt ]]; then
+            echo "::warning::No test noticed some changes, see the summary"
+            {
+              printf 'No test noticed these changes:\n\n'
+              sed 's/^/    /' mutants.out/missed.txt
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # Runs even after a failure or a cancellation: a skipped job counts as passed for a ruleset.
   gate:
     name: gate
     if: always()
-    needs: [flake, lint]
+    needs: [flake, lint, minimum-rust-version, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Every job above passed

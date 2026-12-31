@@ -66,6 +66,7 @@
               rustfmt
               clippy
               cargo-deny
+              cargo-llvm-cov
               cargo-machete
               rust-analyzer
               cargo-mutants-wrapped
@@ -77,6 +78,11 @@
             # No-op on darwin, which links the Security framework instead.
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.openssl ];
+            env = {
+              # cargo-llvm-cov needs the LLVM tools of rustc's own version.
+              LLVM_COV = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-cov";
+              LLVM_PROFDATA = lib.getExe' pkgs.rustc.llvmPackages.llvm "llvm-profdata";
+            };
           };
 
           checks = {

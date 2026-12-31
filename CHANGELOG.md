@@ -29,6 +29,7 @@ with no credential.
   secret is in, and `username_file` a file holding the username.
 - The NixOS module loads every `*_file` in `settings` as root, so a root-only secret works.
 - `sync` names, with `-v`, the bookmark it left an item out for, if that is at another URL.
+- Each release has a program for ARM Linux and for Macs with Apple silicon too.
 
 ### Changed
 

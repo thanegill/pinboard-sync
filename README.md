@@ -28,9 +28,16 @@ nix build            # ./result/bin/saved-bookmark-sync
 nix run . -- --help
 ```
 
-Each [release](https://github.com/thanegill/saved-bookmark-sync/releases) has a binary for
-x86_64 Linux that runs on any distribution. It needs the CA certificates most have
-installed (the `ca-certificates` package).
+Each [release](https://github.com/thanegill/saved-bookmark-sync/releases) has the program as
+one file, to be made executable with `chmod +x`:
+
+- **`x86_64-linux`** and **`aarch64-linux`** (ARM) run on any distribution. They need the CA
+  certificates most have installed (the `ca-certificates` package).
+- **`aarch64-darwin`** is for Macs with Apple silicon and macOS 14 or newer. It isn't signed
+  by Apple, so macOS blocks it if a browser downloaded it, but not after `curl` or
+  `gh release download`. To allow a file that you got from this repo's release page, run
+  `xattr -d com.apple.quarantine` on it, or start it once and then choose Open Anyway in
+  System Settings → Privacy & Security.
 
 Or with Cargo, which needs OpenSSL and pkg-config on Linux:
 

@@ -48,10 +48,16 @@
         {
           packages = {
             default = pkgs.callPackage ./nix/package.nix { inherit craneLib; };
+            # What a release ships.
+            release =
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                pkgs.callPackage ./nix/release-darwin.nix { package = self'.packages.default; }
+              else
+                self'.packages.static;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            # What a release ships: linked against musl, so it needs nothing of the system it
-            # runs on, where the default one needs this very glibc from the Nix store.
+            # Linked against musl, so it needs nothing of the system it runs on, where the
+            # default one needs this very glibc from the Nix store.
             static = pkgs.pkgsStatic.callPackage ./nix/package.nix {
               craneLib = crane.mkLib pkgs.pkgsStatic;
             };
@@ -415,6 +421,9 @@
                   [[ ${warningsFor (variableWithoutFile // { environmentFile = "/run/secrets/env"; })} == 0 ]]
                   echo ${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath} > $out
                 '';
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+            inherit (self'.packages) release;
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             linkding = pkgs.testers.runNixOSTest (import ./nix/tests/linkding.nix self);

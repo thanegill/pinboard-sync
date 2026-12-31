@@ -10,14 +10,14 @@ name: Release
 #        git switch master && git pull --ff-only
 #        git tag v0.7.0 && git push origin v0.7.0
 #
-# The tag starts this workflow. Its `build` job checks that the tagged commit is on
-# master and that Cargo.toml and Cargo.lock at it carry the tag's version, and fails
-# before anything is published otherwise. It then takes the release notes from the
-# changelog's [0.7.0] section, failing if it is missing or empty, and builds the binary
-# through the flake (which also runs the tests that need no socket) and runs it in an
-# empty root directory, where nothing of Nix is there to help it, all with a read-only
-# token. The `publish` job, the only one that can write, creates the GitHub release with
-# that binary and notes and then moves the rolling `latest` tag forward to the tagged
+# The tag starts this workflow. Its `verify` job checks that the tagged commit is on
+# master and that Cargo.toml and Cargo.lock at it carry the tag's version, and takes the
+# release notes from the changelog's [0.7.0] section, failing if it is missing or empty.
+# `build` then builds the binary of each system through the flake, which also runs the
+# tests that need no socket, and `try` runs each one on a fresh runner, where nothing of
+# Nix is there to help it, all with a read-only token. The `publish` job, the only one that
+# can write and started only once every binary has run, creates the GitHub release with
+# those binaries and notes and then moves the rolling `latest` tag forward to the tagged
 # commit. It never moves the version tag itself.
 #
 # A manual run (`gh workflow run release.yml -f rehearse=true`, or "Run workflow" in the
@@ -54,13 +54,14 @@ env:
   REHEARSE: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  build:
-    name: Verify and build
+  verify:
+    name: Verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
+      version: ${{ steps.verify.outputs.version }}
       tag: ${{ steps.refs.outputs.tag }}
       latest_tag: ${{ steps.refs.outputs.latest_tag }}
     steps:
@@ -151,62 +152,127 @@ jobs:
           echo "----- release notes -----"
           cat RELEASE_NOTES.md
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-
-      # Builds the binary and runs the tests that need no socket via doCheck.
-      - name: Build the release binary
-        run: nix build .#static --print-build-logs
-
-      - name: Stage the binary artifact
-        env:
-          VERSION: ${{ steps.verify.outputs.version }}
-        run: |
-          mkdir -p dist
-          cp result/bin/saved-bookmark-sync "dist/saved-bookmark-sync-v$VERSION-x86_64-linux"
-
-      # Not only that it starts: it must also resolve a name and verify a certificate with
-      # nothing but this runner's own /etc. The 404 is GitHub's, which has no such page.
-      - name: Run the binary where there is no Nix store
-        env:
-          VERSION: ${{ steps.verify.outputs.version }}
-        run: |
-          root=$(mktemp -d)
-          install -m 0755 "dist/saved-bookmark-sync-v$VERSION-x86_64-linux" "$root/saved-bookmark-sync"
-          install -D -m 0644 -t "$root/etc/ssl/certs" /etc/ssl/certs/ca-certificates.crt
-          install -D -m 0644 -t "$root/etc" /etc/resolv.conf
-          printf '[[linkding]]\nurl = "https://github.com"\ntoken = "made-up"\n' > "$root/config.toml"
-          run() { sudo chroot "$root" /saved-bookmark-sync "$@"; }
-
-          [[ $(run --version) == "saved-bookmark-sync $VERSION" ]]
-          checked=$(run --config /config.toml doctor 2>&1 || true)
-          echo "$checked"
-          [[ $checked == *"https://github.com/api/bookmarks/ returned 404"* ]]
-
-      - name: Upload the binary and notes for the publish job
+      - name: Upload the notes for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
-          path: |
-            dist/
-            RELEASE_NOTES.md
+          name: notes
+          path: RELEASE_NOTES.md
           if-no-files-found: error
 
-  publish:
-    name: Publish
-    needs: build
-    runs-on: ubuntu-latest
+  build:
+    name: Build (${{ matrix.system }})
+    needs: verify
+    strategy:
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
-      contents: write # create the release and move `latest`
-    env:
-      COMMIT: ${{ needs.build.outputs.commit }}
-      TAG: ${{ needs.build.outputs.tag }}
-      LATEST_TAG: ${{ needs.build.outputs.latest_tag }}
+      contents: read
     steps:
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.commit }}
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          # Off by default on macOS.
+          extra-conf: sandbox = true
+
+      # Builds the binary and runs the tests that need no socket via doCheck.
+      - name: Build the release binary
+        run: nix build .#release --print-build-logs
+
+      - name: Name the binary
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          mkdir dist
+          cp result/bin/saved-bookmark-sync "dist/saved-bookmark-sync-v$VERSION-$SYSTEM"
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.system }}
+          path: dist/
+          if-no-files-found: error
+
+  try:
+    name: Try (${{ matrix.system }})
+    needs: [verify, build]
+    strategy:
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    steps:
+      - name: Download the binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.system }}
+
+      # Not only that it starts: it must also resolve a name and verify a certificate with
+      # nothing but this runner's own files, on Linux only those of its /etc. The 404 is
+      # GitHub's, which has no such page.
+      - name: Run the binary where there is no Nix store
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          # Each test names its own failure: macOS's Bash 3.2 goes on after a false `[[ ]]`.
+          [[ ! -e /nix/store ]] || fail "this runner has a Nix store"
+          root=$(mktemp -d)
+          install -m 0755 "saved-bookmark-sync-v$VERSION-$SYSTEM" "$root/saved-bookmark-sync"
+          printf '[[linkding]]\nurl = "https://github.com"\ntoken = "made-up"\n' > "$root/config.toml"
+          if [[ $RUNNER_OS == Linux ]]; then
+            install -D -m 0644 -t "$root/etc/ssl/certs" /etc/ssl/certs/ca-certificates.crt
+            install -D -m 0644 -t "$root/etc" /etc/resolv.conf
+            run() { sudo chroot "$root" /saved-bookmark-sync "$@"; }
+          else
+            run() { (cd "$root" && ./saved-bookmark-sync "$@"); }
+          fi
+
+          version=$(run --version)
+          [[ $version == "saved-bookmark-sync $VERSION" ]] || fail "it says '$version', not $VERSION"
+          checked=$(run --config ./config.toml doctor 2>&1 || true)
+          echo "$checked"
+          [[ $checked == *"https://github.com/api/bookmarks/ returned 404"* ]] ||
+            fail "it did not reach github.com"
+
+  publish:
+    name: Publish
+    needs: [verify, try]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and move `latest`
+    env:
+      COMMIT: ${{ needs.verify.outputs.commit }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      LATEST_TAG: ${{ needs.verify.outputs.latest_tag }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -286,21 +352,28 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/git-with-token"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Download the binary and notes
+      - name: Download the binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download the notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
 
       # --verify-tag refuses to create the tag, so the release can only attach to the one
-      # the build job verified. A re-run after a later step failed finds the release
-      # already there and only re-uploads the binary.
+      # the `verify` job verified. A re-run after a later step failed finds the release
+      # already there and only re-uploads the binaries.
       - name: Create the GitHub release
         if: env.REHEARSE != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "Release $TAG exists; re-uploading its binary"
+            echo "Release $TAG exists; re-uploading its binaries"
             gh release upload "$TAG" --clobber dist/*
           else
             gh release create "$TAG" \
@@ -345,7 +418,7 @@ jobs:
           git-with-token push "${leases[@]}" origin "${refs[@]}"
 
       # Named from the run id, as the helper's own allowlist is, rather than from the
-      # build job's outputs. Every push needs the helper, so without one nothing was sent.
+      # `verify` job's outputs. Every push needs the helper, so without one nothing was sent.
       - name: Delete the rehearsal refs
         if: always() && env.REHEARSE == 'true' && steps.token-helper.outcome == 'success'
         env:

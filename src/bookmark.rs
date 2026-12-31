@@ -36,8 +36,8 @@ impl Bookmark {
     /// The written fields where `new` differs from the stored `self`, for the dry run as
     /// `(label, new value)`; empty means `cleanup` skips it. `timestamp` compares by
     /// instant. `public` and `read_later` aren't compared: the driver makes them match
-    /// first, in `cleanup_pass::HoldBacks::hold_back_visibility_mismatches` and
-    /// `cleanup_pass::merge_members`, before any diff is taken.
+    /// first, in `hold_back::HoldBacks::hold_back_visibility_mismatches` and
+    /// `merge_members`, both in `cleanup_pass`, before any diff is taken.
     pub fn diff(&self, new: &Self) -> Vec<(&'static str, String)> {
         let mut changes = Vec::new();
         if new.url != self.url {

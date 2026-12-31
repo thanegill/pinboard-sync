@@ -347,7 +347,7 @@ async fn fetch_post_info<R: PostInfo>(
         }
     };
     for entry in entries {
-        if let (RedditKind::Post, Some(name)) = (entry.kind, entry.fields.name.clone()) {
+        if let (Some(RedditKind::Post), Some(name)) = (entry.kind, entry.fields.name.clone()) {
             let selftext = entry.fields.selftext.clone().unwrap_or_default();
             let note = entry.fields.post_note();
             info.posts.insert(
@@ -362,7 +362,9 @@ async fn fetch_post_info<R: PostInfo>(
             );
         }
         if let Some(item) = entry.into_saved_item(&opts.config.domain) {
-            info.items.insert(item.fullname.clone(), item);
+            if let Some(fullname) = item.fullname.clone() {
+                info.items.insert(fullname, item);
+            }
         }
     }
     Ok(info)

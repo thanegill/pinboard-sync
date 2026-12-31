@@ -51,32 +51,33 @@ where
 /// One listing entry: its kind and payload.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RedditListingEntry {
-    pub kind: RedditKind,
+    /// `None` for any other thing (a subreddit, an award, ...), which never becomes a
+    /// bookmark.
+    #[serde(deserialize_with = "post_or_comment")]
+    pub kind: Option<RedditKind>,
     #[serde(rename = "data")]
     pub fields: RedditEntryFields,
 }
 
-/// A listing entry's `kind`: Reddit's type prefix for the thing it holds.
+/// The two things that can be saved, told by the type prefix in a listing entry's `kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedditKind {
     /// `t3`.
     Post,
     /// `t1`.
     Comment,
-    /// Any other thing (a subreddit, an award, ...), which never becomes a bookmark.
-    Other,
 }
 
 /// From a string only: a derived impl would also take `{"t3": null}`, letting a malformed
 /// entry through the lenient listing parse.
-impl<'de> Deserialize<'de> for RedditKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(deserializer)?.as_str() {
-            "t3" => Self::Post,
-            "t1" => Self::Comment,
-            _ => Self::Other,
-        })
-    }
+fn post_or_comment<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RedditKind>, D::Error> {
+    Ok(match String::deserialize(deserializer)?.as_str() {
+        "t3" => Some(RedditKind::Post),
+        "t1" => Some(RedditKind::Comment),
+        _ => None,
+    })
 }
 
 /// The post and comment fields read; the rest are ignored.
@@ -138,8 +139,8 @@ impl RedditEntryFields {
 /// A saved post or comment, ready to become a bookmark.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RedditSavedItem {
-    pub fullname: String,
-    /// [`RedditKind::Post`] or [`RedditKind::Comment`]; never [`RedditKind::Other`].
+    /// The entry's `name`, if it had one.
+    pub fullname: Option<String>,
     pub kind: RedditKind,
     pub subreddit: String,
     /// Relative permalink, e.g. `/r/rust/comments/.../`.
@@ -164,11 +165,10 @@ impl RedditListingEntry {
     /// A missing `subreddit`/`permalink` warns: every field is optional, so a renamed one
     /// deserializes as `None` past the listing's all-fail guard.
     pub fn into_saved_item(self, domain: &str) -> Option<RedditSavedItem> {
-        let kind = self.kind;
+        let kind = self.kind?;
         let wire_kind = match kind {
             RedditKind::Comment => "t1",
             RedditKind::Post => "t3",
-            RedditKind::Other => return None,
         };
         let is_comment = kind == RedditKind::Comment;
         let fields = self.fields;
@@ -188,7 +188,6 @@ impl RedditListingEntry {
             );
             return None;
         };
-        let fullname = fields.name.unwrap_or_default();
 
         let title = if is_comment {
             fields
@@ -208,7 +207,7 @@ impl RedditListingEntry {
         };
 
         Some(RedditSavedItem {
-            fullname,
+            fullname: fields.name,
             kind,
             subreddit,
             permalink,
@@ -370,7 +369,8 @@ impl RedditSavedItem {
         let url = match Url::parse(&self.bookmark_url(&cfg.domain)) {
             Ok(url) => url,
             Err(e) => {
-                log::warn!("skipping item {}: bad URL: {e}", self.fullname);
+                let fullname = self.fullname.as_deref().unwrap_or("with no fullname");
+                log::warn!("skipping item {fullname}: bad URL: {e}");
                 return None;
             }
         };

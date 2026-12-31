@@ -115,10 +115,9 @@ fn refuse_secret_flag_for_several<A: SourceAccount>(
     config: &Config,
 ) -> Result<()> {
     let several = A::configured(config).len();
-    let given = A::secret_flags(overrides).into_iter().find(|(spec, flag)| {
-        flag.as_deref()
-            .is_some_and(|value| spec.accepts(value.trim()))
-    });
+    let given = A::secret_flags(overrides)
+        .into_iter()
+        .find(|(spec, flag)| flag.is_some_and(|value| spec.accepts(value.trim())));
     match given {
         Some((spec, _)) if several > 1 => bail!(
             "{} is for one account, and there are {several} `[[{source}]]` entries; name the \
@@ -293,7 +292,7 @@ pub trait SourceAccount: config::Account {
     fn on_auth_failure(&self) -> Option<&str>;
 
     /// The secrets a flag can give in place of an account's own, with what `overrides` has.
-    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)>;
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, Option<&str>)>;
 
     /// The username its config gives, for a source whose accounts have one.
     fn username(&self) -> Option<String> {
@@ -331,10 +330,16 @@ impl SourceAccount for RedditAccount {
         self.on_auth_failure.as_deref()
     }
 
-    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, Option<&str>)> {
         vec![
-            (SecretSpec::REDDIT_USERNAME, &overrides.reddit_username),
-            (SecretSpec::REDDIT_COOKIE, &overrides.reddit_cookie),
+            (
+                SecretSpec::REDDIT_USERNAME,
+                overrides.reddit_username.as_deref(),
+            ),
+            (
+                SecretSpec::REDDIT_COOKIE,
+                overrides.reddit_cookie.as_deref(),
+            ),
         ]
     }
 
@@ -371,8 +376,8 @@ impl SourceAccount for GitHubAccount {
         self.on_auth_failure.as_deref()
     }
 
-    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
-        vec![(SecretSpec::GITHUB_TOKEN, &overrides.github_token)]
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, Option<&str>)> {
+        vec![(SecretSpec::GITHUB_TOKEN, overrides.github_token.as_deref())]
     }
 
     fn client(
@@ -394,8 +399,11 @@ impl SourceAccount for HackerNewsAccount {
         None
     }
 
-    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, &Option<String>)> {
-        vec![(SecretSpec::HN_USERNAME, &overrides.hackernews_username)]
+    fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, Option<&str>)> {
+        vec![(
+            SecretSpec::HN_USERNAME,
+            overrides.hackernews_username.as_deref(),
+        )]
     }
 
     fn username(&self) -> Option<String> {

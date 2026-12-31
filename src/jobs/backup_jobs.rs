@@ -268,7 +268,7 @@ fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverri
         return Ok(());
     };
     for (spec, flag) in A::secret_flags(overrides) {
-        let given = flag.as_deref().unwrap_or_default().trim();
+        let given = flag.unwrap_or_default().trim();
         if spec.is_username() && spec.accepts(given) && !A::is_same_user(given, &own) {
             bail!(
                 "{} is not this account's `username`, so another user's bookmarks would be \

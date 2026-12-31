@@ -47,9 +47,17 @@ use cli::{Cli, Command, ConfigAction};
 use commands::{run_backup, run_cleanup, run_sync};
 use config::Config;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "nothing has run before it, so there is no other thread"
+    )]
     let loaded_dotenv = dotenv::load();
+    run(loaded_dotenv)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn run(loaded_dotenv: Result<()>) -> ExitCode {
     let cli = Cli::parse_args();
     init_logging(cli.verbose);
     if cli.command.reads_environment() {

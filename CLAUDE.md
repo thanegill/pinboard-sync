@@ -45,6 +45,8 @@ CLAUDE.md keeps only what none of those can catch; these house rules are checked
 
 - Command output goes through [`src/stdout.rs`](src/stdout.rs) and messages through `log`:
   `print_stdout`, `print_stderr`, and `disallowed-methods` on `io::stdout` and `io::stderr`.
+- `dotenv::load` changes the process environment, so only the first line of `main` calls it,
+  before any thread starts: `disallowed-methods`.
 - The command line is parsed by `cli::parse_with`: `disallowed-methods`.
 - A failure doesn't pass for "nothing there": `disallowed-methods` on `Result::ok` and
   `Result::unwrap_or_default`, which misses `if let Ok`, `let Ok(..) else`, `unwrap_or`,

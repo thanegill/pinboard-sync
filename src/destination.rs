@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use log::{debug, info};
+use log::{debug, info, warn};
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
@@ -183,10 +183,19 @@ impl<'a> Destination<'a> {
     }
 
     /// Error if `token`, from `--pinboard-token`, is known to be another user's than the
-    /// entry's own: a backup would write that user's bookmarks into this entry's files.
+    /// entry's own: a backup would write that user's bookmarks into this entry's files. A
+    /// warning if that can't be told.
     pub fn refuse_another_users_token(&self, token: &str) -> Result<()> {
+        let user = self.user().unwrap_or_else(|e| {
+            warn!(
+                "can't tell whether --pinboard-token is for the user of {}, whose files it \
+                 writes: {e:#}",
+                self.label()
+            );
+            None
+        });
         let (Some(User::Pinboard { name: own }), Some((given, _))) =
-            (self.user(), token.trim().split_once(':'))
+            (user, token.trim().split_once(':'))
         else {
             return Ok(());
         };
@@ -200,11 +209,12 @@ impl<'a> Destination<'a> {
         );
     }
 
-    /// Error if two of `selected` are known to be for one [`User`].
+    /// Error if two of `selected` are known to be for one [`User`]. One whose user can't be
+    /// told yet is passed over: its own use of the token then fails, or tells.
     fn check_accounts_differ(selected: &[Self]) -> Result<()> {
         let mut first_of_user = HashMap::new();
         for destination in selected {
-            let Some(user) = destination.user() else {
+            let Ok(Some(user)) = destination.user() else {
                 continue;
             };
             let same = match user {
@@ -222,20 +232,26 @@ impl<'a> Destination<'a> {
         Ok(())
     }
 
-    /// Whose bookmarks it writes, or `None` when its token can't be read ahead of its use.
-    fn user(&self) -> Option<User> {
-        match self {
+    /// Whose bookmarks it writes, or `None` when it has no token. An error when that can't be
+    /// told ahead of its use.
+    fn user(&self) -> Result<Option<User>> {
+        Ok(match self {
             Self::Pinboard { entry, .. } => {
                 let token = SecretSpec::PINBOARD_TOKEN.peek(pinboard_token_setting(*entry))?;
-                let name = token.split(':').next().unwrap_or_default();
-                let name = name.to_ascii_lowercase();
-                Some(User::Pinboard { name })
+                token.map(|token| User::Pinboard {
+                    name: token
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                })
             }
-            Self::Linkding { entry, .. } => Some(User::Linkding {
-                server: crate::linkding::parse_server_url(&entry.url).ok()?,
-                token: SecretSpec::LINKDING_TOKEN.peek(entry.token_setting())?,
-            }),
-        }
+            Self::Linkding { entry, .. } => {
+                let server = crate::linkding::parse_server_url(&entry.url)?;
+                let token = SecretSpec::LINKDING_TOKEN.peek(entry.token_setting())?;
+                token.map(|token| User::Linkding { server, token })
+            }
+        })
     }
 
     /// The config key of its entries.

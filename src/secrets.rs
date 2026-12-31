@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 
+use anyhow::Context;
 use log::warn;
 
 use crate::config::{GitHubAccount, RedditAccount};
@@ -325,23 +326,35 @@ impl SecretSpec {
         })
     }
 
-    /// The secret `setting` gives, without the warnings [`Self::resolve`] gives when the
-    /// account is used. A file that isn't a regular one, such as a pipe, is left unread,
-    /// since it may give its contents only once.
-    pub fn peek(self, setting: SecretSetting) -> Option<String> {
-        let read = |path: &str| {
-            let regular = std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file());
-            regular.then(|| read_file_secret(path).ok()).flatten()
-        };
+    /// The secret `setting` gives, if any, without the warnings [`Self::resolve`] gives when
+    /// the account is used. One that can't be read ahead of that is an error, as is one in a
+    /// file that isn't a regular one, such as a pipe, which may give its contents only once.
+    pub fn peek(self, setting: SecretSetting) -> anyhow::Result<Option<String>> {
+        let named = setting
+            .env
+            .map(env_var)
+            .transpose()
+            .with_context(|| format!("{} names one that can't be read", self.config_env))?
+            .flatten();
+        if setting.env.is_some() && !named.as_deref().is_some_and(is_nonblank) {
+            anyhow::bail!(
+                "the variable that {} names is not set, or is blank",
+                self.config_env
+            );
+        }
+        let in_file = setting
+            .file
+            .map(read_regular_file_secret)
+            .transpose()
+            .map_err(|problem| {
+                anyhow::anyhow!("{} names a file that {problem}", self.config_file)
+            })?;
         let rungs = [
             (SecretRung::ConfigInline, setting.inline.map(str::to_owned)),
-            (
-                SecretRung::ConfigEnv,
-                setting.env.and_then(|name| env_var(name).ok().flatten()),
-            ),
-            (SecretRung::ConfigFile, setting.file.and_then(read)),
+            (SecretRung::ConfigEnv, named),
+            (SecretRung::ConfigFile, in_file),
         ];
-        self.first_accepted(rungs).map(|secret| secret.value)
+        Ok(self.first_accepted(rungs).map(|secret| secret.value))
     }
 }
 
@@ -460,6 +473,14 @@ fn read_file_secret(path: &str) -> Result<String, String> {
         return Err("is empty".to_owned());
     }
     Ok(trimmed.to_owned())
+}
+
+/// [`read_file_secret`], but only of a regular file.
+fn read_regular_file_secret(path: &str) -> Result<String, String> {
+    if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err("isn't a regular one".to_owned());
+    }
+    read_file_secret(path)
 }
 
 #[cfg(test)]

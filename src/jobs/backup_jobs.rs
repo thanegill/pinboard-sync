@@ -231,14 +231,27 @@ fn build_source_backup_plan<A: SourceAccount>(
     })
 }
 
-/// Error if a flag names another user than `account`, whose files the backup would write.
+/// Error if a flag names another user than `account`, whose files the backup would write, and
+/// a warning if that can't be told.
 fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverrides) -> Result<()> {
-    let Some(own) = account.username() else {
-        return Ok(());
-    };
     for (spec, flag) in A::secret_flags(overrides) {
         let given = flag.unwrap_or_default().trim();
-        if spec.is_username() && spec.accepts(given) && !A::is_same_user(given, &own) {
+        if !spec.is_username() || !spec.accepts(given) {
+            continue;
+        }
+        let own = match account.username() {
+            Ok(Some(own)) => own,
+            Ok(None) => continue,
+            Err(e) => {
+                warn!(
+                    "can't tell whether {} is this account's `username`, whose files it writes: \
+                     {e:#}",
+                    spec.source(SecretRung::Flag)
+                );
+                continue;
+            }
+        };
+        if !A::is_same_user(given, &own) {
             bail!(
                 "{} is not this account's `username`, so another user's bookmarks would be \
                  written to its files; give that user a `[[{}]]` entry",
@@ -399,6 +412,36 @@ mod tests {
             ("pinboard --pinboard-token Alice:b", "pinboard"),
         ] {
             assert_eq!(plan(ACCOUNTS, args).unwrap(), [stem], "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flag_whose_user_cannot_be_checked_is_warned_about() {
+        let reddit = "[[reddit]]\nname = \"main\"\nusername_file = \"/no/such/file\"\n\
+                      cookie = \"a\"\n";
+        let pipe = "[[pinboard]]\ntoken_file = \"/dev/null\"\n";
+        let env = "[[pinboard]]\ntoken_env = \"WORK_TOKEN\"\n";
+        let unset = "[[pinboard]]\ntoken_env = \"UNSET_TOKEN\"\n";
+        let _env = FakeSecretEnv::set_not_unicode("WORK_TOKEN");
+        for (config, args, problem) in [
+            (reddit, "reddit --reddit-username bob", "/no/such/file"),
+            (
+                pipe,
+                "pinboard --pinboard-token bob:b",
+                "isn't a regular one",
+            ),
+            (env, "pinboard --pinboard-token bob:b", "not valid UTF-8"),
+            (unset, "pinboard --pinboard-token bob:b", "is not set"),
+        ] {
+            let (planned, logs) =
+                crate::test_support::capturing_logs(async { plan(config, args) }).await;
+            assert_eq!(planned.unwrap().len(), 1, "{args}");
+            let warnings = crate::test_support::warnings(&logs);
+            let [warning] = warnings.as_slice() else {
+                panic!("{args}: expected one warning, got {warnings:?}");
+            };
+            assert!(warning.contains("can't tell whether"), "{warning}");
+            assert!(warning.contains(problem), "{warning}");
         }
     }
 

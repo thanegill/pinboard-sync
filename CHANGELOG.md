@@ -66,7 +66,8 @@ with no credential.
   the destination or pass `--merge-duplicates`.
 - **Breaking:** `backup` refuses a flag for another user than the account whose files it
   would write: a username, or a Pinboard token, that isn't the account's. Give that user an
-  entry of their own.
+  entry of their own. If the account's own setting can't be read, it refuses the flag once
+  the account has files in the backup directory.
 - **Breaking:** with several accounts of a source, `backup` takes `--github-token`,
   `--reddit-username`, `--reddit-cookie` and `--hn-username` only beside an account's name.
   `sync <source> --all` and `backup <source> --all` refuse them then.

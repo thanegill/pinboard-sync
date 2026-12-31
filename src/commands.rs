@@ -16,7 +16,7 @@ use crate::github::{GitHubClient, GitHubConfig, Lookups};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
 use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
 use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
-use crate::jobs::backup_jobs::{build_backup_plan, BackupJob};
+use crate::jobs::backup_jobs::{build_backup_plan, refuse_files_of_a_doubtful_user, BackupJob};
 use crate::jobs::{
     build_all_jobs, build_jobs, source_label, AllRun, RepeatWith, Selection, SkippedTarget,
     SourceAccount, SyncJob, SyncOverrides,
@@ -276,6 +276,7 @@ async fn back_up(
 ) -> Result<()> {
     backup::check_stem_collisions(jobs.iter().map(|job| job.stem.as_str()))?;
     backup::check_backup_dir(dir)?;
+    refuse_files_of_a_doubtful_user(&jobs, dir).await?;
     if !mode.is_dry_run() {
         backup::start_run(dir)?;
     }

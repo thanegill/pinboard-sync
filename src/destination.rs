@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use log::{debug, info, warn};
+use log::{debug, info};
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
@@ -183,24 +183,27 @@ impl<'a> Destination<'a> {
     }
 
     /// Error if `token`, from `--pinboard-token`, is known to be another user's than the
-    /// entry's own: a backup would write that user's bookmarks into this entry's files. A
-    /// warning if that can't be told.
-    pub fn refuse_another_users_token(&self, token: &str) -> Result<()> {
-        let user = self.user().unwrap_or_else(|e| {
-            warn!(
-                "can't tell whether --pinboard-token is for the user of {}, whose files it \
-                 writes: {e:#}",
-                self.label()
-            );
-            None
-        });
+    /// entry's own: a backup would write that user's bookmarks into this entry's files. If
+    /// that can't be told, why.
+    pub fn refuse_another_users_token(&self, token: &str) -> Result<Option<String>> {
+        if !SecretSpec::PINBOARD_TOKEN.accepts(token) {
+            return Ok(None);
+        }
+        let user = match self.user() {
+            Ok(user) => user,
+            Err(e) => {
+                return Ok(Some(format!(
+                    "can't tell whether --pinboard-token is for this entry's user: {e:#}"
+                )))
+            }
+        };
         let (Some(User::Pinboard { name: own }), Some((given, _))) =
             (user, token.trim().split_once(':'))
         else {
-            return Ok(());
+            return Ok(None);
         };
         if given.eq_ignore_ascii_case(&own) {
-            return Ok(());
+            return Ok(None);
         }
         bail!(
             "--pinboard-token is another user's than the token of {}, so that user's bookmarks \

@@ -7,6 +7,7 @@ pub mod cleanup;
 mod favorites;
 
 pub use algolia::AlgoliaClient;
+pub use favorites::FAVORITES_STREAMS;
 
 use std::collections::{HashMap, HashSet};
 

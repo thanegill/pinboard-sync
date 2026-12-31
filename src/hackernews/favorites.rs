@@ -34,12 +34,16 @@ pub(super) enum FavoritesStream {
     Comments,
 }
 
+/// The `backup` streams of the favorites pages: the stories', then the comments'.
+pub const FAVORITES_STREAMS: [&str; 2] = ["favorites", "favorites-comments"];
+
 impl FavoritesStream {
     /// The `backup` stream its pages go under, which also names it in messages.
     const fn name(self) -> &'static str {
+        let [stories, comments] = FAVORITES_STREAMS;
         match self {
-            Self::Stories => "favorites",
-            Self::Comments => "favorites-comments",
+            Self::Stories => stories,
+            Self::Comments => comments,
         }
     }
 

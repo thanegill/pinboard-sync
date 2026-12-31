@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::bookmark::{Bookmark, WriteMode};
+use crate::hackernews::FAVORITES_STREAMS;
 use crate::preview;
 use crate::source::{BookmarkDraft, SourceError};
 use crate::stdout::outln;
@@ -851,6 +852,21 @@ pub fn write_manifest(
         files,
     }
     .write(dir)
+}
+
+/// Whether `dir` holds a file of the target `stem`, a source with usernames or a Pinboard
+/// account, set aside or not. One that can't be looked at counts.
+pub fn has_files_of(dir: &Path, stem: &str) -> bool {
+    let pages = FAVORITES_STREAMS.map(|stream| format!("{RAW_DIR}/{stem}-{stream}.html"));
+    let in_place = [format!("{RAW_DIR}/{stem}.json"), normalized_path(stem)];
+    in_place.iter().chain(&pages).any(|relative| {
+        [relative.clone(), set_aside_path(relative)]
+            .iter()
+            .any(|path| match dir.join(path).symlink_metadata() {
+                Ok(_) => true,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            })
+    })
 }
 
 /// The absolute path each file is written to.

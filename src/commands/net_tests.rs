@@ -1850,6 +1850,7 @@ async fn every_line_of_a_backup_and_a_doctor_run_names_its_account() {
             stem: stem.into(),
             label: job.label,
             hook: job.hook,
+            user_doubt: None,
         };
         let mut plan = all_plan();
         plan.jobs.extend([
@@ -1972,6 +1973,7 @@ async fn a_backup_takes_back_the_last_manifests_claim_before_it_fetches() {
             stem: "github-default".into(),
             label: job.label,
             hook: None,
+            user_doubt: None,
         };
         back_up(vec![job], Vec::new(), scratch.path(), WriteMode::Live)
             .await

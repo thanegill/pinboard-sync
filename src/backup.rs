@@ -712,11 +712,23 @@ impl Manifest {
     }
 }
 
-/// The last run's manifest, or `None` when there is none to read. One that can't be parsed
+/// The text of `dir`'s manifest, or `None` when there is no manifest.
+fn manifest_text(dir: &Path) -> Result<Option<String>> {
+    let path = Manifest::path(dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            Err(e).with_context(|| format!("{} exists but could not be read", path.display()))
+        }
+    }
+}
+
+/// The last run's manifest, or `None` when there is none. One that can't be read or parsed
 /// is an error.
 fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
     let path = Manifest::path(dir);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(text) = manifest_text(dir)? else {
         return Ok(None);
     };
     serde_json::from_str(&text)
@@ -744,17 +756,19 @@ pub fn start_run(dir: &Path) -> Result<()> {
         remove_leftovers(&dir.join(written), SystemTime::now());
     }
     // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
-    let path = Manifest::path(dir);
-    let Some(mut manifest) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
+    let text = manifest_text(dir).unwrap_or_else(|e| {
+        warn!("{e:#}; until this run ends, its `complete` may be about the last one");
+        None
+    });
+    let Some(mut manifest) =
+        text.and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
     else {
         return Ok(());
     };
     manifest.insert("complete".to_owned(), Value::Bool(false));
     manifest.remove("failed");
     let body = serde_json::to_string_pretty(&manifest).context("serializing backup manifest")?;
-    write_atomically(&path, &body)
+    write_atomically(&Manifest::path(dir), &body)
 }
 
 /// Write the run's manifest, last, so a reader can tell a complete snapshot from a failed

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use log::{error, info};
+use log::{error, info, warn};
 
 use crate::config::Config;
 use crate::jobs::SourceAccount;
@@ -17,7 +17,12 @@ use crate::source::{Halt, SourceError};
 /// it to the per-source flags only. The NixOS module sets the hook only through it, so
 /// without this the service's runs would never fire it.
 pub fn on_auth_failure_from_env() -> Option<String> {
-    crate::secrets::env_var("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE").filter(|v| !v.is_empty())
+    let hook = crate::secrets::env_var("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE");
+    hook.unwrap_or_else(|e| {
+        warn!("{e}, so the hook is the config's, if it has one");
+        None
+    })
+    .filter(|command| !command.is_empty())
 }
 
 /// `e` as an `anyhow::Error`, firing the hook for [`Halt::Reauth`] only: no credential
@@ -143,6 +148,23 @@ mod tests {
         let mut config = Config::default();
         config.defaults.reddit.on_auth_failure = Some("source-hook".into());
         (account, config)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_is_not_text_is_warned_about_and_the_configs_runs() {
+        let _env = FakeSecretEnv::set_not_unicode("SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE");
+        let (account, config) = account_and_source_hooks();
+        let hook = async { cleanup_hook(Some(&account), &config) };
+        let (hook, logs) = crate::test_support::capturing_logs(hook).await;
+        assert_eq!(hook.as_deref(), Some("account-hook"));
+        assert_eq!(
+            logs,
+            [
+                "WARN the environment variable SAVED_BOOKMARK_SYNC_ON_AUTH_FAILURE is not valid \
+                 UTF-8, so the hook is the config's, if it has one"
+            ]
+        );
     }
 
     #[test]

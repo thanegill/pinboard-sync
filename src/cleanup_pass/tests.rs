@@ -2583,6 +2583,120 @@ async fn a_change_that_would_cut_a_whole_note_leaves_the_bookmark_alone() {
     assert_left_whole(&stored, &onto_target()).await;
 }
 
+const REPEAT: &str = "Read this again once the new version is out!";
+
+/// A bookmark whose note ends with [`REPEAT`], which it starts with, and is a little too long
+/// to write.
+fn with_a_repeat_at_the_limit(url: &str) -> Bookmark {
+    let with_filling = |count: usize| Bookmark {
+        note: format!("{REPEAT}\n\n{}\n\n{REPEAT}", "b".repeat(count)),
+        ..bookmark(url)
+    };
+    let pinboard = FakePinboard::trimming();
+    let fits = |count: &usize| pinboard.fit(with_filling(*count)) == with_filling(*count);
+    let count = (7000..9000).find(|count| !fits(count));
+    with_filling(count.expect("the note gets too long"))
+}
+
+/// The first copy of a paragraph doesn't stand for the one that is cut, so nothing changes.
+#[tokio::test]
+async fn a_change_that_would_cut_a_repeated_paragraph_leaves_the_bookmark_alone() {
+    let paragraph = "a".repeat(5000);
+    let twice = |separator: &str| Bookmark {
+        note: [&*paragraph, &*paragraph].join(separator),
+        ..bookmark("https://twice/")
+    };
+    let retag = FakePass(|bookmark: &Bookmark| {
+        Ok(Plan::Bookmark(Bookmark {
+            tags: tag_list(&["a", "b", "new"]),
+            ..unchanged_plan(bookmark)
+        }))
+    });
+    for stored in [
+        twice("\n\n"),
+        twice("\r\n\r\n"),
+        with_a_repeat_at_the_limit("https://end/"),
+    ] {
+        for on_duplicate in [OnDuplicate::LeaveAlone, OnDuplicate::Merge] {
+            let pinboard = FakePinboard::trimming();
+            let view = AccountView::new(vec![stored.clone()]);
+            let store = CleanupStore::new(&pinboard, view, WriteMode::Live, on_duplicate);
+            let books = std::slice::from_ref(&stored);
+
+            let outcome = run_pass(&store, books, "test", NO_DATING, &retag).await;
+
+            assert!(pinboard.ops.borrow().is_empty(), "{on_duplicate:?}");
+            assert_eq!((outcome.changed, outcome.refused), (0, 1));
+        }
+    }
+}
+
+/// `one` repeats a paragraph, and has room for both copies only until another note is there.
+#[tokio::test]
+async fn a_merge_leaves_out_a_bookmark_whose_repeated_paragraph_it_would_cut() {
+    let one = Bookmark {
+        note: ["a".repeat(3000), "a".repeat(3000)].join("\n\n"),
+        ..bookmark("https://one/")
+    };
+    let resident = Bookmark {
+        note: "c".repeat(3000),
+        ..bookmark("https://target/")
+    };
+    let (first, second, after) = run_twice(&[resident, one.clone()], &onto_target()).await;
+    assert_eq!((first.refused, second.changed), (1, 0));
+    assert!(after.contains(&one), "{after:?}");
+    assert!(after.iter().all(|b| !b.note.ends_with(TRUNCATION_MARKER)));
+}
+
+/// Two copies of one note are one, repeated paragraph and all, however little room is left.
+#[tokio::test]
+async fn a_copy_of_a_note_with_a_repeated_paragraph_still_merges() {
+    let note = ["a".repeat(3500), "a".repeat(3500)].join("\n\n");
+    let noted = |url: &str| Bookmark {
+        note: note.clone(),
+        ..bookmark(url)
+    };
+    let books = [noted("https://target/"), noted("https://copy/")];
+    let (first, _, after) = run_twice(&books, &onto_target()).await;
+    assert_eq!((first.changed, first.refused), (1, 0));
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].note, note);
+}
+
+/// A merge writes a paragraph once that the note it starts from has, so nothing was cut.
+#[tokio::test]
+async fn a_note_that_repeats_the_whole_of_the_targets_still_merges() {
+    let noted = |url: &str, note: &str| Bookmark {
+        note: note.into(),
+        ..bookmark(url)
+    };
+    let target = noted("https://target/", "X");
+    let books = [target.clone(), noted("https://twice/", "X\n\nX")];
+    let (first, _, after) = run_twice(&books, &onto_target()).await;
+    assert_eq!((first.changed, first.refused), (1, 0));
+    assert_eq!(after, [target]);
+}
+
+/// The copy that is cut is only in the plan of the bookmark at the target; the other has one.
+#[tokio::test]
+async fn a_paragraph_held_once_merges_into_a_plan_whose_repeat_of_it_is_cut() {
+    let mut target = with_a_repeat_at_the_limit("https://target/");
+    let shortened = target.note.strip_suffix(REPEAT).unwrap().trim_end();
+    target.note = shortened.to_owned();
+    let once = Bookmark {
+        note: REPEAT.into(),
+        ..bookmark("https://once/")
+    };
+    let pass = onto_target_appending("https://target/", REPEAT);
+    let (first, _, after) = run_twice(&[target.clone(), once], &pass).await;
+    assert_eq!((first.changed, first.refused), (1, 0));
+    let [merged] = after.as_slice() else {
+        panic!("expected one bookmark, got {after:?}");
+    };
+    assert!(merged.note.starts_with(&target.note), "{merged:?}");
+    assert!(!merged.note.ends_with(REPEAT), "{merged:?}");
+}
+
 /// The address goes along as the title, which leaves the note less room than it has now.
 #[tokio::test]
 async fn an_untitled_bookmark_is_left_alone_when_its_address_would_cut_its_note() {

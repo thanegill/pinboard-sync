@@ -114,7 +114,7 @@ impl HackerNewsItem {
     /// for a text post its permalink. `keys` keys the article.
     fn into_draft(self, cfg: &HackerNewsConfig, keys: &HackerNewsKeys) -> Option<BookmarkDraft> {
         let item_id = HackerNewsItemId::from(self.id);
-        let hn_url = Url::from(&item_id);
+        let hn_url = Url::from(item_id);
         let is_comment = self.kind == HackerNewsItemKind::Comment;
 
         let mut tags = Tags::default();
@@ -269,7 +269,7 @@ impl HackerNewsClient {
         let mut drafts = stories.drafts;
         drafts.extend(comments.drafts);
         let mut seen = HashSet::new();
-        ids.retain(|id| seen.insert(id.clone()));
+        ids.retain(|id| seen.insert(*id));
 
         if synced_keys.is_none() {
             let items = self.algolia.fetch_items(&ids, sink).await?;
@@ -327,27 +327,27 @@ impl UrlKey for HackerNewsClient {
     }
 }
 
-/// A HackerNews item id, the `<n>` of `news.ycombinator.com/item?id=<n>`, held as the text
-/// both the scrape and Algolia's `objectID` filter use.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HackerNewsItemId(String);
+/// A HackerNews item id, the `<n>` of `news.ycombinator.com/item?id=<n>`: a number, as
+/// Hacker News takes `0042` for 42.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HackerNewsItemId(u64);
 
 impl std::fmt::Display for HackerNewsItemId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        self.0.fmt(f)
     }
 }
 
 impl HackerNewsItemId {
     /// `hn:<id>`, the key a favorited item dedups on however its bookmark is stored.
-    pub fn dedup_key(&self) -> DedupKey {
+    pub fn dedup_key(self) -> DedupKey {
         format!("hn:{self}").into()
     }
 }
 
 impl From<u64> for HackerNewsItemId {
     fn from(id: u64) -> Self {
-        Self(id.to_string())
+        Self(id)
     }
 }
 
@@ -384,22 +384,18 @@ impl TryFrom<&Url> for HackerNewsItemId {
             .chars()
             .take_while(char::is_ascii_digit)
             .collect();
-        if id.is_empty() {
-            return Err(NotHnItemUrl);
-        }
-        Ok(Self(id))
+        id.parse().map_err(|NotHnItemId| NotHnItemUrl)
     }
 }
 
 /// The item's discussion permalink, which always parses: the id sits in the query.
-impl From<&HackerNewsItemId> for Url {
+impl From<HackerNewsItemId> for Url {
     #[expect(
         clippy::expect_used,
         reason = "an id is only digits, which always parse"
     )]
-    fn from(id: &HackerNewsItemId) -> Self {
-        Self::parse(&format!("{HN_BASE}/item?id={}", id.0))
-            .expect("HN item permalink is a valid URL")
+    fn from(id: HackerNewsItemId) -> Self {
+        Self::parse(&format!("{HN_BASE}/item?id={id}")).expect("HN item permalink is a valid URL")
     }
 }
 

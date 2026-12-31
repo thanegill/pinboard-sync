@@ -1,6 +1,6 @@
 use super::*;
 use crate::tags::Tags;
-use crate::test_support::{scratch_dir, stored_at, strings, tag_list};
+use crate::test_support::{capturing_logs, scratch_dir, stored_at, strings, tag_list, warnings};
 use time::OffsetDateTime;
 
 fn page(stream: &'static str, kind: RawKind, body: &str) -> RawPage {
@@ -351,6 +351,24 @@ fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
     let scratch = scratch_dir("backup-start-corrupt");
     std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();
     start_run(scratch.path()).unwrap();
+}
+
+/// The run goes on, but its claim to a complete snapshot, if it makes one, stays till the end.
+#[tokio::test]
+async fn a_manifest_that_cannot_be_read_is_warned_about_at_the_start_of_a_run() {
+    let scratch = scratch_dir("backup-start-unreadable");
+    let dir = scratch.path();
+    let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
+    assert_eq!(warnings(&logs), Vec::<&str>::new(), "none is no problem");
+
+    std::fs::write(dir.join("manifest.json"), UNREADABLE).unwrap();
+    let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
+    let warnings = warnings(&logs);
+    let [warning] = warnings.as_slice() else {
+        panic!("expected one warning, got {warnings:?}");
+    };
+    assert!(warning.contains("manifest.json"), "{warning}");
+    assert!(warning.contains("`complete`"), "{warning}");
 }
 
 #[test]
@@ -935,27 +953,59 @@ fn a_removed_file_loses_its_manifest_entry() {
     assert_eq!(paths, vec!["raw/reddit-main.json"]);
 }
 
-#[test]
-fn a_corrupt_previous_manifest_is_reported_not_silently_dropped() {
-    let scratch = scratch_dir("backup-manifest-corrupt");
-    let dir = scratch.path();
-    touch(dir, "raw/pinboard.json");
-    std::fs::write(dir.join("manifest.json"), "{ truncated").unwrap();
+/// Bytes that aren't text, which `read_to_string` fails on, whoever runs the test.
+const UNREADABLE: &[u8] = b"{\"complete\": true}\xFF";
 
-    // It still writes, since the manifest is metadata, not the backup, but must warn that
-    // the unreadable entries are gone.
-    let entry = ManifestEntry {
-        path: "raw/pinboard.json".into(),
-        items: Some(1),
-        pages: None,
-        bytes: 2,
-        generated_at: String::new(),
-        unusable: None,
-    };
-    write_manifest(dir, &[entry], &[], &[], "2026-08-29T00:00:00Z").unwrap();
-    let m: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(m["files"].as_array().unwrap().len(), 1);
+#[tokio::test]
+async fn a_corrupt_or_unreadable_previous_manifest_is_reported_not_silently_dropped() {
+    for (corrupt, problem) in [
+        (&b"{ truncated"[..], "could not be parsed"),
+        (UNREADABLE, "could not be read"),
+    ] {
+        let scratch = scratch_dir("backup-manifest-corrupt");
+        let dir = scratch.path();
+        touch(dir, "raw/pinboard.json");
+        std::fs::write(dir.join("manifest.json"), corrupt).unwrap();
+
+        // It still writes, since the manifest is metadata, not the backup, but must warn
+        // that the entries it can't read are gone.
+        let entry = ManifestEntry {
+            path: "raw/pinboard.json".into(),
+            items: Some(1),
+            pages: None,
+            bytes: 2,
+            generated_at: String::new(),
+            unusable: None,
+        };
+        let (written, logs) = capturing_logs(async {
+            write_manifest(dir, &[entry], &[], &[], "2026-08-29T00:00:00Z")
+        })
+        .await;
+        written.unwrap();
+        assert_eq!(manifest_in(dir)["files"].as_array().unwrap().len(), 1);
+        let warnings = warnings(&logs);
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one warning, got {warnings:?}");
+        };
+        assert!(warning.contains(problem), "{warning}");
+        assert!(warning.contains("entries are being dropped"), "{warning}");
+    }
+}
+
+/// Nothing then says that a file is bad, so an incomplete read must not replace it.
+#[tokio::test]
+async fn files_an_unreadable_manifest_would_describe_count_as_good() {
+    let scratch = scratch_dir("backup-unreadable-good");
+    let dir = scratch.path();
+    back_up_once(&FakeSource("[1,2,3]"), "github-main", dir).await;
+    std::fs::write(dir.join("manifest.json"), UNREADABLE).unwrap();
+
+    let outcome = back_up_once(&TruncatedSource, "github-main", dir).await;
+
+    let reason = outcome.failure.unwrap();
+    assert!(reason.contains("the last good snapshot stays"), "{reason}");
+    let raw = std::fs::read_to_string(dir.join("raw/github-main.json")).unwrap();
+    assert_eq!(raw.replace(char::is_whitespace, ""), "[1,2,3]");
 }
 
 #[test]

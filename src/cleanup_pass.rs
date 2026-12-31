@@ -51,7 +51,7 @@ use crate::timefmt::DateOpts;
 
 mod merge;
 
-use merge::{holds_block, incumbent_of, merge_bookmarks};
+use merge::{holds_block, incumbent_of, lost_a_copy, merge_bookmarks};
 
 /// What a pass decided about one bookmark. [`Plan::Unchanged`] and [`Plan::Skipped`] both
 /// write nothing, but only the first is an answer from the source, so only it shows the
@@ -1762,6 +1762,10 @@ impl Merge<'_> {
 /// at the same place, or begins that kept start or begins with it anywhere, or when the
 /// block begins with its stored cut: when `note` starts with the stored note's kept text,
 /// only the block in the cut's place, the one it was cut from; otherwise any block.
+///
+/// Of a block with a copy left there must be as many as both `note` and the uncut merge, the
+/// second of `held_sources`, have ([`lost_a_copy`]): one copy says nothing of another the cut
+/// fell in. A block with none left is judged as above.
 fn holds_what_it_keeps<S: BookmarkStore>(
     store: &S,
     held: &str,
@@ -1771,6 +1775,10 @@ fn holds_what_it_keeps<S: BookmarkStore>(
     planned: &str,
     note: &str,
 ) -> bool {
+    let [_, uncut] = held_sources;
+    if lost_a_copy(&kept_text(store, held), uncut, note) {
+        return false;
+    }
     let held = Kept::of(store, held, held_sources);
     let carried = Kept::of(store, carried, [carried, ""]);
     let stored_kept = Kept::of(store, stored, [stored, ""]);

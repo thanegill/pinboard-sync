@@ -60,9 +60,20 @@ async fn a_merge_returns_the_first_delete_error_and_still_tries_the_rest() {
     let b = url("https://b/");
     let c = url("https://c/");
 
-    let outcome = pinboard
-        .apply_merge(&at("https://target/", ""), &[&a, &b, &c])
-        .await;
+    let target = at("https://target/", "");
+    let (outcome, logs) =
+        crate::test_support::capturing_logs(pinboard.apply_merge(&target, &[&a, &b, &c])).await;
+
+    let warnings = crate::test_support::warnings(&logs);
+    let [warning] = warnings.as_slice() else {
+        panic!("expected one warning, got {warnings:?}");
+    };
+    assert_eq!(
+        warning.matches("deleting absorbed URL").count(),
+        1,
+        "{warning}"
+    );
+    assert!(warning.contains("https://b/"), "{warning}");
 
     assert!(outcome.wrote);
     let reported = outcome.error.expect("the caller still sees a failure");

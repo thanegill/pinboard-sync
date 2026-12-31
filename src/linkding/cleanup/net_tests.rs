@@ -97,6 +97,52 @@ async fn a_move_changes_the_url_alone_and_keeps_the_bookmark() {
     assert_eq!(fake.changes(), [format!("PATCH 1 {{\"url\":\"{B}\"}}")]);
 }
 
+/// serde quotes what it didn't expect, which could be the token.
+#[tokio::test]
+async fn a_malformed_answer_names_its_endpoint_and_not_the_token() {
+    let since_then = |request: &wiremock::Request| {
+        let mut query = request.url.query_pairs();
+        query.any(|(key, _)| key == "modified_since")
+    };
+    let of_page_copies = |request: &wiremock::Request| request.url.path().ends_with("/assets/");
+    let malformed = [
+        (
+            Mock::given(since_then),
+            C,
+            "/api/bookmarks/: ",
+            json!({ "count": "SECRET", "results": [] }),
+        ),
+        (
+            Mock::given(of_page_copies),
+            B,
+            "/api/bookmarks/1/assets/: ",
+            json!({ "results": "SECRET" }),
+        ),
+    ];
+    for (asked, to, endpoint, answer) in malformed {
+        let fake = Fake::holding(vec![held(1, A), held(2, B)]).await;
+        asked
+            .respond_with(json_answer(200, &answer))
+            .with_priority(1)
+            .mount(&fake.server)
+            .await;
+        let moves = if to == B {
+            Moves(&[(A, B)])
+        } else {
+            Moves(&[(A, C)])
+        };
+        let run = Box::pin(fake.clean(&moves, WriteMode::Live));
+        let ((outcome, _), logs) = capturing_logs(crate::http::recording_waits(run)).await;
+        assert_eq!(outcome.changed, 0, "{logs:#?}");
+        assert_eq!(fake.changes(), Vec::<String>::new());
+        let logs = logs.join("\n");
+        let named = format!("{}{endpoint}", fake.server.uri());
+        assert!(logs.contains(&named), "no {named:?} in {logs}");
+        assert!(logs.contains("invalid type: string"), "{logs}");
+        assert!(!logs.contains("SECRET"), "{logs}");
+    }
+}
+
 /// linkding shows the address of a bookmark with no title, and a PATCH has it fetch none.
 #[tokio::test]
 async fn an_address_as_title_goes_when_the_bookmark_moves() {

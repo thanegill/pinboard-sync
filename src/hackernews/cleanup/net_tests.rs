@@ -745,3 +745,39 @@ async fn cleanup_leaves_a_link_to_a_comment_within_a_page_alone() {
         pinboard.updated_urls()
     );
 }
+
+/// Hacker News reads `0042` as 42, and so does the search.
+#[tokio::test]
+async fn cleanup_looks_an_item_up_by_its_number_without_leading_zeros() {
+    let algolia = MockServer::start().await;
+    Mock::given(path("/api/v1/search"))
+        .and(query_param("filters", "objectID:42"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [{ "objectID": "42", "title": "Ask HN: Why?", "author": "alice",
+                       "_tags": ["story"] }]
+        })))
+        .expect(1)
+        .mount(&algolia)
+        .await;
+    let pinboard = FakePinboard {
+        all: vec![stored_at("https://news.ycombinator.com/item?id=0042")],
+        ..Default::default()
+    };
+    let opts = HackerNewsCleanupOpts {
+        link_discussions: false,
+        dates: NO_DATING,
+        config: HackerNewsConfig::default(),
+    };
+    let (result, logs) = capturing_logs(run(
+        &pinboard.cleanup_store(),
+        &algolia_client(&algolia),
+        &opts,
+    ))
+    .await;
+    result.unwrap();
+    assert_eq!(
+        pinboard.updated_urls(),
+        ["https://news.ycombinator.com/item?id=42"],
+        "{logs:?}"
+    );
+}

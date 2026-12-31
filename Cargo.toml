@@ -7,6 +7,9 @@ rust-version = "1.91"
 description = "Sync saved/favorited items from multiple services to Pinboard and linkding"
 license = "MIT"
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # Durations stay in the unit the docs give them in, seconds. Nothing hits it yet; it keeps a

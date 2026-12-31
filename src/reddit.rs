@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use log::{debug, warn};
+use reqwest::header::{HeaderValue, COOKIE};
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -86,6 +87,8 @@ pub struct InfoAnswer {
 struct RedditSession {
     http: RetryingClient,
     cookie: Option<SessionCookie>,
+    /// [`Self::cookie`]'s [`SessionCookie::header_value`].
+    cookie_header: Option<HeaderValue>,
     base: String,
 }
 
@@ -97,16 +100,22 @@ impl RedditSession {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building HTTP client")?;
+        let cookie = cookie.and_then(|cookie| SessionCookie::try_from(cookie).ok());
+        let cookie_header = cookie
+            .as_ref()
+            .map(SessionCookie::header_value)
+            .transpose()?;
         Ok(Self {
             http: RetryingClient::new(http, DEFAULT_BACKOFF),
-            cookie: cookie.and_then(|cookie| SessionCookie::try_from(cookie).ok()),
+            cookie,
+            cookie_header,
             base,
         })
     }
 
     fn with_cookie(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.cookie {
-            Some(cookie) => req.header(reqwest::header::COOKIE, &cookie.header),
+        match &self.cookie_header {
+            Some(cookie) => req.header(COOKIE, cookie),
             None => req,
         }
     }

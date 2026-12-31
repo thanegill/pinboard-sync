@@ -186,6 +186,19 @@ with no credential.
 - The release's Linux binary runs on any x86_64 distribution. It needed a library from the
   Nix store, so it started almost nowhere.
 - `backup` removes the temporary files that killed runs left in its directory.
+- A `.env` with a NUL byte in a value is an error that names its line. Every command crashed
+  and showed the value, `--help` included.
+- `--help` no longer shows the hook command that the environment sets, which can hold a
+  secret.
+- `backup` warns when it can't read the last `manifest.json`. It dropped the other targets'
+  entries with nothing said.
+- A Reddit cookie with characters that no header can hold is an error that names the setting
+  it came from.
+- `sync hackernews` no longer adds an item beside a link to it with leading zeros, such as
+  `item?id=0042`, and `cleanup hackernews` handles that link as any other.
+- An environment variable that isn't valid UTF-8 is named in an error or a warning. It
+  passed for one that isn't set, so a `.env` could replace it, and the config it named was
+  left out.
 
 ## [0.7.0] - 2026-11-11
 

@@ -79,13 +79,30 @@ fn blocks(note: &str) -> impl Iterator<Item = &str> {
     note.split("\n\n").flat_map(|part| part.split("\r\n\r\n"))
 }
 
-/// Whether each block of `text` is blank or already a block of `note`, compared trimmed and
-/// whatever ends their lines, as [`merge_bookmarks`] compares them.
+/// `block` as blocks are compared: trimmed, whatever ends its lines.
+fn plain(block: &str) -> String {
+    block.trim().replace("\r\n", "\n")
+}
+
+/// Whether each block of `text` is blank or already a block of `note`, compared as
+/// [`merge_bookmarks`] compares them.
 pub(super) fn holds_block(note: &str, text: &str) -> bool {
-    let plain = |block: &str| block.trim().replace("\r\n", "\n");
     blocks(text)
         .map(plain)
         .all(|wanted| wanted.is_empty() || blocks(note).any(|held| plain(held) == wanted))
+}
+
+/// Whether a cut took a copy of a block that `note` repeats: `held`, what is left of `uncut`,
+/// has the block, but less often than both `note` and `uncut` do.
+pub(super) fn lost_a_copy(held: &str, uncut: &str, note: &str) -> bool {
+    let count = |text: &str, wanted: &str| blocks(text).filter(|b| plain(b) == wanted).count();
+    blocks(note)
+        .map(plain)
+        .filter(|block| !block.is_empty())
+        .any(|block| {
+            let left = count(held, &block);
+            left > 0 && left < count(uncut, &block).min(count(note, &block))
+        })
 }
 
 #[cfg(test)]

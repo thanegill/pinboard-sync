@@ -2,7 +2,9 @@
 //! named `reddit_session`, a quoted value or a whole copied `Cookie` header), the header
 //! actually sent, and what to tell the operator when Reddit refuses it.
 
+use anyhow::Context;
 use log::warn;
+use reqwest::header::HeaderValue;
 
 use crate::secrets::{ConfiguredSecret, SecretSpec};
 
@@ -13,6 +15,18 @@ pub(super) struct SessionCookie {
 }
 
 impl SessionCookie {
+    /// The header as it is sent, marked sensitive so that no dependency logs it.
+    pub(super) fn header_value(&self) -> anyhow::Result<HeaderValue> {
+        let mut value = HeaderValue::from_str(&self.header).with_context(|| {
+            format!(
+                "the Reddit cookie from {} holds characters a header can't",
+                self.source
+            )
+        })?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+
     /// What to [redact](crate::http::redact) from a logged or quoted body: the header and
     /// its `reddit_session` value, without the whitespace and quotes a server would drop.
     pub(super) fn secrets(&self) -> Vec<&str> {

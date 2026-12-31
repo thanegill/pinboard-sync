@@ -16,7 +16,7 @@ fn bookmark() -> Bookmark {
         title: "Title".into(),
         note: "Note".into(),
         tags: tag_list(&["reddit"]),
-        timestamp: OffsetDateTime::from_unix_timestamp(1_600_000_000).ok(),
+        timestamp: Some(OffsetDateTime::from_unix_timestamp(1_600_000_000).unwrap()),
         read_later: true,
         ..stored_at("https://example.com/a")
     }
@@ -346,29 +346,30 @@ fn a_run_clears_the_leftovers_of_killed_ones_from_every_directory() {
     }
 }
 
-#[test]
-fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
-    let scratch = scratch_dir("backup-start-corrupt");
-    std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();
-    start_run(scratch.path()).unwrap();
-}
-
 /// The run goes on, but its claim to a complete snapshot, if it makes one, stays till the end.
 #[tokio::test]
-async fn a_manifest_that_cannot_be_read_is_warned_about_at_the_start_of_a_run() {
+async fn a_manifest_that_cannot_be_used_is_warned_about_at_the_start_of_a_run() {
     let scratch = scratch_dir("backup-start-unreadable");
     let dir = scratch.path();
     let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
     assert_eq!(warnings(&logs), Vec::<&str>::new(), "none is no problem");
 
-    std::fs::write(dir.join("manifest.json"), UNREADABLE).unwrap();
-    let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
-    let warnings = warnings(&logs);
-    let [warning] = warnings.as_slice() else {
-        panic!("expected one warning, got {warnings:?}");
-    };
-    assert!(warning.contains("manifest.json"), "{warning}");
-    assert!(warning.contains("`complete`"), "{warning}");
+    for (manifest, problem) in [
+        (UNREADABLE, "manifest.json exists but could not be read"),
+        (
+            b"{ truncated",
+            "manifest.json exists but could not be parsed",
+        ),
+    ] {
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
+        let warnings = warnings(&logs);
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one warning, got {warnings:?}");
+        };
+        assert!(warning.contains(problem), "{warning}");
+        assert!(warning.contains("`complete`"), "{warning}");
+    }
 }
 
 #[test]
@@ -725,6 +726,31 @@ async fn an_answer_with_no_bookmarks_does_not_replace_a_snapshot_that_has_some()
 }
 
 #[tokio::test]
+async fn an_empty_answer_does_not_replace_a_snapshot_that_cannot_be_used() {
+    let scratch = scratch_dir("backup-emptied-damaged");
+    let dir = scratch.path();
+    back_up_once(&Holding(2), "pinboard", dir).await;
+    let normalized = dir.join("normalized/pinboard.json");
+    for (damaged, problem) in [
+        (&b"[{\"title\": \"cut o"[..], "can't be parsed"),
+        (UNREADABLE, "can't be read"),
+    ] {
+        std::fs::write(&normalized, damaged).unwrap();
+        for mode in [WriteMode::DryRun, WriteMode::Live] {
+            let error = run_job(&Holding(0), "pinboard", dir, mode).await;
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.contains("answered with no bookmarks"), "{error}");
+            assert!(error.contains(problem), "{error}");
+            let accepting = format!("delete {} and run", normalized.display());
+            assert!(error.contains(&accepting), "{error}");
+            assert_eq!(std::fs::read(&normalized).unwrap(), damaged);
+        }
+    }
+
+    back_up_once(&Holding(1), "pinboard", dir).await;
+}
+
+#[tokio::test]
 async fn an_empty_answer_replaces_nothing_after_a_first_run_that_died_between_the_halves() {
     let scratch = scratch_dir("backup-died-between");
     let dir = scratch.path();
@@ -846,6 +872,43 @@ async fn good_files_are_not_written_while_the_manifest_cannot_stop_calling_them_
 
     assert!(refused.is_err());
     assert_eq!(snapshot(dir), before);
+}
+
+#[tokio::test]
+async fn a_manifest_that_can_be_read_again_does_not_call_good_files_bad() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_dir("backup-manifest-back");
+    let dir = scratch.path();
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let manifest = dir.join("manifest.json");
+    let bad = snapshot(dir);
+    let described = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, UNREADABLE).unwrap();
+
+    // It can't be removed either, so nothing is written.
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o500)).unwrap();
+    let refused = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live).await;
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    let refused = format!("{:#}", refused.unwrap_err());
+    assert!(refused.contains("removing"), "{refused}");
+    assert_eq!(snapshot(dir), bad);
+
+    // As long as the bad file, so that size can't tell them apart. The run dies before
+    // `write_manifest`, and what was read of the old manifest comes back if it is still there.
+    let run = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live);
+    let (good, logs) = capturing_logs(run).await;
+    assert!(good.unwrap().failure.is_none());
+    let warnings = warnings(&logs);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("it is being removed"), "{warnings:?}");
+    if manifest.exists() {
+        std::fs::write(&manifest, described).unwrap();
+    }
+
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let kept = std::fs::read_to_string(dir.join("raw/github-main.json")).unwrap();
+    assert_eq!(kept.replace(char::is_whitespace, ""), "[2]");
 }
 
 #[tokio::test]
@@ -1006,6 +1069,22 @@ async fn files_an_unreadable_manifest_would_describe_count_as_good() {
     assert!(reason.contains("the last good snapshot stays"), "{reason}");
     let raw = std::fs::read_to_string(dir.join("raw/github-main.json")).unwrap();
     assert_eq!(raw.replace(char::is_whitespace, ""), "[1,2,3]");
+}
+
+/// A link to itself can't be followed, whoever runs the test.
+#[tokio::test]
+async fn a_file_that_cannot_be_looked_at_counts_as_good() {
+    let scratch = scratch_dir("backup-unknowable-good");
+    let dir = scratch.path();
+    std::fs::create_dir(dir.join("raw")).unwrap();
+    let raw = dir.join("raw/github-main.json");
+    std::os::unix::fs::symlink(&raw, &raw).unwrap();
+
+    let outcome = back_up_once(&TruncatedSource, "github-main", dir).await;
+
+    let reason = outcome.failure.unwrap();
+    assert!(reason.contains("the last good snapshot stays"), "{reason}");
+    assert!(raw.is_symlink());
 }
 
 #[test]
@@ -1246,6 +1325,18 @@ fn probe_creates_nothing_and_reports_a_missing_directory() {
 
     // A typo'd path, whose parent is missing too, is a real failure.
     probe_writable(&dir.join("no/such/parent")).unwrap_err();
+}
+
+/// A link to itself can't be followed, whoever runs the test.
+#[test]
+fn a_parent_that_cannot_be_looked_at_is_not_called_missing() {
+    let scratch = scratch_dir("backup-unknowable-parent");
+    let parent = scratch.path().join("loop");
+    std::os::unix::fs::symlink(&parent, &parent).unwrap();
+    let error = check_backup_dir(&parent.join("backup")).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("checking"), "{error}");
+    assert!(!error.contains("does not exist"), "{error}");
 }
 
 #[test]

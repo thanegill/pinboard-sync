@@ -43,6 +43,9 @@ CLAUDE.md keeps only what none of those can catch; these house rules are checked
 - Command output goes through [`src/stdout.rs`](src/stdout.rs) and messages through `log`:
   `print_stdout`, `print_stderr`, and `disallowed-methods` on `io::stdout` and `io::stderr`.
 - The command line is parsed by `cli::parse_with`: `disallowed-methods`.
+- A failure doesn't pass for "nothing there": `disallowed-methods` on `Result::ok` and
+  `Result::unwrap_or_default`, which misses `if let Ok`, `let Ok(..) else`, `unwrap_or`,
+  `flatten` over results and `Path::exists`. Where the run goes on, `log_context::ok_or_warn`.
 - Clients start from `http::client_builder()` (timeouts, h2 pings, no proxy in a test):
   `disallowed-methods`, which misses `Client::default()` and `ClientBuilder::default()`.
 - A test's directory comes from `test_support::scratch_dir`: `disallowed-methods`.

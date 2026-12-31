@@ -373,7 +373,7 @@ fn parse_favorite_ids_reads_real_empty_favorites_pages() {
 
 #[test]
 fn hn_item_id_extracts_only_from_hn_item_urls() {
-    let id = HackerNewsItemId::try_from(&url("https://news.ycombinator.com/item?id=42")).unwrap();
+    let id = HackerNewsItemId::of_page(&url("https://news.ycombinator.com/item?id=42")).unwrap();
     assert_eq!(id.to_string(), "42");
     assert_eq!(
         Url::from(id).as_str(),
@@ -381,14 +381,20 @@ fn hn_item_id_extracts_only_from_hn_item_urls() {
     );
     let padded = url("https://news.ycombinator.com/item?id=0042");
     assert_eq!(
-        HackerNewsItemId::try_from(&padded).unwrap(),
+        HackerNewsItemId::of_page(&padded).unwrap(),
         id,
         "Hacker News reads it as 42 too"
     );
     let past_u64 = url("https://news.ycombinator.com/item?id=99999999999999999999999");
-    HackerNewsItemId::try_from(&past_u64).unwrap_err();
-    HackerNewsItemId::try_from(&url("https://example.com/item?id=42")).unwrap_err();
-    HackerNewsItemId::try_from(&url("https://news.ycombinator.com/news")).unwrap_err();
+    assert_eq!(HackerNewsItemId::of_page(&past_u64), None);
+    assert_eq!(
+        HackerNewsItemId::of_page(&url("https://example.com/item?id=42")),
+        None
+    );
+    assert_eq!(
+        HackerNewsItemId::of_page(&url("https://news.ycombinator.com/news")),
+        None
+    );
 }
 
 #[test]

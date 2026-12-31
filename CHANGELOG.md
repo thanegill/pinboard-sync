@@ -66,7 +66,8 @@ with no credential.
   the destination or pass `--merge-duplicates`.
 - **Breaking:** `backup` refuses a flag for another user than the account whose files it
   would write: a username, or a Pinboard token, that isn't the account's. Give that user an
-  entry of their own.
+  entry of their own. If the account's own setting can't be read, it refuses the flag once
+  the account has files in the backup directory.
 - **Breaking:** with several accounts of a source, `backup` takes `--github-token`,
   `--reddit-username`, `--reddit-cookie` and `--hn-username` only beside an account's name.
   `sync <source> --all` and `backup <source> --all` refuse them then.
@@ -199,6 +200,15 @@ with no credential.
 - An environment variable that isn't valid UTF-8 is named in an error or a warning. It
   passed for one that isn't set, so a `.env` could replace it, and the config it named was
   left out.
+- A redirect to Reddit's login page asks for a new cookie, and runs the hook, when its
+  address has characters that aren't ASCII too. It passed for one that leads nowhere.
+- `cleanup github` reports a repo whose address in GitHub's answer can't be read, and leaves
+  its bookmark alone. It could write that address into the note.
+- `sync` and `cleanup` warn of a date of a star or gist, and of a Hacker News item, that they
+  can't read. They went on without it with nothing said.
+- `sync`, `cleanup` and `doctor` fail when a source's pages lead back to one already read, or
+  a Hacker News "More" link can't be followed. `sync` saved the pages so far, and later runs
+  never came back for the rest.
 
 ## [0.7.0] - 2026-11-11
 

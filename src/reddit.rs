@@ -20,7 +20,9 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
 use crate::config::own_then_configured;
-use crate::http::{client_builder, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT};
+use crate::http::{
+    client_builder, header_text, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT,
+};
 use crate::keys::RedditKeys;
 use crate::reddit::cookie::{refused_cookie_advice, SessionCookie};
 use crate::reddit::model::{RedditConfig, RedditListing, RedditListingEntry};
@@ -99,7 +101,7 @@ impl RedditSession {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building HTTP client")?;
-        let cookie = cookie.and_then(|cookie| SessionCookie::try_from(cookie).ok());
+        let cookie = cookie.map(SessionCookie::try_from).transpose()?;
         let cookie_header = cookie
             .as_ref()
             .map(SessionCookie::header_value)
@@ -136,7 +138,7 @@ impl RedditSession {
 
     /// Follow `username`'s saved listing's `after` cursor, handing each page's entries to
     /// `on_page`, until the listing ends, `on_page` breaks (caught up), the cursor loops
-    /// back, or [`MAX_SAVED_PAGES`] is reached.
+    /// back ([`RawSink::end_early`]), or [`MAX_SAVED_PAGES`] is reached.
     async fn walk_saved(
         &self,
         username: &str,
@@ -189,11 +191,10 @@ impl RedditSession {
             match listing.data.after {
                 Some(a) => {
                     if !visited.insert(a.clone()) {
-                        warn!(
-                            "saved listing for '{username}': 'after' cursor looped back to \
-                             {a}; stopping"
-                        );
-                        sink.mark_truncated(format!("saved listing looped back to {a}"));
+                        sink.end_early(format!(
+                            "saved listing for '{username}': the 'after' cursor leads back to \
+                             {a}, so the rest can't be read"
+                        ))?;
                         break;
                     }
                     after = Some(a);
@@ -424,14 +425,11 @@ fn redirect_error(
     cookie_source: Option<&str>,
 ) -> SourceError {
     let status = resp.status();
-    let Some(location) = resp
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(location) = resp.headers().get(reqwest::header::LOCATION) else {
         return anyhow::anyhow!("{what} returned {status} with no Location").into();
     };
-    let to_login = resp.url().join(location).is_ok_and(|target| {
+    let location = String::from_utf8_lossy(location.as_bytes());
+    let to_login = resp.url().join(&location).is_ok_and(|target| {
         let path = target.path();
         path == "/login" || path.starts_with("/login/")
     });
@@ -471,10 +469,7 @@ async fn reddit_body(
     if status.is_redirection() {
         return Err(redirect_error(&resp, what, cookie_source));
     }
-    let content_type = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+    let content_type = header_text(resp.headers(), CONTENT_TYPE)
         .unwrap_or_default()
         .to_owned();
     let refused = status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN;

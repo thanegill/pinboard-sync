@@ -178,8 +178,7 @@ async fn fetch_paginates_via_link_header_and_sends_token() {
 }
 
 #[tokio::test]
-async fn fetch_terminates_when_next_link_loops_back() {
-    // A `Link: rel="next"` pointing back to the same page must not loop forever.
+async fn a_next_link_that_leads_back_fails_a_sync_and_makes_a_backup_incomplete() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/user/starred"))
@@ -199,15 +198,19 @@ async fn fetch_terminates_when_next_link_loops_back() {
         .await;
 
     let client = github_client(&server);
-    let drafts = client.fetch().await.unwrap();
-    assert_eq!(drafts.len(), 1);
-    assert_eq!(drafts[0].bookmark.title, "a/one");
+    for read in [
+        client.fetch().await,
+        client.fetch_incremental(&HashSet::new()).await,
+    ] {
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("leads back to page 1"), "{error}");
+    }
 
     let truncated = client.dump().await.unwrap().truncated;
     assert!(
         truncated
             .as_ref()
-            .is_some_and(|why| why.contains("looped back to page 1")),
+            .is_some_and(|why| why.contains("leads back to page 1")),
         "{truncated:?}"
     );
 }

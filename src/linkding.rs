@@ -21,10 +21,11 @@ use crate::http::{
     backoff_if_transient, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
     Verdict, ELLIPSIS, USER_AGENT,
 };
+use crate::log_context::ok_or_warn;
 use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, SourceError};
 use crate::tags::{folded, Tags};
-use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
+use crate::timefmt::{parse_or_warn, parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
 pub use cleanup::{note_to_merge, HeldByUrl};
@@ -150,13 +151,7 @@ struct Written {
 
 impl From<LinkdingBookmark> for ExportBookmark {
     fn from(b: LinkdingBookmark) -> Self {
-        let timestamp = parse_rfc3339(&b.date_added);
-        if timestamp.is_none() {
-            warn!(
-                "bookmark {}: unparseable date {:?}, dropping it",
-                b.url, b.date_added
-            );
-        }
+        let timestamp = parse_or_warn(format_args!("bookmark {}", b.url), &b.date_added);
         Self {
             url: b.url,
             title: b.title,
@@ -463,11 +458,9 @@ impl LinkdingClient {
         let mut records = cleanup::Records::up_to(read.latest_change);
         for (id, raw) in read.listings.into_iter().flat_map(|(_, held)| held) {
             let stored = self.parse(id, &raw)?;
-            let url = Url::parse(&stored.url)
-                .inspect_err(|e| {
-                    warn!("skipping bookmark {id} with an unparseable URL: {e}");
-                })
-                .ok();
+            let url = ok_or_warn(Url::parse(&stored.url), |e| {
+                warn!("skipping bookmark {id} with an unparseable URL: {e}");
+            });
             records.read(id, url.clone(), &raw, stored.clone());
             bookmarks.extend(url.map(|url| self.bookmark(url, stored)));
         }
@@ -476,6 +469,7 @@ impl LinkdingClient {
     }
 
     fn bookmark(&self, url: Url, stored: LinkdingBookmark) -> Bookmark {
+        let timestamp = parse_or_warn(format_args!("bookmark {url}"), &stored.date_added);
         Bookmark {
             url,
             title: stored.title,
@@ -484,7 +478,7 @@ impl LinkdingClient {
                 NoteField::Description => stored.description,
             },
             tags: stored.tag_names.into_iter().collect(),
-            timestamp: parse_rfc3339(&stored.date_added),
+            timestamp,
             public: stored.shared,
             read_later: stored.unread,
         }

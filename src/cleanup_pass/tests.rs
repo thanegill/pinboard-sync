@@ -6625,7 +6625,7 @@ mod merging_duplicates {
             let padding = i32::try_from(room_left(&b, pinboard)).unwrap() + over_limit;
             b.note.truncate(b.note.len() - end.len());
             b.note
-                .push_str(&"x".repeat(usize::try_from(padding).unwrap_or_default()));
+                .push_str(&"x".repeat(usize::try_from(padding.max(0)).unwrap()));
             b.note.push_str(&end);
         }
         if let Some(percent) = text.cut_at {

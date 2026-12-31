@@ -476,7 +476,11 @@ async fn a_silent_host_is_given_up_and_not_contacted_again() {
     let silent_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     silent_listener.set_nonblocking(true).unwrap();
     let port = silent_listener.local_addr().unwrap().port();
-    let connections_made = || std::iter::from_fn(|| silent_listener.accept().ok()).count();
+    let next_connection = || match silent_listener.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+        accepted => Some(accepted.unwrap()),
+    };
+    let connections_made = || std::iter::from_fn(next_connection).count();
     let http = short_read_timeout_client();
     let budget = ConnectBudget::default();
     let send = || {

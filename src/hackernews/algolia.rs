@@ -12,7 +12,9 @@ use super::{HackerNewsItem, HackerNewsItemId, HackerNewsItemKind, NotHnItemId};
 use crate::backup::{RawKind, RawSink, PRIMARY_STREAM};
 use crate::http::RetryingClient;
 use crate::keys::HackerNewsKeys;
+use crate::log_context::ok_or_warn;
 use crate::source::{SourceError, UrlKey};
+use crate::urls::as_url;
 
 const ALGOLIA_BASE: &str = "https://hn.algolia.com";
 /// Item IDs per `objectID:... OR ...` query, well under the ~200 clauses Algolia rejects.
@@ -134,11 +136,15 @@ impl AlgoliaClient {
             sink.push(PRIMARY_STREAM, RawKind::Json, &body);
             let search: AlgoliaSearchResponse =
                 serde_json::from_str(&body).context("parsing Algolia's response")?;
-            let items = search
-                .hits
-                .into_iter()
-                .filter_map(|hit| HackerNewsItem::try_from(hit).ok());
-            out.extend(items.map(|item| (HackerNewsItemId::from(item.id), item)));
+            for hit in search.hits {
+                let object_id = hit.object_id.clone();
+                match HackerNewsItem::try_from(hit) {
+                    Ok(item) => {
+                        out.insert(HackerNewsItemId::from(item.id), item);
+                    }
+                    Err(e) => warn!("ignoring Algolia's item with the objectID {object_id:?}: {e}"),
+                }
+            }
         }
         Ok(out)
     }
@@ -171,20 +177,18 @@ impl AlgoliaClient {
             let hit_key = h
                 .url
                 .as_deref()
-                .and_then(|s| Url::parse(s).ok())
+                .and_then(as_url)
                 .and_then(|u| keys.dedup_key(&u));
             if want.is_none() || hit_key != want {
                 return None;
             }
             let id = &h.object_id;
-            id.parse()
-                .map_err(|NotHnItemId| {
-                    warn!(
-                        "Algolia's URL search for {url}: ignoring a hit with the non-numeric \
-                         objectID {id:?}"
-                    );
-                })
-                .ok()
+            ok_or_warn(id.parse(), |NotHnItemId| {
+                warn!(
+                    "Algolia's URL search for {url}: ignoring a hit with the non-numeric \
+                     objectID {id:?}"
+                );
+            })
         }))
     }
 }
@@ -198,7 +202,7 @@ async fn algolia_success(
     if status.is_success() {
         return Ok(resp);
     }
-    let body = resp.text().await.unwrap_or_default();
+    let body = crate::http::body_to_quote(resp).await;
     Err(crate::http::error_with_body(&format!("{what} returned {status}"), &body, &[]).into())
 }
 

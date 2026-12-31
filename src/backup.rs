@@ -15,19 +15,22 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use log::warn;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::bookmark::{Bookmark, WriteMode};
+use crate::hackernews::FAVORITES_STREAMS;
 use crate::preview;
 use crate::source::{BookmarkDraft, SourceError};
 use crate::stdout::outln;
 
 mod fs;
 
-use fs::{create_backup_tmp, create_private_dir, remove_leftovers, write_atomically};
+use fs::{
+    create_backup_tmp, create_private_dir, remove_durably, remove_leftovers, write_atomically,
+};
 
 /// A captured body's media kind: its file's extension, and the check it must pass before
 /// replacing a good snapshot.
@@ -96,6 +99,17 @@ impl RawSink {
         if self.enabled && self.truncated.is_none() {
             self.truncated = Some(reason.into());
         }
+    }
+
+    /// End a listing whose rest can't be read, for `reason`: a backup's counts as incomplete,
+    /// and any other is an error. `sync` would save the pages so far, and later runs would
+    /// stop at the first of them as caught up.
+    pub fn end_early(&mut self, reason: String) -> Result<(), SourceError> {
+        if !self.enabled {
+            return Err(anyhow!(reason).into());
+        }
+        self.mark_truncated(reason);
+        Ok(())
     }
 
     /// The dump of what this sink captured, with `records` as its normalized half.
@@ -410,7 +424,7 @@ impl From<&BackupFile> for ManifestEntry {
 /// Fail before the fetch when `dir` is something else or its parent is missing, so a bad
 /// path doesn't spend a rate-limited run.
 pub fn check_backup_dir(dir: &Path) -> Result<()> {
-    if dir.is_dir() {
+    if is_dir(dir)? {
         return Ok(());
     }
     if dir.symlink_metadata().is_ok() {
@@ -420,13 +434,22 @@ pub fn check_backup_dir(dir: &Path) -> Result<()> {
         );
     }
     match dir.parent() {
-        Some(parent) if parent.as_os_str().is_empty() || parent.is_dir() => Ok(()),
+        Some(parent) if parent.as_os_str().is_empty() || is_dir(parent)? => Ok(()),
         Some(parent) => bail!(
             "backup directory {} cannot be created: {} does not exist",
             dir.display(),
             parent.display()
         ),
         None => Ok(()),
+    }
+}
+
+/// [`Path::is_dir`], but an error when that can't be told.
+fn is_dir(path: &Path) -> Result<bool> {
+    match path.metadata() {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
     }
 }
 
@@ -595,23 +618,24 @@ pub async fn run_job<S: BackupSource>(
     Ok(outcome)
 }
 
-/// Error if the snapshot half at `normalized` holds bookmarks, for a read that found none: a
-/// service that wrongly answers with an empty list looks like an emptied account, and only
-/// the user can tell the two apart.
+/// Error unless the snapshot half at `normalized` is missing or holds no bookmarks, for a
+/// read that found none: a service that wrongly answers with an empty list looks like an
+/// emptied account, and only the user can tell the two apart.
 fn check_was_empty(normalized: &Path) -> Result<()> {
-    let text = match std::fs::read_to_string(normalized) {
+    let last_snapshot = match std::fs::read_to_string(normalized) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        read => read.with_context(|| format!("reading {}", normalized.display()))?,
+        Err(e) => format!("can't be read ({e})"),
+        Ok(text) => match serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text) {
+            Ok(held) if held.is_empty() => return Ok(()),
+            Ok(held) => format!("has {}", held.len()),
+            Err(e) => format!("can't be parsed ({e})"),
+        },
     };
-    let held = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text).map_or(0, |b| b.len());
-    if held > 0 {
-        bail!(
-            "it answered with no bookmarks, and the last snapshot has {held}, so that one \
-             stays; if they really are all gone, delete {} and run this again",
-            normalized.display()
-        );
-    }
-    Ok(())
+    bail!(
+        "it answered with no bookmarks, and the last snapshot {last_snapshot}, so that one \
+         stays; if they really are all gone, delete {} and run this again",
+        normalized.display()
+    )
 }
 
 /// Where a read that can't be vouched for goes, in the layout of the directory it is in,
@@ -624,15 +648,17 @@ fn set_aside_path(relative: &str) -> String {
 
 /// Whether any of a target's files `in_place` under `dir` is one the manifest vouches for.
 /// One it doesn't describe counts: whatever it is, it isn't known to be bad. So does one of
-/// another size than its entry, which 0.7.0 leaves when it is killed after a good read.
+/// another size than its entry, which 0.7.0 leaves when it is killed after a good read, and
+/// one that can't be looked at.
 fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
     let entries = match read_manifest(dir) {
         Ok(Some(manifest)) => manifest.files,
         Ok(None) | Err(_) => Vec::new(),
     };
     in_place.iter().any(|path| {
-        let Ok(metadata) = dir.join(path).metadata() else {
-            return false;
+        let metadata = match dir.join(path).metadata() {
+            Ok(metadata) => metadata,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
         };
         !entries.iter().any(|entry| {
             entry.path == *path
@@ -644,10 +670,17 @@ fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
 
 /// Drop the manifest's entries that call a target's files `in_place` bad, before good ones
 /// replace them. A run that dies before [`write_manifest`] would leave those entries, and
-/// the next unusable read would overwrite the good files.
+/// the next unusable read would overwrite the good files. So would a manifest that can't be
+/// read now and can be then, so it is removed. That drops the other targets' entries, whose
+/// files then count as good.
 fn forget_unusable(dir: &Path, in_place: &[String]) -> Result<()> {
-    let Ok(Some(mut manifest)) = read_manifest(dir) else {
-        return Ok(());
+    let mut manifest = match read_manifest(dir) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            warn!("{e:#}; it is being removed, and rebuilt from this run only");
+            return remove_durably(&Manifest::path(dir));
+        }
     };
     let described = manifest.files.len();
     manifest
@@ -733,6 +766,10 @@ fn manifest_text(dir: &Path) -> Result<Option<String>> {
 /// The last run's manifest, or `None` when there is none. One that can't be read or parsed
 /// is an error.
 fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
+    read_manifest_as(dir)
+}
+
+fn read_manifest_as<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Option<T>> {
     let path = Manifest::path(dir);
     let Some(text) = manifest_text(dir)? else {
         return Ok(None);
@@ -759,14 +796,12 @@ pub fn start_run(dir: &Path) -> Result<()> {
     for written in snapshot_dirs() {
         remove_leftovers(&dir.join(written), SystemTime::now());
     }
-    // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
-    let text = manifest_text(dir).unwrap_or_else(|e| {
+    // Not a `Manifest`: one bad entry would hide a `complete` that a reader can still see.
+    let read = read_manifest_as::<serde_json::Map<String, Value>>(dir);
+    let Some(mut manifest) = read.unwrap_or_else(|e| {
         warn!("{e:#}; until this run ends, its `complete` may be about the last one");
         None
-    });
-    let Some(mut manifest) =
-        text.and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
-    else {
+    }) else {
         return Ok(());
     };
     manifest.insert("complete".to_owned(), Value::Bool(false));
@@ -823,6 +858,21 @@ pub fn write_manifest(
         files,
     }
     .write(dir)
+}
+
+/// Whether `dir` holds a file of the target `stem`, a source with usernames or a Pinboard
+/// account, set aside or not. One that can't be looked at counts.
+pub fn has_files_of(dir: &Path, stem: &str) -> bool {
+    let pages = FAVORITES_STREAMS.map(|stream| format!("{RAW_DIR}/{stem}-{stream}.html"));
+    let in_place = [format!("{RAW_DIR}/{stem}.json"), normalized_path(stem)];
+    in_place.iter().chain(&pages).any(|relative| {
+        [relative.clone(), set_aside_path(relative)]
+            .iter()
+            .any(|path| match dir.join(path).symlink_metadata() {
+                Ok(_) => true,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            })
+    })
 }
 
 /// The absolute path each file is written to.

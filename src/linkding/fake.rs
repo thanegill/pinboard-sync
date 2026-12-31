@@ -199,7 +199,7 @@ impl Held {
         if first.is_none() && request.method.as_str() == "POST" {
             return self.create(request);
         }
-        let Some(id) = first.and_then(|part| part.parse::<i64>().ok()) else {
+        let Some(Ok(id)) = first.map(str::parse::<i64>) else {
             return self.listing(request, first == Some("archived"));
         };
         if parts.next() == Some("assets") {

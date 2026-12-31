@@ -12,7 +12,8 @@ use url::Url;
 
 use super::{HackerNewsClient, HackerNewsItem, HackerNewsItemId, NotHnItemId};
 use crate::backup::{RawKind, RawSink};
-use crate::http::{read_body, retry_after_up_to};
+use crate::http::{header_text, read_body, retry_after_up_to};
+use crate::log_context::ok_or_warn;
 use crate::source::{page_is_caught_up, BookmarkDraft, DedupKey, Halt, SourceError};
 
 /// The longest `Retry-After` a favorites-page 429 is waited out for, once. A longer one, or
@@ -33,12 +34,16 @@ pub(super) enum FavoritesStream {
     Comments,
 }
 
+/// The `backup` streams of the favorites pages: the stories', then the comments'.
+pub const FAVORITES_STREAMS: [&str; 2] = ["favorites", "favorites-comments"];
+
 impl FavoritesStream {
     /// The `backup` stream its pages go under, which also names it in messages.
     const fn name(self) -> &'static str {
+        let [stories, comments] = FAVORITES_STREAMS;
         match self {
-            Self::Stories => "favorites",
-            Self::Comments => "favorites-comments",
+            Self::Stories => stories,
+            Self::Comments => comments,
         }
     }
 
@@ -49,6 +54,13 @@ impl FavoritesStream {
             Self::Comments => "&comments=t",
         }
     }
+}
+
+/// The "More" link of a favorites page.
+struct MoreLink<'a> {
+    href: &'a str,
+    stream: &'a str,
+    page: usize,
 }
 
 /// What [`HackerNewsClient::collect_ids`] read from one stream.
@@ -72,13 +84,14 @@ impl HackerNewsClient {
         let stream = favorites.name();
         let mut out = Vec::new();
         let mut drafts = HashMap::new();
-        let mut next = Some(format!(
+        let first = format!(
             "{}/favorites?id={}{}",
             self.base,
             self.username,
             favorites.query_suffix()
-        ));
-        let mut visited = HashSet::new();
+        );
+        let mut visited = HashSet::from([first.clone()]);
+        let mut next = Some(first);
         let mut page = 0usize;
         while let Some(url) = next.take() {
             page += 1;
@@ -91,14 +104,6 @@ impl HackerNewsClient {
                 sink.mark_truncated(format!(
                     "{stream} stopped at the {MAX_FAVORITES_PAGES}-page cap"
                 ));
-                break;
-            }
-            if !visited.insert(url.clone()) {
-                warn!(
-                    "{stream} for '{}': 'More' link looped back to {url}; stopping",
-                    self.username
-                );
-                sink.mark_truncated(format!("{stream} looped back to an earlier page"));
                 break;
             }
             if page > 1 {
@@ -122,15 +127,12 @@ impl HackerNewsClient {
             let ids: Vec<HackerNewsItemId> = scraped
                 .iter()
                 .filter_map(|id| {
-                    id.parse()
-                        .map_err(|NotHnItemId| {
-                            warn!(
-                                "{stream} for '{}': skipping a row with the non-numeric \
-                                 id {id:?}",
-                                self.username
-                            );
-                        })
-                        .ok()
+                    ok_or_warn(id.parse(), |NotHnItemId| {
+                        warn!(
+                            "{stream} for '{}': skipping a row with the non-numeric id {id:?}",
+                            self.username
+                        );
+                    })
                 })
                 .collect();
             if ids.is_empty() && !scraped.is_empty() {
@@ -161,14 +163,42 @@ impl HackerNewsClient {
             let Some(href) = more else {
                 break;
             };
-            next = self.resolve(&href, stream);
-            if next.is_none() {
-                sink.mark_truncated(format!(
-                    "{stream} stopped at page {page}, whose 'More' link can't be followed"
-                ));
-            }
+            let link = MoreLink {
+                href: &href,
+                stream,
+                page,
+            };
+            next = self.next_page(&link, &mut visited, sink)?;
         }
         Ok(FavoriteIds { ids: out, drafts })
+    }
+
+    /// The page that `link` leads to, which `visited` then holds. A link that can't be
+    /// followed, or leads back to a page already read, [ends the walk
+    /// early](RawSink::end_early).
+    fn next_page(
+        &self,
+        link: &MoreLink<'_>,
+        visited: &mut HashSet<String>,
+        sink: &mut RawSink,
+    ) -> Result<Option<String>, SourceError> {
+        let MoreLink { href, stream, page } = *link;
+        let problem = match self.resolve(href, stream) {
+            Some(url) if visited.insert(url.clone()) => return Ok(Some(url)),
+            Some(url) => {
+                warn!(
+                    "{stream} for '{}': the 'More' link of page {page} leads back to {url}",
+                    self.username
+                );
+                "leads back to a page already read"
+            }
+            None => "can't be followed",
+        };
+        sink.end_early(format!(
+            "{stream} for '{}': the 'More' link of page {page} {problem}, so the rest can't be read",
+            self.username
+        ))?;
+        Ok(None)
     }
 
     /// The drafts the items of a page of `ids` make, and whether that page [is caught
@@ -241,10 +271,7 @@ impl HackerNewsClient {
             .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_after = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
+            let retry_after = header_text(resp.headers(), reqwest::header::RETRY_AFTER)
                 .map(|value| format!(" (Retry-After: {value})"))
                 .unwrap_or_default();
             return Err(SourceError::Halted(Halt::RateLimited(format!(
@@ -264,16 +291,13 @@ impl HackerNewsClient {
     /// `None`, with a warning, for one that is no URL or on another host, so a hostile page
     /// can't steer the crawler elsewhere.
     pub(super) fn resolve(&self, href: &str, stream: &str) -> Option<String> {
-        let base = Url::parse(&self.base).ok()?;
-        let resolved = base
-            .join(href)
-            .map_err(|e| {
-                warn!(
-                    "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
-                    self.username
-                );
-            })
-            .ok()?;
+        let joined = Url::parse(&self.base).and_then(|base| Ok((base.join(href)?, base)));
+        let (resolved, base) = ok_or_warn(joined, |e| {
+            warn!(
+                "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
+                self.username
+            );
+        })?;
         if resolved.host_str() != base.host_str() {
             warn!(
                 "{stream} for '{}': ignoring 'More' link to foreign host {resolved}",

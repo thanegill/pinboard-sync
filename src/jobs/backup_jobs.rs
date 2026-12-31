@@ -3,6 +3,7 @@
 //! account selection and the secret ladder match, with Pinboard and linkding as more targets.
 
 use std::future::Future;
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use log::warn;
@@ -30,6 +31,8 @@ pub struct BackupJob {
     pub stem: String,
     pub label: String,
     pub hook: Option<String>,
+    /// Why a flag may name another user than the account's, whose files the job writes.
+    pub user_doubt: Option<String>,
 }
 
 impl BackupJob {
@@ -130,11 +133,17 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             let token_flag = args.pinboard_token.as_deref();
             let destinations =
                 Destination::select_pinboard(config, args.account.as_deref(), token_flag)?;
+            let mut user_doubt = None;
             if let (Some(token), [only]) = (token_flag, destinations.as_slice()) {
-                only.refuse_another_users_token(token)?;
+                user_doubt = only.refuse_another_users_token(token)?;
             }
-            let Built { targets, skipped } =
-                build_selected_destinations(&destinations, TokenFlag::Taken(token_flag))?;
+            let Built {
+                mut targets,
+                skipped,
+            } = build_selected_destinations(&destinations, TokenFlag::Taken(token_flag))?;
+            for job in &mut targets {
+                job.user_doubt.clone_from(&user_doubt);
+            }
             Ok(BackupPlan {
                 jobs: targets,
                 skipped,
@@ -231,14 +240,28 @@ fn build_source_backup_plan<A: SourceAccount>(
     })
 }
 
-/// Error if a flag names another user than `account`, whose files the backup would write.
-fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverrides) -> Result<()> {
-    let Some(own) = account.username() else {
-        return Ok(());
-    };
+/// Error if a flag names another user than `account`, whose files the backup would write. If
+/// that can't be told, why, for [`BackupJob::user_doubt`].
+fn refuse_another_username<A: SourceAccount>(
+    account: &A,
+    overrides: &SyncOverrides,
+) -> Result<Option<String>> {
     for (spec, flag) in A::secret_flags(overrides) {
         let given = flag.unwrap_or_default().trim();
-        if spec.is_username() && spec.accepts(given) && !A::is_same_user(given, &own) {
+        if !spec.is_username() || !spec.accepts(given) {
+            continue;
+        }
+        let own = match account.username() {
+            Ok(Some(own)) => own,
+            Ok(None) => continue,
+            Err(e) => {
+                return Ok(Some(format!(
+                    "can't tell whether {} is this account's `username`: {e:#}",
+                    spec.source(SecretRung::Flag)
+                )));
+            }
+        };
+        if !A::is_same_user(given, &own) {
             bail!(
                 "{} is not this account's `username`, so another user's bookmarks would be \
                  written to its files; give that user a `[[{}]]` entry",
@@ -246,6 +269,26 @@ fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverri
                 A::SOURCE
             );
         }
+    }
+    Ok(None)
+}
+
+/// Error if a job that may be for another user than its account's would write over files
+/// already in `dir`, and a warning if there are none yet.
+pub async fn refuse_files_of_a_doubtful_user(jobs: &[BackupJob], dir: &Path) -> Result<()> {
+    for job in jobs {
+        let Some(doubt) = &job.user_doubt else {
+            continue;
+        };
+        if backup::has_files_of(dir, &job.stem) {
+            bail!(
+                "{}: {doubt}; its snapshot is in {}, so make that setting readable, or give \
+                 `--out` another directory",
+                job.label,
+                dir.display()
+            );
+        }
+        job.naming(async { warn!("{doubt}") }).await;
     }
     Ok(())
 }
@@ -262,10 +305,12 @@ fn build_backup_job<A: SourceAccount>(
         hook,
         settings: _,
     } = build_job(account, overrides, config)?;
-    if let Some(account) = account {
-        refuse_another_username(account, overrides)?;
-    }
+    let user_doubt = account
+        .map(|account| refuse_another_username(account, overrides))
+        .transpose()?
+        .flatten();
     Ok(BackupJob {
+        user_doubt,
         stem: config::source_backup_stem(account),
         label,
         hook,
@@ -313,6 +358,7 @@ fn build_destination_backup_job(
     let client = naming_destination_sync(&label, || destination.client(token_flag))?;
     Ok(BackupJob {
         client: BackupClient::Destination(Box::new(client)),
+        user_doubt: None,
         stem: destination.backup_stem(),
         label,
         hook: None,
@@ -362,14 +408,20 @@ mod tests {
                             [[hackernews]]\nusername = \"alice\"\n\
                             [[pinboard]]\ntoken = \"alice:a\"\n";
 
-    /// The file stems `backup <args>` plans for, or its error.
-    fn plan(config: &str, args: &str) -> Result<Vec<String>> {
+    fn backup_cmd(args: &str) -> BackupCmd {
         let argv = ["saved-bookmark-sync", "backup"];
-        let cli = crate::test_support::parse_cli(argv.into_iter().chain(args.split(' ')))?;
-        let crate::cli::Command::Backup(cmd) = cli.command else {
+        let argv = argv.into_iter().chain(args.split(' '));
+        let crate::cli::Command::Backup(cmd) =
+            crate::test_support::parse_cli(argv).unwrap().command
+        else {
             panic!("not a backup");
         };
-        let mut plan = build_backup_plan(cmd, &Config::parse(config)?)?;
+        cmd
+    }
+
+    /// The file stems `backup <args>` plans for, or its error.
+    fn plan(config: &str, args: &str) -> Result<Vec<String>> {
+        let mut plan = build_backup_plan(backup_cmd(args), &Config::parse(config)?)?;
         if let Some(skipped) = plan.skipped.pop() {
             return Err(skipped.reason);
         }
@@ -399,6 +451,75 @@ mod tests {
             ("pinboard --pinboard-token Alice:b", "pinboard"),
         ] {
             assert_eq!(plan(ACCOUNTS, args).unwrap(), [stem], "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flag_whose_user_cannot_be_checked_never_takes_an_accounts_files() {
+        let reddit = "[[reddit]]\nname = \"main\"\nusername_file = \"/no/such/file\"\n\
+                      cookie = \"a\"\n";
+        let pipe = "[[pinboard]]\ntoken_file = \"/dev/null\"\n";
+        let env = "[[pinboard]]\ntoken_env = \"WORK_TOKEN\"\n";
+        let unset = "[[pinboard]]\ntoken_env = \"UNSET_TOKEN\"\n";
+        let _env = FakeSecretEnv::set_not_unicode("WORK_TOKEN");
+        for (config, args, problem) in [
+            (reddit, "reddit --reddit-username bob", "/no/such/file"),
+            (
+                pipe,
+                "pinboard --pinboard-token bob:b",
+                "isn't a regular one",
+            ),
+            (env, "pinboard --pinboard-token bob:b", "not valid UTF-8"),
+            (unset, "pinboard --pinboard-token bob:b", "is not set"),
+        ] {
+            let config = Config::parse(config).unwrap();
+            let plan = build_backup_plan(backup_cmd(args), &config).unwrap();
+            let stem = plan.jobs[0].stem.clone();
+            let scratch = crate::test_support::scratch_dir("backup-user-doubt");
+            let check = || refuse_files_of_a_doubtful_user(&plan.jobs, scratch.path());
+
+            let (checked, logs) = crate::test_support::capturing_logs(check()).await;
+            checked.unwrap();
+            let warnings = crate::test_support::warnings(&logs);
+            let [warning] = warnings.as_slice() else {
+                panic!("{args}: expected one warning, got {warnings:?}");
+            };
+            assert!(warning.contains("can't tell whether"), "{warning}");
+            assert!(warning.contains(problem), "{warning}");
+
+            for file in [
+                format!("raw/{stem}.json"),
+                format!("raw/{stem}-favorites.html"),
+                format!("raw/{stem}-favorites-comments.html"),
+                format!("normalized/{stem}.json"),
+                format!("incomplete/raw/{stem}.json"),
+                format!("incomplete/normalized/{stem}.json"),
+            ] {
+                let path = scratch.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "[1]").unwrap();
+                let error = format!("{:#}", check().await.unwrap_err());
+                for wanted in ["can't tell whether", problem, "`--out`"] {
+                    assert!(error.contains(wanted), "{error}");
+                }
+                let dir = scratch.path().display().to_string();
+                assert!(error.contains(&dir), "{error}");
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
+    /// The entry's own token is then used, so there is no other user.
+    #[test]
+    fn a_blank_flag_raises_no_doubt_about_its_user() {
+        let two = "[[pinboard]]\ntoken = \"u:a\"\n[[pinboard]]\nname = \"work\"\n\
+                    token_file = \"/no/such/file\"\n";
+        let config = Config::parse(two).unwrap();
+        for (account, is_doubtful) in [("work", true), ("pinboard", false)] {
+            let destinations = Destination::select_pinboard(&config, Some(account), None).unwrap();
+            let doubt = |token| destinations[0].refuse_another_users_token(token).unwrap();
+            assert_eq!(doubt("u:b").is_some(), is_doubtful, "{account}");
+            assert_eq!(doubt("  "), None, "{account}");
         }
     }
 

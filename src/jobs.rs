@@ -295,8 +295,8 @@ pub trait SourceAccount: config::Account {
     fn secret_flags(overrides: &SyncOverrides) -> Vec<(SecretSpec, Option<&str>)>;
 
     /// The username its config gives, for a source whose accounts have one.
-    fn username(&self) -> Option<String> {
-        None
+    fn username(&self) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// Whether two usernames are one user's.
@@ -343,7 +343,7 @@ impl SourceAccount for RedditAccount {
         ]
     }
 
-    fn username(&self) -> Option<String> {
+    fn username(&self) -> Result<Option<String>> {
         SecretSpec::REDDIT_USERNAME.peek(self.username_setting())
     }
 
@@ -406,7 +406,7 @@ impl SourceAccount for HackerNewsAccount {
         )]
     }
 
-    fn username(&self) -> Option<String> {
+    fn username(&self) -> Result<Option<String>> {
         SecretSpec::HN_USERNAME.peek(self.username_setting())
     }
 

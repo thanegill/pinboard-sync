@@ -4,7 +4,8 @@ use super::*;
 use crate::backup::RawKind;
 use crate::source::Halt;
 use crate::test_support::{
-    assert_cleanup_changes_nothing, strings, synced_account, ROUND_TRIP_DATINGS,
+    assert_cleanup_changes_nothing, capturing_logs, strings, synced_account, warnings,
+    ROUND_TRIP_DATINGS,
 };
 use serde_json::json;
 use std::future::Future;
@@ -121,6 +122,28 @@ async fn fetch_succeeds_on_genuinely_empty_favorites() {
         .0
         .unwrap();
     assert!(drafts.is_empty(), "{drafts:?}");
+}
+
+#[tokio::test]
+async fn an_item_whose_id_cannot_be_read_is_warned_about() {
+    let algolia = MockServer::start().await;
+    Mock::given(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [{ "objectID": "x42" }, { "objectID": "43" }]
+        })))
+        .mount(&algolia)
+        .await;
+    let client = algolia::AlgoliaClient::with_base_url(algolia.uri());
+    let ids = [HackerNewsItemId::from(42), HackerNewsItemId::from(43)];
+    let mut sink = RawSink::disabled();
+
+    let (items, logs) = capturing_logs(client.fetch_items(&ids, &mut sink)).await;
+
+    let found: Vec<_> = items.unwrap().into_keys().collect();
+    assert_eq!(found, [HackerNewsItemId::from(43)]);
+    let warnings = warnings(&logs);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(r#"objectID "x42""#), "{warnings:?}");
 }
 
 /// A scraped row id that isn't a number is dropped before it reaches Algolia's
@@ -1026,11 +1049,11 @@ async fn an_algolia_answer_without_hits_is_an_error() {
 }
 
 /// A favorites walk that ends anywhere but at a last page didn't read them all, so a backup
-/// counts it as incomplete.
+/// counts it as incomplete. `sync` would never come back for the rest, so it fails.
 #[tokio::test]
-async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
+async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete_and_a_sync_fail() {
     for (more, reason) in [
-        ("favorites?id=psophis", "looped back to an earlier page"),
+        ("favorites?id=psophis", "leads back to a page already read"),
         ("https://elsewhere.example/favorites", "can't be followed"),
         ("https://[/favorites", "can't be followed"),
     ] {
@@ -1038,7 +1061,6 @@ async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
         Mock::given(query_param_is_missing("comments"))
             .and(path("/favorites"))
             .respond_with(favorites_page(&[1], Some(more)))
-            .expect(1)
             .mount(&hn)
             .await;
         Mock::given(query_param("comments", "t"))
@@ -1054,6 +1076,15 @@ async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
             .await;
         let client = hackernews_client(hn.uri(), algolia.uri());
 
+        for read in [
+            with_warnings(client.fetch()).await.0,
+            with_warnings(client.fetch_incremental(&HashSet::new()))
+                .await
+                .0,
+        ] {
+            let error = read.unwrap_err().to_string();
+            assert!(error.contains(reason), "{more}: {error}");
+        }
         let (dump, warnings) = with_warnings(client.dump()).await;
 
         let truncated = dump.unwrap().truncated;

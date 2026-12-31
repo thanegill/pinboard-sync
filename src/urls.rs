@@ -1,5 +1,5 @@
 //! URL helpers the sources share: whether a host is a domain or one of its subdomains, and
-//! whether a text is nothing but a link.
+//! whether a text is a URL or nothing but a link.
 
 use url::Url;
 
@@ -12,6 +12,15 @@ pub fn host_matches(host: &str, domain: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// The URL that `text` is, or `None` when it is something else: for text that needn't be one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "whether it is a URL is the question, and the failure its answer"
+)]
+pub fn as_url(text: &str) -> Option<Url> {
+    Url::parse(text).ok()
+}
+
 /// The link `text` is nothing but, around which whitespace doesn't count. `None` for one with
 /// a user name, password, query or fragment, which the links the tool writes never have, and
 /// for a link followed or broken by whitespace: [`Url::parse`] reads the words after it as
@@ -21,7 +30,7 @@ pub fn lone_url(text: &str) -> Option<Url> {
     if text.contains(char::is_whitespace) {
         return None;
     }
-    Url::parse(text).ok().filter(|url| {
+    as_url(text).filter(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.username().is_empty()
             && url.password().is_none()

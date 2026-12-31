@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::url;
+use crate::test_support::{capturing_logs, url};
 use serde_json::json;
 
 /// Header-level cases for [`rate_limit_message`], kept off the network: a 429 through
@@ -122,6 +122,20 @@ fn a_refusal_that_may_clear_is_not_permanent() {
 
 fn repo(value: serde_json::Value) -> GitHubRepo {
     serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn a_star_date_that_cannot_be_read_is_warned_about() {
+    let star: GitHubStarredRepo = serde_json::from_value(json!({
+        "starred_at": "yesterday",
+        "repo": { "full_name": "o/r", "html_url": "https://github.com/o/r" },
+    }))
+    .unwrap();
+    let (draft, logs) = capturing_logs(async { star.into_draft(&GitHubConfig::default()) }).await;
+    assert_eq!(draft.unwrap().bookmark.timestamp, None);
+    let warning = "WARN the star of https://github.com/o/r: unparseable date \"yesterday\", \
+                   dropping it";
+    assert_eq!(logs, [warning]);
 }
 
 #[test]

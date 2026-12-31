@@ -173,6 +173,11 @@ impl CleanupPass for GistCleanupPass<'_> {
         }))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`plan` was answered before this is asked, and its answer kept, so nothing fails; \
+                  `None` would leave the note as it is"
+    )]
     async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
         let id = gist_root_id(&bookmark.url)?;
         if let Some(gist) = self.starred.get(&id) {

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use url::Url;
 
 use crate::bookmark::Bookmark;
+use crate::log_context::ok_or_warn;
 
 /// Errors from a source: a [`Halt`], which every remaining request would hit too, or any
 /// other failure, which may be one item's.
@@ -184,9 +185,9 @@ where
     let parsed: Vec<T> = values
         .into_iter()
         .filter_map(|value| {
-            serde_json::from_value::<T>(value)
-                .map_err(|e| log::warn!("skipping malformed {what}: {e}"))
-                .ok()
+            ok_or_warn(serde_json::from_value::<T>(value), |e| {
+                log::warn!("skipping malformed {what}: {e}");
+            })
         })
         .collect();
     if count > 0 && parsed.is_empty() {

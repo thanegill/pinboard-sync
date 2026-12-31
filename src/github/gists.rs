@@ -13,6 +13,7 @@ use crate::bookmark::Bookmark;
 use crate::github::without_git_suffixes;
 use crate::htmltext::{blockquote, collapse_whitespace};
 use crate::keys::GitHubKeys;
+use crate::log_context::ok_or_warn;
 use crate::source::{BookmarkDraft, UrlKey};
 use crate::tags::{prefixed, Tags};
 
@@ -155,9 +156,9 @@ impl GitHubGist {
             || self.html_url.clone(),
             |owner| format!("https://{GIST_HOST}/{owner}/{}", self.id),
         );
-        Url::parse(&canonical)
-            .map_err(|e| warn!("skipping a gist with unparseable URL {canonical}: {e}"))
-            .ok()
+        ok_or_warn(Url::parse(&canonical), |e| {
+            warn!("skipping a gist with unparseable URL {canonical}: {e}");
+        })
     }
 
     /// Its description, else its first file, else its id.
@@ -197,14 +198,14 @@ impl GitHubGist {
     }
 
     /// The post date `post_date` picks, at whole UTC seconds as a star's, or `None` for
-    /// [`GistPostDate::Now`] or an unparseable date.
+    /// [`GistPostDate::Now`] or an unparseable date (warned about).
     pub fn post_date(&self, post_date: GistPostDate) -> Option<time::OffsetDateTime> {
         let date = match post_date {
             GistPostDate::Now => return None,
             GistPostDate::Created => self.created_at.as_deref(),
             GistPostDate::Updated => self.updated_at.as_deref(),
         };
-        date.and_then(crate::timefmt::parse_rfc3339)
+        date.and_then(|date| crate::timefmt::parse_or_warn(format_args!("gist {}", self.id), date))
             .and_then(crate::timefmt::utc_whole_seconds)
     }
 

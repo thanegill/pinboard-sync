@@ -2,6 +2,8 @@
 //! renamed over the target), created mode 0600 in a directory made mode 0700, since a
 //! snapshot holds every private bookmark.
 
+use std::fs::DirEntry;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -55,6 +57,15 @@ pub(super) fn write_atomically(path: &Path, body: &str) -> Result<()> {
         })
 }
 
+/// Remove the file at `path`, so that a crash doesn't bring it back.
+pub(super) fn remove_durably(path: &Path) -> Result<()> {
+    std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
 /// Open `tmp` as a new mode-0600 file. `create_new` (`O_EXCL`) never follows a symlink or
 /// reuses an existing file, so the mode holds; an existing path is `AlreadyExists`.
 fn open_new_private(tmp: &Path) -> std::io::Result<std::fs::File> {
@@ -98,25 +109,42 @@ fn is_temp_name(name: &str) -> bool {
 /// `now`: each is a copy of private bookmarks that nothing else deletes. One that can't be
 /// is only warned about, as it harms no snapshot.
 pub(super) fn remove_leftovers(dir: &Path, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        entries => entries.and_then(Iterator::collect::<std::io::Result<Vec<_>>>),
     };
-    for entry in entries.flatten() {
-        let is_leftover = entry.file_name().to_str().is_some_and(is_temp_name)
-            && entry.metadata().is_ok_and(|metadata| {
-                metadata.is_file()
-                    && metadata
-                        .modified()
-                        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= LEFTOVER_AGE))
-            });
-        if !is_leftover {
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!("looking for leftover temp files in {}: {e}", dir.display());
+            return;
+        }
+    };
+    for entry in entries {
+        if !entry.file_name().to_str().is_some_and(is_temp_name) {
             continue;
         }
-        if let Err(e) = std::fs::remove_file(entry.path()) {
-            let path = entry.path();
-            warn!("removing the leftover temp file {}: {e}", path.display());
+        match remove_if_leftover(&entry, now) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                let path = entry.path();
+                warn!("removing the leftover temp file {}: {e}", path.display());
+            }
+            _ => {}
         }
     }
+}
+
+/// Remove the temp file `entry` if no run can still be writing it.
+fn remove_if_leftover(entry: &DirEntry, now: SystemTime) -> std::io::Result<()> {
+    let metadata = entry.metadata()?;
+    let written_at = metadata.modified()?;
+    let is_old = now
+        .duration_since(written_at)
+        .is_ok_and(|age| age >= LEFTOVER_AGE);
+    if !metadata.is_file() || !is_old {
+        return Ok(());
+    }
+    std::fs::remove_file(entry.path())
 }
 
 /// A new private temp file in `dir`, trying names from `next_name` while the path exists,
@@ -167,7 +195,7 @@ fn sync_dir(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::scratch_dir;
+    use crate::test_support::{capturing_logs, scratch_dir, warnings};
 
     #[test]
     fn backup_temp_refuses_to_reuse_a_preexisting_file() {
@@ -233,6 +261,30 @@ mod tests {
                 .map(std::io::Error::kind),
             Some(std::io::ErrorKind::AlreadyExists)
         );
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_cannot_be_searched_for_leftovers_is_warned_about() {
+        let scratch = scratch_dir("backup-leftovers-unread");
+        let missing = scratch.path().join("raw");
+        let ((), logs) = capturing_logs(async {
+            remove_leftovers(&missing, SystemTime::now());
+        })
+        .await;
+        assert_eq!(warnings(&logs), Vec::<&str>::new());
+
+        let not_a_dir = scratch.path().join("normalized");
+        std::fs::write(&not_a_dir, "").unwrap();
+        let ((), logs) = capturing_logs(async {
+            remove_leftovers(&not_a_dir, SystemTime::now());
+        })
+        .await;
+        let warnings = warnings(&logs);
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one warning, got {warnings:?}");
+        };
+        let place = not_a_dir.display().to_string();
+        assert!(warning.contains(&place), "{warning}");
     }
 
     #[test]

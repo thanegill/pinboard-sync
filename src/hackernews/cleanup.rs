@@ -19,6 +19,7 @@ use crate::keys::HackerNewsKeys;
 use crate::source::SourceError;
 use crate::tags::TagCase;
 use crate::timefmt::DateOpts;
+use crate::urls::as_url;
 
 /// The `cleanup hackernews` flags that aren't account settings. The default, which
 /// `cleanup --all` runs, links no discussions.
@@ -48,7 +49,7 @@ pub async fn run<S: BookmarkStore + AccountState>(
     opts: &HackerNewsCleanupOpts,
 ) -> Result<(), SourceError> {
     let hackernews_bookmarks = store.snapshot(|bookmark| {
-        HackerNewsItemId::try_from(&bookmark.url).is_ok() && !links_within_page(&bookmark.url)
+        HackerNewsItemId::of_page(&bookmark.url).is_some() && !links_within_page(&bookmark.url)
     });
 
     let unconverted = |bookmark: &Bookmark| {
@@ -59,7 +60,7 @@ pub async fn run<S: BookmarkStore + AccountState>(
     let to_convert = store.snapshot(unconverted);
     let ids: Vec<HackerNewsItemId> = hackernews_bookmarks
         .iter()
-        .filter_map(|bookmark| HackerNewsItemId::try_from(&bookmark.url).ok())
+        .filter_map(|bookmark| HackerNewsItemId::of_page(&bookmark.url))
         .chain(to_convert.iter().filter_map(|b| linked_elsewhere(store, b)))
         .collect();
     let items = client.fetch_items(&ids, &mut RawSink::disabled()).await?;
@@ -109,7 +110,7 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
     // pass picks it up and the account settles in one run.
     let tag_case = store.tag_case();
     let candidates = store.snapshot(|bookmark| {
-        HackerNewsItemId::try_from(&bookmark.url).is_err()
+        HackerNewsItemId::of_page(&bookmark.url).is_none()
             && tag_case.has(&bookmark.tags, &opts.config.link_tag)
     });
     let pass = HackerNewsLinkPass {
@@ -125,15 +126,15 @@ async fn link_discussions<S: BookmarkStore + AccountState>(
 fn hn_link_marker_id(note: &str) -> Option<HackerNewsItemId> {
     note.lines()
         .find_map(|line| line.trim().strip_prefix(HN_LINK))
-        .and_then(|rest| Url::parse(rest.trim()).ok())
-        .and_then(|url| HackerNewsItemId::try_from(&url).ok())
+        .and_then(|rest| as_url(rest.trim()))
+        .and_then(|url| HackerNewsItemId::of_page(&url))
 }
 
 /// The item the note of `bookmark` links, when the bookmark is not that item's own page but
 /// its article's, which [`HackerNewsCleanupPass`] doesn't look at.
 fn linked_elsewhere<S: BookmarkStore>(store: &S, bookmark: &Bookmark) -> Option<HackerNewsItemId> {
     let linked = hn_link_marker_id(&store.note_for_sources(bookmark))?;
-    let own = HackerNewsItemId::try_from(&bookmark.url).ok();
+    let own = HackerNewsItemId::of_page(&bookmark.url);
     (own.as_ref() != Some(&linked)).then_some(linked)
 }
 
@@ -172,7 +173,7 @@ fn generated_hn_link(note: &str) -> Option<&str> {
 /// the marker tag, gone from the bookmark, only the line leads to the discussion.
 fn needed_link(planned: &Bookmark) -> Option<&str> {
     let linked = hn_link_marker_id(&planned.note)?;
-    if HackerNewsItemId::try_from(&planned.url).ok() == Some(linked) {
+    if HackerNewsItemId::of_page(&planned.url) == Some(linked) {
         return None;
     }
     planned.note.lines().find(|line| is_hn_link_line(line))
@@ -187,7 +188,7 @@ struct HackerNewsCleanupPass<'a> {
 
 impl CleanupPass for HackerNewsCleanupPass<'_> {
     async fn plan(&self, bookmark: &Bookmark) -> Result<Plan, SourceError> {
-        let Ok(url_id) = HackerNewsItemId::try_from(&bookmark.url) else {
+        let Some(url_id) = HackerNewsItemId::of_page(&bookmark.url) else {
             return Ok(Plan::Skipped);
         };
         // A meta-post linking another item is stored at that item's URL, but its marker
@@ -234,7 +235,7 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
 
     async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
         let id = hn_link_marker_id(&bookmark.note)
-            .or_else(|| HackerNewsItemId::try_from(&bookmark.url).ok())?;
+            .or_else(|| HackerNewsItemId::of_page(&bookmark.url))?;
         let item = self.items.get(&id)?.clone();
         let draft = item.into_draft(self.config, &HackerNewsKeys::default())?;
         Some(draft.bookmark.note)

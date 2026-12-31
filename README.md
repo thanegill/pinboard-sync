@@ -942,8 +942,10 @@ GitHub, whose gists get a file of their own, `personal` and `personal-gists`). A
 from a flag, a variable or a file doesn't count.
 
 A credential or username flag is for one account. With several of the source, `backup`
-takes it only beside an account's name, and `<source> --all` not at all. `backup` refuses
-one that is known to be another user's than the account's, whose files it would write. A
+takes it only beside an account's name, and `<source> --all` not at all. `backup`
+refuses one that is known to be another user's than the account's, whose files it would
+write. When the account's own user can't be read, it refuses the flag if the account has
+files in the directory already, and else warns. An entry that sets no user takes any. A
 GitHub token or Reddit cookie doesn't say whose it is, so be sure to name the right
 account.
 

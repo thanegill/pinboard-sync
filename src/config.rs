@@ -366,6 +366,10 @@ const SYNC_LIMIT_EXPECTED: &str = "`limit` must be `auto` (no cap; stop paging o
      caught up), `all` (no cap; read every page) or a positive number of bookmarks";
 
 impl SyncLimit {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a count that is out of range is the error below, which must not quote it"
+    )]
     fn from_count<E: serde::de::Error>(count: impl TryInto<usize>) -> Result<Self, E> {
         count
             .try_into()

@@ -26,7 +26,7 @@ use crate::secrets::SecretSpec;
 use crate::source::{Halt, SourceError};
 use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
-use crate::urls::lone_url;
+use crate::urls::{as_url, lone_url};
 use url::Url;
 
 pub struct RedditCleanupOpts {
@@ -305,7 +305,7 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
 fn links_thread_of(line: &str, url: &Url) -> bool {
     line.strip_prefix(THREAD)
         .filter(|link| !link.contains(char::is_whitespace))
-        .and_then(|link| Url::parse(link).ok())
+        .and_then(as_url)
         .is_some_and(|link| !is_comment_url(&link) && post_fullname(&link) == post_fullname(url))
 }
 
@@ -502,7 +502,12 @@ fn to_reddit_domain(url: &Url, domain: &str) -> Option<Url> {
     with_host(url, domain)
 }
 
-/// `url` over https on `host`, or `None` when it is already there.
+/// `url` over https on `host`, or `None` when it is already there or can't be: one of another
+/// scheme than http(s).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a URL that can't be on `host` stays as it is, as one already there does"
+)]
 fn with_host(url: &Url, host: &str) -> Option<Url> {
     if url.scheme() == "https" && url.host_str() == Some(host) {
         return None;

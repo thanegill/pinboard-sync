@@ -87,10 +87,7 @@ proptest! {
                 .pinboard[0]
                 .limit
         };
-        let expected = usize::try_from(count)
-            .ok()
-            .and_then(NonZeroUsize::new)
-            .map(SyncLimit::Max);
+        let expected = NonZeroUsize::new(usize::try_from(count).unwrap()).map(SyncLimit::Max);
         prop_assert_eq!(limit(&count.to_string()), expected);
         prop_assert_eq!(limit(&format!("\"{count}\"")), expected);
         prop_assert_eq!(limit(&format!("\" {count} \"")), expected);

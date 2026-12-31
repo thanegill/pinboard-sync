@@ -135,7 +135,12 @@ impl CleanupPass for GitHubCleanupPass<'_> {
             .collect();
         let synced = !syncing.is_empty();
         let lookup = self.client.repo(&root.owner, &root.name).await?;
-        let names = repo_names(&bookmark.url, lookup.as_ref());
+        let current_url = lookup
+            .as_ref()
+            .map(current_url)
+            .transpose()
+            .context("reading GitHub's answer")?;
+        let names = repo_names(&bookmark.url, current_url.as_ref());
         // A rename can merge a star into another source's bookmark, leaving the base tag on
         // that source's title or notes, which are not the star's to change.
         let star_owns_title = synced
@@ -159,7 +164,9 @@ impl CleanupPass for GitHubCleanupPass<'_> {
             if synced {
                 tags = refresh_tags(tags, &info, &syncing, self.tag_case);
             }
-            url = Url::parse(&info.html_url).unwrap_or(url); // follows renames/transfers
+        }
+        if let Some(current_url) = current_url {
+            url = current_url; // follows renames/transfers
         } else if bookmark.url.query().is_some() || bookmark.url.fragment().is_some() {
             url = bookmark.url.clone();
         }
@@ -178,6 +185,11 @@ impl CleanupPass for GitHubCleanupPass<'_> {
         }))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`plan` was answered before this is asked, and its answer kept, so nothing fails; \
+                  `None` would leave the note as it is"
+    )]
     async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
         let root = repo_root(&bookmark.url)?;
         let info = self.client.repo(&root.owner, &root.name).await.ok()??;
@@ -314,10 +326,18 @@ fn title_is_tool_generated(title: &str, names: &[RepoName]) -> bool {
             .is_some_and(|(owner, name)| is_one_of(owner, name, names))
 }
 
+/// The URL of `repo` in GitHub's answer, which has to be a repo's: its bookmark moves there.
+fn current_url(repo: &GitHubRepo) -> anyhow::Result<Url> {
+    let url = repo.url()?;
+    if repo_root(&url).is_none() {
+        anyhow::bail!("{url} is no repo's URL");
+    }
+    Ok(url)
+}
+
 /// The repo's names: its stored URL's and, after a rename or transfer, its current one.
-fn repo_names(stored_url: &Url, repo: Option<&GitHubRepo>) -> Vec<RepoName> {
-    let current = repo.and_then(|repo| Url::parse(&repo.html_url).ok());
-    [Some(stored_url), current.as_ref()]
+fn repo_names(stored_url: &Url, current_url: Option<&Url>) -> Vec<RepoName> {
+    [Some(stored_url), current_url]
         .into_iter()
         .flatten()
         .filter_map(repo_root)
@@ -488,7 +508,10 @@ mod tests {
     /// description is now "Fresh".
     fn tool_shaped(note: &str, synced: bool) -> bool {
         let current = repo(Some("Fresh"));
-        let names = repo_names(&url("https://github.com/old/name"), Some(&current));
+        let names = repo_names(
+            &url("https://github.com/old/name"),
+            Some(&current.url().unwrap()),
+        );
         note_is_tool_generated(note, &current, &names, synced)
     }
 
@@ -566,7 +589,10 @@ mod tests {
 
     #[test]
     fn only_an_owner_repo_title_is_the_tools() {
-        let names = repo_names(&url("https://github.com/old/name"), Some(&repo(None)));
+        let names = repo_names(
+            &url("https://github.com/old/name"),
+            Some(&repo(None).url().unwrap()),
+        );
         for title in ["", "old/name", "New/Name", " new/name "] {
             assert!(title_is_tool_generated(title, &names), "{title:?}");
         }

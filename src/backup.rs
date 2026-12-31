@@ -595,23 +595,24 @@ pub async fn run_job<S: BackupSource>(
     Ok(outcome)
 }
 
-/// Error if the snapshot half at `normalized` holds bookmarks, for a read that found none: a
-/// service that wrongly answers with an empty list looks like an emptied account, and only
-/// the user can tell the two apart.
+/// Error unless the snapshot half at `normalized` is missing or holds no bookmarks, for a
+/// read that found none: a service that wrongly answers with an empty list looks like an
+/// emptied account, and only the user can tell the two apart.
 fn check_was_empty(normalized: &Path) -> Result<()> {
-    let text = match std::fs::read_to_string(normalized) {
+    let last_snapshot = match std::fs::read_to_string(normalized) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        read => read.with_context(|| format!("reading {}", normalized.display()))?,
+        Err(e) => format!("can't be read ({e})"),
+        Ok(text) => match serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text) {
+            Ok(held) if held.is_empty() => return Ok(()),
+            Ok(held) => format!("has {}", held.len()),
+            Err(e) => format!("can't be parsed ({e})"),
+        },
     };
-    let held = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&text).map_or(0, |b| b.len());
-    if held > 0 {
-        bail!(
-            "it answered with no bookmarks, and the last snapshot has {held}, so that one \
-             stays; if they really are all gone, delete {} and run this again",
-            normalized.display()
-        );
-    }
-    Ok(())
+    bail!(
+        "it answered with no bookmarks, and the last snapshot {last_snapshot}, so that one \
+         stays; if they really are all gone, delete {} and run this again",
+        normalized.display()
+    )
 }
 
 /// Where a read that can't be vouched for goes, in the layout of the directory it is in,
@@ -624,15 +625,17 @@ fn set_aside_path(relative: &str) -> String {
 
 /// Whether any of a target's files `in_place` under `dir` is one the manifest vouches for.
 /// One it doesn't describe counts: whatever it is, it isn't known to be bad. So does one of
-/// another size than its entry, which 0.7.0 leaves when it is killed after a good read.
+/// another size than its entry, which 0.7.0 leaves when it is killed after a good read, and
+/// one that can't be looked at.
 fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
     let entries = match read_manifest(dir) {
         Ok(Some(manifest)) => manifest.files,
         Ok(None) | Err(_) => Vec::new(),
     };
     in_place.iter().any(|path| {
-        let Ok(metadata) = dir.join(path).metadata() else {
-            return false;
+        let metadata = match dir.join(path).metadata() {
+            Ok(metadata) => metadata,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
         };
         !entries.iter().any(|entry| {
             entry.path == *path

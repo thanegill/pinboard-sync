@@ -725,6 +725,31 @@ async fn an_answer_with_no_bookmarks_does_not_replace_a_snapshot_that_has_some()
 }
 
 #[tokio::test]
+async fn an_empty_answer_does_not_replace_a_snapshot_that_cannot_be_used() {
+    let scratch = scratch_dir("backup-emptied-damaged");
+    let dir = scratch.path();
+    back_up_once(&Holding(2), "pinboard", dir).await;
+    let normalized = dir.join("normalized/pinboard.json");
+    for (damaged, problem) in [
+        (&b"[{\"title\": \"cut o"[..], "can't be parsed"),
+        (UNREADABLE, "can't be read"),
+    ] {
+        std::fs::write(&normalized, damaged).unwrap();
+        for mode in [WriteMode::DryRun, WriteMode::Live] {
+            let error = run_job(&Holding(0), "pinboard", dir, mode).await;
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.contains("answered with no bookmarks"), "{error}");
+            assert!(error.contains(problem), "{error}");
+            let accepting = format!("delete {} and run", normalized.display());
+            assert!(error.contains(&accepting), "{error}");
+            assert_eq!(std::fs::read(&normalized).unwrap(), damaged);
+        }
+    }
+
+    back_up_once(&Holding(1), "pinboard", dir).await;
+}
+
+#[tokio::test]
 async fn an_empty_answer_replaces_nothing_after_a_first_run_that_died_between_the_halves() {
     let scratch = scratch_dir("backup-died-between");
     let dir = scratch.path();
@@ -1006,6 +1031,22 @@ async fn files_an_unreadable_manifest_would_describe_count_as_good() {
     assert!(reason.contains("the last good snapshot stays"), "{reason}");
     let raw = std::fs::read_to_string(dir.join("raw/github-main.json")).unwrap();
     assert_eq!(raw.replace(char::is_whitespace, ""), "[1,2,3]");
+}
+
+/// A link to itself can't be followed, whoever runs the test.
+#[tokio::test]
+async fn a_file_that_cannot_be_looked_at_counts_as_good() {
+    let scratch = scratch_dir("backup-unknowable-good");
+    let dir = scratch.path();
+    std::fs::create_dir(dir.join("raw")).unwrap();
+    let raw = dir.join("raw/github-main.json");
+    std::os::unix::fs::symlink(&raw, &raw).unwrap();
+
+    let outcome = back_up_once(&TruncatedSource, "github-main", dir).await;
+
+    let reason = outcome.failure.unwrap();
+    assert!(reason.contains("the last good snapshot stays"), "{reason}");
+    assert!(raw.is_symlink());
 }
 
 #[test]

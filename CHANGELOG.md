@@ -199,6 +199,8 @@ with no credential.
 - An environment variable that isn't valid UTF-8 is named in an error or a warning. It
   passed for one that isn't set, so a `.env` could replace it, and the config it named was
   left out.
+- A redirect to Reddit's login page asks for a new cookie, and runs the hook, when its
+  address has characters that aren't ASCII too. It passed for one that leads nowhere.
 
 ## [0.7.0] - 2026-11-11
 

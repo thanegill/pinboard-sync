@@ -424,14 +424,11 @@ fn redirect_error(
     cookie_source: Option<&str>,
 ) -> SourceError {
     let status = resp.status();
-    let Some(location) = resp
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(location) = resp.headers().get(reqwest::header::LOCATION) else {
         return anyhow::anyhow!("{what} returned {status} with no Location").into();
     };
-    let to_login = resp.url().join(location).is_ok_and(|target| {
+    let location = String::from_utf8_lossy(location.as_bytes());
+    let to_login = resp.url().join(&location).is_ok_and(|target| {
         let path = target.path();
         path == "/login" || path.starts_with("/login/")
     });

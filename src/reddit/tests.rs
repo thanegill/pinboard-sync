@@ -281,7 +281,7 @@ async fn parses_success_and_reports_bad_json_as_other() {
 fn redirect(location: Option<&str>) -> reqwest::Response {
     let mut builder = http::Response::builder().status(302);
     if let Some(location) = location {
-        builder = builder.header("location", location);
+        builder = builder.header("location", location.as_bytes());
     }
     reqwest::Response::from(builder.body(String::new()).unwrap())
 }
@@ -291,6 +291,7 @@ async fn maps_a_redirect_to_login_to_reauth() {
     for location in [
         "https://old.reddit.com/login/?dest=https%3A%2F%2Fold.reddit.com%2Fuser%2Fx%2Fsaved.json",
         "/login",
+        "/login/?dest=/r/caf\u{e9}",
     ] {
         let err = decode_reddit_json::<Sample>(redirect(Some(location)), REQ, Some(&test_cookie()))
             .await

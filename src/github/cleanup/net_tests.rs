@@ -8,8 +8,8 @@ use crate::github::gists::GistPostDate;
 use crate::pinboard::TRUNCATION_MARKER;
 use crate::source::Halt;
 use crate::test_support::{
-    assert_cleanup_changes_nothing, stored_at, strings, synced_account, tag_list, FakePinboard,
-    NO_DATING, ROUND_TRIP_DATINGS,
+    assert_cleanup_changes_nothing, capturing_logs, stored_at, strings, synced_account, tag_list,
+    FakePinboard, NO_DATING, ROUND_TRIP_DATINGS,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, path_regex};
@@ -375,6 +375,52 @@ async fn mount_repo(server: &MockServer, owner_and_name: &str, repo: serde_json:
         .respond_with(ResponseTemplate::new(200).set_body_json(repo))
         .mount(server)
         .await;
+}
+
+#[tokio::test]
+async fn cleanup_leaves_a_star_alone_when_githubs_url_for_it_is_no_repos() {
+    for html_url in [
+        "new/name",
+        "https://github.com/",
+        "https://github.com/new",
+        "https://github.com/login?return_to=x",
+        "https://elsewhere.example/new/name",
+        "mailto:x",
+    ] {
+        assert_star_stays(html_url).await;
+    }
+}
+
+/// Assert that a star whose repo GitHub puts at `html_url` is a failed lookup.
+async fn assert_star_stays(html_url: &str) {
+    let server = MockServer::start().await;
+    mount_repo(
+        &server,
+        "o/r",
+        json!({ "full_name": "new/name", "html_url": html_url, "description": "New" }),
+    )
+    .await;
+    let pinboard = FakePinboard {
+        all: vec![Bookmark {
+            title: "o/r".into(),
+            note: "<blockquote>Old</blockquote>".into(),
+            tags: tag_list(&["github-star"]),
+            ..stored_at("https://github.com/o/r")
+        }],
+        ..Default::default()
+    };
+    let client = github_client(&server);
+
+    let store = pinboard.cleanup_store();
+    let run = run(&store, &client, NO_DATING, &[]);
+    let (done, logs) = capturing_logs(run).await;
+
+    done.unwrap();
+    let failed = "ERROR looking up bookmark https://github.com/o/r: ";
+    let is_reported = logs.iter().any(|log| log.starts_with(failed));
+    assert!(is_reported, "{html_url}: {logs:?}");
+    assert!(pinboard.updated.borrow().is_empty(), "{html_url}");
+    assert!(pinboard.deleted.borrow().is_empty(), "{html_url}");
 }
 
 #[tokio::test]

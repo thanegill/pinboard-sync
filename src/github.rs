@@ -188,6 +188,10 @@ fn github_note(description: Option<&str>, homepage: Option<&str>, html_url: &str
 }
 
 impl GitHubRepo {
+    fn url(&self) -> anyhow::Result<Url> {
+        Url::parse(&self.html_url).with_context(|| format!("unparseable URL {}", self.html_url))
+    }
+
     /// The repo's owner: the part of `full_name` before the `/`.
     fn owner(&self) -> &str {
         self.full_name.split('/').next().unwrap_or_default()
@@ -205,13 +209,9 @@ impl GitHubRepo {
         cfg: &GitHubConfig,
         post_date: Option<OffsetDateTime>,
     ) -> Option<BookmarkDraft> {
-        let url = Url::parse(&self.html_url)
-            .map_err(|e| {
-                warn!(
-                    "skipping a repo with unparseable URL {}: {e}",
-                    self.html_url
-                );
-            })
+        let url = self
+            .url()
+            .map_err(|e| warn!("skipping a repo with {e:#}"))
             .ok()?;
         let dedup_key = GitHubKeys
             .dedup_key(&url)

@@ -201,6 +201,8 @@ with no credential.
   left out.
 - A redirect to Reddit's login page asks for a new cookie, and runs the hook, when its
   address has characters that aren't ASCII too. It passed for one that leads nowhere.
+- `cleanup github` reports a repo whose address in GitHub's answer can't be read, and leaves
+  its bookmark alone. It could write that address into the note.
 
 ## [0.7.0] - 2026-11-11
 

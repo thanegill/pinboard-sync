@@ -875,6 +875,43 @@ async fn good_files_are_not_written_while_the_manifest_cannot_stop_calling_them_
 }
 
 #[tokio::test]
+async fn a_manifest_that_can_be_read_again_does_not_call_good_files_bad() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_dir("backup-manifest-back");
+    let dir = scratch.path();
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let manifest = dir.join("manifest.json");
+    let bad = snapshot(dir);
+    let described = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, UNREADABLE).unwrap();
+
+    // It can't be removed either, so nothing is written.
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o500)).unwrap();
+    let refused = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live).await;
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    let refused = format!("{:#}", refused.unwrap_err());
+    assert!(refused.contains("removing"), "{refused}");
+    assert_eq!(snapshot(dir), bad);
+
+    // As long as the bad file, so that size can't tell them apart. The run dies before
+    // `write_manifest`, and what was read of the old manifest comes back if it is still there.
+    let run = run_job(&FakeSource("[2]"), "github-main", dir, WriteMode::Live);
+    let (good, logs) = capturing_logs(run).await;
+    assert!(good.unwrap().failure.is_none());
+    let warnings = warnings(&logs);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("it is being removed"), "{warnings:?}");
+    if manifest.exists() {
+        std::fs::write(&manifest, described).unwrap();
+    }
+
+    back_up_once(&TruncatedSource, "github-main", dir).await;
+    let kept = std::fs::read_to_string(dir.join("raw/github-main.json")).unwrap();
+    assert_eq!(kept.replace(char::is_whitespace, ""), "[2]");
+}
+
+#[tokio::test]
 async fn a_file_the_manifest_does_not_describe_is_not_replaced_by_an_unusable_read() {
     let scratch = scratch_dir("backup-undescribed");
     let dir = scratch.path();

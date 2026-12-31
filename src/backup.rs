@@ -27,7 +27,9 @@ use crate::stdout::outln;
 
 mod fs;
 
-use fs::{create_backup_tmp, create_private_dir, remove_leftovers, write_atomically};
+use fs::{
+    create_backup_tmp, create_private_dir, remove_durably, remove_leftovers, write_atomically,
+};
 
 /// A captured body's media kind: its file's extension, and the check it must pass before
 /// replacing a good snapshot.
@@ -656,10 +658,17 @@ fn holds_a_snapshot(dir: &Path, in_place: &[String]) -> bool {
 
 /// Drop the manifest's entries that call a target's files `in_place` bad, before good ones
 /// replace them. A run that dies before [`write_manifest`] would leave those entries, and
-/// the next unusable read would overwrite the good files.
+/// the next unusable read would overwrite the good files. So would a manifest that can't be
+/// read now and can be then, so it is removed. That drops the other targets' entries, whose
+/// files then count as good.
 fn forget_unusable(dir: &Path, in_place: &[String]) -> Result<()> {
-    let Ok(Some(mut manifest)) = read_manifest(dir) else {
-        return Ok(());
+    let mut manifest = match read_manifest(dir) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            warn!("{e:#}; it is being removed, and rebuilt from this run only");
+            return remove_durably(&Manifest::path(dir));
+        }
     };
     let described = manifest.files.len();
     manifest

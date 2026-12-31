@@ -57,6 +57,15 @@ pub(super) fn write_atomically(path: &Path, body: &str) -> Result<()> {
         })
 }
 
+/// Remove the file at `path`, so that a crash doesn't bring it back.
+pub(super) fn remove_durably(path: &Path) -> Result<()> {
+    std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
 /// Open `tmp` as a new mode-0600 file. `create_new` (`O_EXCL`) never follows a symlink or
 /// reuses an existing file, so the mode holds; an existing path is `AlreadyExists`.
 fn open_new_private(tmp: &Path) -> std::io::Result<std::fs::File> {

@@ -4,9 +4,10 @@ name: CI
 # build, all tests, clippy, the docs, the dependencies, the formatting and spelling of the
 # tree, the workflows, the NixOS module, and the VM tests of the module and the linkding
 # API. `lint` checks what needs the internet and so can't be part of that: RustSec's
-# advisories, and zizmor's audits that ask GitHub about the actions. `gate` passes only if
-# all of them did, so that master's ruleset covers a new job once `gate` needs it. A push
-# to a PR's branch runs once, as the PR; a branch with no PR doesn't run.
+# advisories, and zizmor's audits that ask GitHub about the actions.
+# `minimum-rust-version` builds with the `rust-version` of Cargo.toml. `gate` passes only
+# if all of them did, so that master's ruleset covers a new job once `gate` needs it. A
+# push to a PR's branch runs once, as the PR; a branch with no PR doesn't run.
 
 on:
   push:
@@ -55,11 +56,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: nix develop --command zizmor .github/
 
+  minimum-rust-version:
+    name: minimum-rust-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build with the oldest Rust that Cargo.toml promises
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].rust_version')
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked
+
   # Runs even after a failure or a cancellation: a skipped job counts as passed for a ruleset.
   gate:
     name: gate
     if: always()
-    needs: [flake, lint]
+    needs: [flake, lint, minimum-rust-version]
     runs-on: ubuntu-latest
     steps:
       - name: Every job above passed

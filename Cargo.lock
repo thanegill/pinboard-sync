@@ -1321,6 +1321,7 @@ dependencies = [
  "indexmap",
  "log",
  "markup5ever_rcdom",
+ "openssl",
  "proptest",
  "reqwest",
  "serde",

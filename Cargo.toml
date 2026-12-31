@@ -135,3 +135,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 tokio = { version = "1", features = ["net", "test-util"] }
 wiremock = "0.6"
+
+# The certificate and the TLS of the proxy in tests/program, there because native-tls takes
+# `SSL_CERT_FILE` only through OpenSSL. Already in the build through native-tls.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+openssl = "0.10"

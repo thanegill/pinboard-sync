@@ -11,8 +11,8 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
-    AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, OnDuplicate, TooLongToSend,
-    UpdateOutcome, WriteOutcome,
+    Absorption, AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, OnDuplicate,
+    TooLongToSend, UpdateOutcome, WriteOutcome,
 };
 use crate::config::{
     account_label, Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults,
@@ -512,17 +512,11 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    async fn absorb_objection(
-        &self,
-        url: &Url,
-        note: &str,
-        into: &Url,
-        target: &Url,
-    ) -> Result<Option<String>> {
+    async fn absorb_objection(&self, absorbed: Absorption<'_>) -> Result<Option<String>> {
         log_context::expect_destination();
         match self {
-            Self::Pinboard(c) => c.absorb_objection(url, note, into, target).await,
-            Self::Linkding(c) => c.absorb_objection(url, note, into, target).await,
+            Self::Pinboard(c) => c.absorb_objection(absorbed).await,
+            Self::Linkding(c) => c.absorb_objection(absorbed).await,
         }
     }
 

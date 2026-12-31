@@ -40,8 +40,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend,
-    WriteMode, WriteOutcome, Written,
+    is_no_title, warn_note_cut, Absorption, AccountState, Bookmark, BookmarkStore, OnDuplicate,
+    TooLongToSend, WriteMode, WriteOutcome, Written,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -1070,7 +1070,12 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
         {
             let objection = self
                 .store
-                .absorb_objection(&stored.url, &planned.note, into, target)
+                .absorb_objection(Absorption {
+                    url: &stored.url,
+                    note: &planned.note,
+                    into,
+                    target,
+                })
                 .await;
             if let Some(why) = objection.transpose() {
                 objections.push((stored.url.clone(), why));
@@ -1714,15 +1719,18 @@ impl Merge<'_> {
         }
         let alone = fit_plan(store, Some(member.stored), member.planned);
         let fitted_from = self.fitted_from.map_or("", |record| record.note.as_str());
-        !holds_what_it_keeps(
-            store,
-            self.kept(),
-            [fitted_from, &self.merged.note],
-            &self.lead_note,
-            &member.stored.note,
-            &member.planned.note,
-            &alone.note,
-        )
+        let held = HeldNote {
+            kept: self.kept(),
+            stored: fitted_from,
+            uncut: &self.merged.note,
+            carried: &self.lead_note,
+        };
+        let member = MemberNote {
+            stored: &member.stored.note,
+            planned: &member.planned.note,
+            kept: &alone.note,
+        };
+        !holds_what_it_keeps(store, &held, &member)
     }
 
     /// Whether this merge, which `member` is in, would lose what a lone rewrite of it would
@@ -1740,59 +1748,76 @@ impl Merge<'_> {
     fn holds_stored_note<S: BookmarkStore>(&self, store: &S, member: &Member<'_>) -> bool {
         let stored = member.stored.note.as_str();
         let fitted_from = self.fitted_from.map_or("", |record| record.note.as_str());
+        let held = HeldNote {
+            kept: self.kept(),
+            stored: fitted_from,
+            uncut: &self.merged.note,
+            carried: "",
+        };
+        let member = MemberNote {
+            stored,
+            planned: &member.planned.note,
+            kept: stored,
+        };
         self.kept().contains(&kept_text(store, stored))
-            || holds_what_it_keeps(
-                store,
-                self.kept(),
-                [fitted_from, &self.merged.note],
-                "",
-                stored,
-                &member.planned.note,
-                stored,
-            )
+            || holds_what_it_keeps(store, &held, &member)
     }
 }
 
-/// Whether `held`, the note a target keeps, holds `note`, a member's note as a lone rewrite
-/// of it would keep it: each of its blocks, and for a cut note the start of the block the
-/// cut fell in, credited only to that same block, held whole or cut inside it no earlier.
-/// The notes each was cut from say which block a cut fell in: `held_sources` for the
-/// target, and the member's `stored` and `planned` for `note`. The stored note comes
-/// first in each: a cut text that starts it is its own, since [`fit_plan`] then put it in
-/// place of the plan's, which may start the same way but go on in another block.
+/// The note a merge's target keeps, for [`holds_what_it_keeps`].
+struct HeldNote<'n> {
+    kept: &'n str,
+    /// The stored note the merge was fitted against.
+    stored: &'n str,
+    /// The merged note before the store's fit.
+    uncut: &'n str,
+    /// The note of the record leading the merge.
+    carried: &'n str,
+}
+
+/// A member's note, for [`holds_what_it_keeps`].
+struct MemberNote<'n> {
+    stored: &'n str,
+    planned: &'n str,
+    /// As a lone rewrite of the member would keep it.
+    kept: &'n str,
+}
+
+/// Whether the target `held` tells of holds what a lone rewrite of `member` would keep of its
+/// note: each of its blocks, and for a cut note the start of the block the cut fell in,
+/// credited only to that same block, held whole or cut inside it no earlier. The notes each
+/// was cut from say which block a cut fell in: `stored` or `uncut` for the target, and
+/// `stored` or `planned` for the member. The stored note comes first: a cut text that starts
+/// it is its own, since [`fit_plan`] then put it in place of the plan's, which may start the
+/// same way but go on in another block.
 ///
-/// A block or fragment the note of the record leading the merge, `carried`, also has is
-/// excused when the member does not store it itself: what a plan adds and the lead's plan
-/// adds too is the lead's to keep, while what the member stores is lost with it. The
-/// member stores the start of a block, as far as `note` keeps it, that the target does
-/// not hold when a block of its stored note the target does not hold starts the same way
-/// at the same place, or begins that kept start or begins with it anywhere, or when the
-/// block begins with its stored cut: when `note` starts with the stored note's kept text,
-/// only the block in the cut's place, the one it was cut from; otherwise any block.
+/// A block or fragment that `carried` also has is excused when the member does not store it
+/// itself: what a plan adds and the lead's plan adds too is the lead's to keep, while what
+/// the member stores is lost with it. The member stores the start of a block, as far as its
+/// `kept` has it, that the target does not hold when a block of its stored note the target
+/// does not hold starts the same way at the same place, or begins that kept start or begins
+/// with it anywhere, or when the block begins with its stored cut: when `kept` starts with
+/// the stored note's kept text, only the block in the cut's place, the one it was cut from;
+/// otherwise any block.
 ///
-/// Of a block with a copy left there must be as many as both `note` and the uncut merge, the
-/// second of `held_sources`, have ([`lost_a_copy`]): one copy says nothing of another the cut
-/// fell in. A block with none left is judged as above.
+/// Of a block with a copy left there must be as many as both the member's `kept` and `uncut`
+/// have ([`lost_a_copy`]): one copy says nothing of another the cut fell in. A block with
+/// none left is judged as above.
 fn holds_what_it_keeps<S: BookmarkStore>(
     store: &S,
-    held: &str,
-    held_sources: [&str; 2],
-    carried: &str,
-    stored: &str,
-    planned: &str,
-    note: &str,
+    held: &HeldNote<'_>,
+    member: &MemberNote<'_>,
 ) -> bool {
-    let [_, uncut] = held_sources;
-    if lost_a_copy(&kept_text(store, held), uncut, note) {
+    if lost_a_copy(&kept_text(store, held.kept), held.uncut, member.kept) {
         return false;
     }
-    let held = Kept::of(store, held, held_sources);
-    let carried = Kept::of(store, carried, [carried, ""]);
-    let stored_kept = Kept::of(store, stored, [stored, ""]);
-    let kept = Kept::of(store, note, [stored, planned]);
-    let note_text = store.kept_of_cut(note).unwrap_or(note);
+    let carried = Kept::of(store, held.carried, [held.carried, ""]);
+    let stored_kept = Kept::of(store, member.stored, [member.stored, ""]);
+    let kept = Kept::of(store, member.kept, [member.stored, member.planned]);
+    let note_text = store.kept_of_cut(member.kept).unwrap_or(member.kept);
+    let held = Kept::of(store, held.kept, [held.stored, held.uncut]);
     let stored_cut_index = store
-        .kept_of_cut(stored)
+        .kept_of_cut(member.stored)
         .filter(|stored_text| note_text.starts_with(stored_text))
         .map(|_| stored_kept.whole_count());
     let stores = |block: &str, index: usize, kept_of_block: &str| {

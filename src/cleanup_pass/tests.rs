@@ -4442,12 +4442,17 @@ fn a_fragment_is_not_kept_by_another_block_that_starts_alike() {
     let alone = format!("a\n\nHN Link: https://news.ycombinat{TRUNCATION_MARKER}");
     assert!(!holds_what_it_keeps(
         &store,
-        other_link,
-        [other_link, ""],
-        other_link,
-        own_link,
-        own_link,
-        &alone
+        &HeldNote {
+            kept: other_link,
+            stored: other_link,
+            uncut: "",
+            carried: other_link
+        },
+        &MemberNote {
+            stored: own_link,
+            planned: own_link,
+            kept: &alone
+        }
     ));
 }
 
@@ -4464,12 +4469,17 @@ fn a_fragment_is_not_kept_by_a_target_cut_inside_another_block() {
     let alone = format!("user text\n\n{}{TRUNCATION_MARKER}", &id1[..30]);
     assert!(!holds_what_it_keeps(
         &store,
-        &held,
-        ["user text", &merged],
-        &merged,
-        &mover,
-        &mover,
-        &alone
+        &HeldNote {
+            kept: &held,
+            stored: "user text",
+            uncut: &merged,
+            carried: &merged
+        },
+        &MemberNote {
+            stored: &mover,
+            planned: &mover,
+            kept: &alone
+        }
     ));
 }
 
@@ -4485,12 +4495,17 @@ fn a_block_the_plan_extends_is_still_the_members_own() {
     let alone = format!("user text\n\n{}{TRUNCATION_MARKER}", &LONG_USER_TEXT[..60]);
     assert!(!holds_what_it_keeps(
         &store,
-        &held,
-        ["user text", &planned],
-        &planned,
-        &stored,
-        &planned,
-        &alone
+        &HeldNote {
+            kept: &held,
+            stored: "user text",
+            uncut: &planned,
+            carried: &planned
+        },
+        &MemberNote {
+            stored: &stored,
+            planned: &planned,
+            kept: &alone
+        }
     ));
 }
 
@@ -4503,12 +4518,17 @@ fn a_target_cut_of_an_unknown_block_counts_only_in_its_place() {
     let alone = format!("xyzw{TRUNCATION_MARKER}");
     assert!(!holds_what_it_keeps(
         &store,
-        &held,
-        [&held, ""],
-        "",
-        "",
-        "xyzw full block",
-        &alone
+        &HeldNote {
+            kept: &held,
+            stored: &held,
+            uncut: "",
+            carried: ""
+        },
+        &MemberNote {
+            stored: "",
+            planned: "xyzw full block",
+            kept: &alone
+        }
     ));
 }
 
@@ -4525,12 +4545,17 @@ fn a_target_cut_of_an_unknown_block_is_not_kept_after_other_blocks() {
         format!("a\n\na\n\nHN Link: https://news.ycombinator.com/item?id=2{TRUNCATION_MARKER}");
     assert!(!holds_what_it_keeps(
         &store,
-        &held,
-        [&held, ""],
-        "",
-        planned,
-        planned,
-        &alone
+        &HeldNote {
+            kept: &held,
+            stored: &held,
+            uncut: "",
+            carried: ""
+        },
+        &MemberNote {
+            stored: planned,
+            planned,
+            kept: &alone
+        }
     ));
 }
 
@@ -4544,7 +4569,20 @@ fn a_target_cut_of_an_unknown_block_is_kept_after_the_same_blocks_in_any_order()
         let held = format!("{held_before}\n\nHN Link: https://news.ycomb{TRUNCATION_MARKER}");
         let planned = format!("{before}\n\nHN Link: https://news.ycombinator.com/item?id=27");
         let alone = format!("{before}\n\nHN Link: https://news.y{TRUNCATION_MARKER}");
-        holds_what_it_keeps(&store, &held, [&held, ""], "", &planned, &planned, &alone)
+        holds_what_it_keeps(
+            &store,
+            &HeldNote {
+                kept: &held,
+                stored: &held,
+                uncut: "",
+                carried: "",
+            },
+            &MemberNote {
+                stored: &planned,
+                planned: &planned,
+                kept: &alone,
+            },
+        )
     };
     assert!(holds("b\n\na", "a\n\nb"));
     assert!(
@@ -4561,7 +4599,20 @@ fn a_target_cut_of_an_unknown_block_is_kept_after_the_same_blocks_in_any_order()
     let planned = "a\n\nHN Link: https://news.yahoo.com/x";
     let alone = format!("a\n\nHN Link: https://news.y{TRUNCATION_MARKER}");
     assert!(
-        !holds_what_it_keeps(&store, &held, [&held, ""], "", planned, planned, &alone),
+        !holds_what_it_keeps(
+            &store,
+            &HeldNote {
+                kept: &held,
+                stored: &held,
+                uncut: "",
+                carried: ""
+            },
+            &MemberNote {
+                stored: planned,
+                planned,
+                kept: &alone
+            }
+        ),
         "the member's block does not start with the target's cut"
     );
 }
@@ -4574,12 +4625,17 @@ fn a_stored_cut_is_the_members_own_wherever_its_plan_puts_the_block() {
     let planned = "new\n\ns\n\nabcdef full";
     assert!(!holds_what_it_keeps(
         &store,
-        "new\n\ns",
-        ["new\n\ns", ""],
-        planned,
-        &stored,
-        planned,
-        planned
+        &HeldNote {
+            kept: "new\n\ns",
+            stored: "new\n\ns",
+            uncut: "",
+            carried: planned
+        },
+        &MemberNote {
+            stored: &stored,
+            planned,
+            kept: planned
+        }
     ));
 }
 
@@ -4592,23 +4648,33 @@ fn a_fragment_known_only_by_its_start_is_kept_by_the_block_in_its_place() {
     let mover = format!("x\n\nabcd{TRUNCATION_MARKER}");
     assert!(holds_what_it_keeps(
         &store,
-        &held,
-        [&held, ""],
-        &held,
-        &mover,
-        &mover,
-        &mover
+        &HeldNote {
+            kept: &held,
+            stored: &held,
+            uncut: "",
+            carried: &held
+        },
+        &MemberNote {
+            stored: &mover,
+            planned: &mover,
+            kept: &mover
+        }
     ));
     let elsewhere = format!("abcdefgh\n\nx\n\nzz{TRUNCATION_MARKER}");
     assert!(
         !holds_what_it_keeps(
             &store,
-            &elsewhere,
-            [&elsewhere, ""],
-            &elsewhere,
-            &mover,
-            &mover,
-            &mover
+            &HeldNote {
+                kept: &elsewhere,
+                stored: &elsewhere,
+                uncut: "",
+                carried: &elsewhere
+            },
+            &MemberNote {
+                stored: &mover,
+                planned: &mover,
+                kept: &mover
+            }
         ),
         "the same start in another place is not its block"
     );
@@ -4623,12 +4689,17 @@ fn a_fragment_known_only_by_its_start_is_not_kept_after_a_shifted_block() {
     let mover = format!("own\n\nHN Link: https://news.ycomb{TRUNCATION_MARKER}");
     assert!(!holds_what_it_keeps(
         &store,
-        held,
-        [held, ""],
-        held,
-        &mover,
-        &mover,
-        &mover
+        &HeldNote {
+            kept: held,
+            stored: held,
+            uncut: "",
+            carried: held
+        },
+        &MemberNote {
+            stored: &mover,
+            planned: &mover,
+            kept: &mover
+        }
     ));
 }
 
@@ -4639,7 +4710,20 @@ fn a_fragment_known_only_by_its_start_is_kept_after_the_same_blocks_in_any_order
     let store = FakePinboard::trimming();
     let holds = |held: &str, before: &str| {
         let mover = format!("{before}\n\nHN Link: https://news.ycomb{TRUNCATION_MARKER}");
-        holds_what_it_keeps(&store, held, [held, ""], held, &mover, &mover, &mover)
+        holds_what_it_keeps(
+            &store,
+            &HeldNote {
+                kept: held,
+                stored: held,
+                uncut: "",
+                carried: held,
+            },
+            &MemberNote {
+                stored: &mover,
+                planned: &mover,
+                kept: &mover,
+            },
+        )
     };
     let link = "HN Link: https://news.ycombinator.com/item?id=38";
     assert!(holds(&format!("b\n\na\n\n{link}"), "a\n\nb"));
@@ -4856,12 +4940,17 @@ fn a_stored_cut_is_not_kept_by_another_block_that_starts_alike() {
     let stored = format!("x\n\n4{TRUNCATION_MARKER}");
     assert!(!holds_what_it_keeps(
         &store,
-        held,
-        [held, ""],
-        carried,
-        &stored,
-        carried,
-        carried
+        &HeldNote {
+            kept: held,
+            stored: held,
+            uncut: "",
+            carried
+        },
+        &MemberNote {
+            stored: &stored,
+            planned: carried,
+            kept: carried
+        }
     ));
 }
 

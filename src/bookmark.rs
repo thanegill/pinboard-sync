@@ -122,16 +122,9 @@ pub trait BookmarkStore {
         false
     }
 
-    /// Why a merge at `target`, into the bookmark now at `into`, may not delete the one at
-    /// `url`, which brings `note` to it, as in "not merging it: {why}". Asked before any
-    /// write, in a dry run too.
-    async fn absorb_objection(
-        &self,
-        _url: &Url,
-        _note: &str,
-        _into: &Url,
-        _target: &Url,
-    ) -> Result<Option<String>> {
+    /// Why a merge may not delete the bookmark it absorbs, as in "not merging it: {why}".
+    /// Asked before any write, in a dry run too.
+    async fn absorb_objection(&self, _absorbed: Absorption<'_>) -> Result<Option<String>> {
         Ok(None)
     }
 
@@ -295,6 +288,18 @@ pub trait BookmarkStore {
     /// `old_urls` end up as `update`. A store that knows more of its bookmarks than the
     /// account view does keeps that in step here.
     fn preview_merge(&self, _update: &Bookmark, _old_urls: &[&Url]) {}
+}
+
+/// A bookmark a merge would delete, for [`BookmarkStore::absorb_objection`] to judge.
+#[derive(Debug, Clone, Copy)]
+pub struct Absorption<'a> {
+    pub url: &'a Url,
+    /// What it brings to the merged note.
+    pub note: &'a str,
+    /// Where the bookmark it is merged into is now.
+    pub into: &'a Url,
+    /// Where that bookmark is after the merge.
+    pub target: &'a Url,
 }
 
 /// A write too long to send even with no note: its request URL's length without the note
@@ -819,14 +824,8 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.has_given_up()
     }
 
-    async fn absorb_objection(
-        &self,
-        url: &Url,
-        note: &str,
-        into: &Url,
-        target: &Url,
-    ) -> Result<Option<String>> {
-        self.inner.absorb_objection(url, note, into, target).await
+    async fn absorb_objection(&self, absorbed: Absorption<'_>) -> Result<Option<String>> {
+        self.inner.absorb_objection(absorbed).await
     }
 
     async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {

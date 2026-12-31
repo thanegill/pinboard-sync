@@ -32,7 +32,7 @@ use super::{
     LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, MAX_TAG_CHARS, RETRY_DELAY,
     WHOLE_LISTING,
 };
-use crate::bookmark::{Bookmark, WriteOutcome, Written};
+use crate::bookmark::{Absorption, Bookmark, WriteOutcome, Written};
 use crate::config::{NoteField, QuoteStyle};
 use crate::github::gists::FILES;
 use crate::hackernews::HN_LINK;
@@ -613,15 +613,14 @@ impl LinkdingClient {
         self.failures.have_ended_it()
     }
 
-    /// Why the bookmark at `url` can't be merged into the one now at `into`, to be at
-    /// `target` and to have all of `note`, and deleted.
-    pub async fn absorb_objection(
-        &self,
-        url: &Url,
-        note: &str,
-        into: &Url,
-        target: &Url,
-    ) -> Result<Option<String>> {
+    /// See [`BookmarkStore::absorb_objection`](crate::bookmark::BookmarkStore::absorb_objection).
+    pub async fn absorb_objection(&self, absorbed: Absorption<'_>) -> Result<Option<String>> {
+        let Absorption {
+            url,
+            note,
+            into,
+            target,
+        } = absorbed;
         let known = {
             let records = self.records.borrow();
             records

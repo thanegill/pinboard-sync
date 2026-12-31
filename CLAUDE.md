@@ -187,6 +187,8 @@ cookie (#78), so it must not fire the hook.
   outside a `net_tests` module must stay hermetic or it fails only under `nix flake check`.
   Reproduce a build-only proptest failure with
   `PROPTEST_RNG_SEED=1 nix develop --command cargo test --release`.
+- **[`tests/program`](tests/program/main.rs) starts the built program**. Its
+  `net_tests` need a socket too, and `support::Scratch` is its `scratch_dir`.
 - **No paused clock under a real socket**: `start_paused` auto-advances whenever the runtime
   idles on I/O, so a timer live during a request fires early, unless that firing is what the
   test expects. Run the fetch inside `http::recording_waits` and send a client's new pause

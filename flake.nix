@@ -42,10 +42,12 @@
               wrapProgram "$out/bin/cargo-mutants" --set CARGO_BUILD_BUILD_DIR target
             '';
           };
+          craneLib = crane.mkLib pkgs;
+          inherit (self'.packages.default) forChecks;
         in
         {
           packages = {
-            default = pkgs.callPackage ./nix/package.nix { craneLib = crane.mkLib pkgs; };
+            default = pkgs.callPackage ./nix/package.nix { inherit craneLib; };
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # What a release ships: linked against musl, so it needs nothing of the system it
@@ -79,6 +81,36 @@
 
           checks = {
             package = self'.packages.default;
+
+            # On Linux the sandbox has a loopback and ports of its own. A Mac shares its
+            # 16,384 with every program, and holds each for 30 seconds after its connection
+            # ends, so the tests run there in two halves of about as many connections each,
+            # with a pause between them and on few threads.
+            network-tests = craneLib.mkCargoDerivation (
+              forChecks
+              // {
+                pnameSuffix = "-network-tests";
+                doInstallCargoArtifacts = false;
+                __darwinAllowLocalNetworking = true;
+                buildPhaseCargoCommand =
+                  if pkgs.stdenv.hostPlatform.isDarwin then
+                    ''
+                      export RUST_TEST_THREADS=4
+                      first_half=(
+                        github::cleanup::net_tests
+                        github::net_tests
+                        http::net_tests
+                        linkding::cleanup::net_tests
+                        linkding::net_tests
+                      )
+                      cargo test --locked -- "''${first_half[@]}"
+                      sleep 30
+                      cargo test --locked -- net_tests "''${first_half[@]/#/--skip=}"
+                    ''
+                  else
+                    "cargo test --locked -- net_tests";
+              }
+            );
 
             nix-lint =
               pkgs.runCommand "saved-bookmark-sync-nix-lint"

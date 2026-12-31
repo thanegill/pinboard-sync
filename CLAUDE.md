@@ -22,7 +22,7 @@ nix develop --command cargo fmt --check
 nix develop --command cargo machete          # fails on an unused dependency
 nix develop --command cargo deny --locked check  # advisories, licenses, duplicates, sources (deny.toml)
 nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
-nix flake check                              # builds the package (runs tests) + evaluates the NixOS module and config-checks its TOML + lints the Nix files
+nix flake check                              # builds the package + runs all tests + evaluates the NixOS module and config-checks its TOML + lints the Nix files
 nix build .#checks.aarch64-linux.linkding -L  # runs the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
 nix build .#checks.aarch64-linux.module -L  # likewise the VM test of the NixOS module's secrets, and of its units taking turns (nix/tests/module.nix)
 nix fmt                                      # formats the Nix files (nixfmt, via nixfmt-tree)
@@ -183,10 +183,14 @@ cookie (#78), so it must not fire the hook.
 
 ## Gotchas
 
-- **The Nix package build skips `net_tests`**, since the sandbox forbids sockets, so a test
-  outside a `net_tests` module must stay hermetic or it fails only under `nix flake check`.
-  Reproduce a build-only proptest failure with
-  `PROPTEST_RNG_SEED=1 nix develop --command cargo test --release`.
+- **The package build skips `net_tests`, and the check `network-tests` runs them**: some have
+  short time limits, on which a busy host that builds the package shouldn't fail. So a test
+  that needs a socket goes in a `net_tests` module, and one outside must stay hermetic. The
+  check's sandbox has a loopback but no internet and no name lookup, so a test reaches only
+  a server it starts. On macOS the connections take ports from the whole machine, so
+  [`flake.nix`](flake.nix) runs those tests in two halves there; run single tests while
+  working, or the same halves. Reproduce a build-only proptest failure with
+  `PROPTEST_RNG_SEED=1 nix develop --command cargo test`.
 - **[`tests/program`](tests/program/main.rs) starts the built program**, on Linux against
   every service, through a proxy that knows their hosts: a new host goes in its `HOSTS`. Its
   `net_tests` need a socket too, and `support::Scratch` is its `scratch_dir`.
@@ -197,4 +201,4 @@ cookie (#78), so it must not fire the hook.
   ~2.5-minute `CONNECT_BACKOFF`.
 - **Nix sees only git-tracked files**: when dev-shell `cargo` passes but `nix flake check`
   says `file not found`, `git add` the new file, or add it to
-  [`nix/package.nix`](nix/package.nix)'s fileset if it is outside `src/`.
+  [`nix/package.nix`](nix/package.nix)'s fileset if it is outside `src/` and `tests/`.

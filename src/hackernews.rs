@@ -481,7 +481,6 @@ impl HackerNewsClient {
 #[cfg(test)]
 mod tests;
 
-/// Integration tests against a `wiremock` server. These bind a TCP socket, so they
-/// can't run in the Nix build sandbox -- the flake skips `net_tests` there.
+/// Integration tests against a `wiremock` server.
 #[cfg(test)]
 mod net_tests;

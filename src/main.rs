@@ -60,10 +60,10 @@ fn main() -> ExitCode {
 async fn run(loaded_dotenv: Result<()>) -> ExitCode {
     let cli = Cli::parse_args();
     init_logging(cli.verbose);
-    if cli.command.reads_environment() {
-        if let Err(e) = loaded_dotenv {
-            return exit_code(Err(e));
-        }
+    if cli.command.reads_environment()
+        && let Err(e) = loaded_dotenv
+    {
+        return exit_code(Err(e));
     }
 
     let result = async {

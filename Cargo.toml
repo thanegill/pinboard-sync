@@ -1,14 +1,15 @@
 [package]
 name = "saved-bookmark-sync"
 version = "0.7.0"
-edition = "2021"
+edition = "2024"
 # str::floor_char_boundary
 rust-version = "1.91"
 description = "Sync saved/favorited items from multiple services to Pinboard and linkding"
 license = "MIT"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Not `forbid`, which takes no exception: `dotenv::load` has one.
+unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -239,10 +239,11 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
         tags.sort();
 
         let mut title = collapse_whitespace(&bookmark.title, " ");
-        if opts.fix_titles && is_placeholder_title(&title) {
-            if let Some(real_title) = post.and_then(|p| p.title.clone()) {
-                title = collapse_whitespace(&real_title, " ");
-            }
+        if opts.fix_titles
+            && is_placeholder_title(&title)
+            && let Some(real_title) = post.and_then(|p| p.title.clone())
+        {
+            title = collapse_whitespace(&real_title, " ");
         }
 
         // Only a post's notes are rebuilt, and only when the tool wrote them; a comment's
@@ -361,10 +362,10 @@ async fn fetch_post_info<R: PostInfo>(
                 },
             );
         }
-        if let Some(item) = entry.into_saved_item(&opts.config.domain) {
-            if let Some(fullname) = item.fullname.clone() {
-                info.items.insert(fullname, item);
-            }
+        if let Some(item) = entry.into_saved_item(&opts.config.domain)
+            && let Some(fullname) = item.fullname.clone()
+        {
+            info.items.insert(fullname, item);
         }
     }
     Ok(info)

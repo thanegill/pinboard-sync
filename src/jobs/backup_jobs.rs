@@ -204,10 +204,12 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     destinations.extend(Destination::linkding(config));
     let built = build_destination_backup_jobs(&destinations, TokenFlag::NotTaken);
     let nothing_configured = config.pinboard.is_empty() && config.linkding.is_empty();
-    if nothing_configured && plan.jobs.is_empty() && plan.skipped.is_empty() {
-        if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
-            bail!("backup --all found nothing to back up: no account is configured, and {reason}");
-        }
+    if nothing_configured
+        && plan.jobs.is_empty()
+        && plan.skipped.is_empty()
+        && let Some(SkippedTarget { reason, .. }) = built.skipped.first()
+    {
+        bail!("backup --all found nothing to back up: no account is configured, and {reason}");
     }
     // Never silent: an unprovisioned sops secret would quietly drop an account from a
     // nightly run that still exits 0. A failed target makes the manifest incomplete.

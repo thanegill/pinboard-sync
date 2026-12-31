@@ -28,7 +28,16 @@ pub fn load() -> Result<()> {
             reason = "loading a `.env` is setting the process environment, which clap's env \
                       fallbacks and `secrets::env_var` then read"
         )]
-        env::set_var(key, value);
+        #[expect(
+            unsafe_code,
+            reason = "another thread could read the environment meanwhile, and here none runs"
+        )]
+        // SAFETY: this is the program's only thread. `main` calls `load` first, before it builds
+        // the runtime, starts the logger or does anything else, and clippy.toml refuses any
+        // other caller.
+        unsafe {
+            env::set_var(key, value);
+        }
     });
     Ok(())
 }

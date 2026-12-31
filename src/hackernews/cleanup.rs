@@ -193,15 +193,15 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         };
         // A meta-post linking another item is stored at that item's URL, but its marker
         // names its own discussion: the URL's id would re-shape the wrong item.
-        if let Some(marker_id) = hn_link_marker_id(&bookmark.note) {
-            if marker_id != url_id {
-                debug!(
-                    "leaving {} unchanged; its note's HN Link marker \
+        if let Some(marker_id) = hn_link_marker_id(&bookmark.note)
+            && marker_id != url_id
+        {
+            debug!(
+                "leaving {} unchanged; its note's HN Link marker \
                      references item {marker_id}, not the URL's item {url_id} (meta-post)",
-                    bookmark.url
-                );
-                return Ok(Plan::Skipped);
-            }
+                bookmark.url
+            );
+            return Ok(Plan::Skipped);
         }
         let Some(item) = self.items.get(&url_id) else {
             return Ok(Plan::Skipped);

@@ -356,10 +356,10 @@ impl RedditSavedItem {
         if let Some(flair) = &self.flair {
             push(&cfg.flair_prefix, &flair.to_lowercase());
         }
-        if let Some(media_type) = self.media_type.map(MediaType::as_str) {
-            if cfg.media_types.iter().any(|t| t == media_type) {
-                push(&cfg.media_prefix, media_type);
-            }
+        if let Some(media_type) = self.media_type.map(MediaType::as_str)
+            && cfg.media_types.iter().any(|t| t == media_type)
+        {
+            push(&cfg.media_prefix, media_type);
         }
         families
     }

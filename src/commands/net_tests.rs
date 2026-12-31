@@ -1396,11 +1396,11 @@ fn by_account<'l>(logs: &'l [String], of_the_run: &[&str]) -> Messages<'l> {
         }
         let (mut named, mut message) = (Vec::new(), text);
         for labels in [&DESTINATIONS[..], &SOURCES[..]] {
-            if let Some((label, rest)) = message.split_once(": ") {
-                if labels.contains(&label) {
-                    named.push(label);
-                    message = rest;
-                }
+            if let Some((label, rest)) = message.split_once(": ")
+                && labels.contains(&label)
+            {
+                named.push(label);
+                message = rest;
             }
         }
         assert!(!named.is_empty(), "{line}");

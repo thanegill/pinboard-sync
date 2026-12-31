@@ -120,13 +120,13 @@ impl<'a> Destination<'a> {
         name: Option<&str>,
         token_flag: Option<&str>,
     ) -> Result<Vec<Self>> {
-        if let Some(name) = name {
-            if config.linkding.iter().any(|entry| entry.name() == name) {
-                bail!(
-                    "'{name}' is a `[[linkding]]` entry, not a Pinboard account: `backup \
+        if let Some(name) = name
+            && config.linkding.iter().any(|entry| entry.name() == name)
+        {
+            bail!(
+                "'{name}' is a `[[linkding]]` entry, not a Pinboard account: `backup \
                      linkding` backs it up"
-                );
-            }
+            );
         }
         let selected = Self::named(Self::pinboard(config), name)?;
         Self::check_token_flag(&selected, token_flag)?;

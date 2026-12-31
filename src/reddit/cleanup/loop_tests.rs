@@ -516,8 +516,8 @@ async fn a_post_is_told_by_the_shape_of_its_path() {
         run(&pinboard.cleanup_store(), Some(&reddit), &opts())
             .await
             .unwrap();
-        let title = pinboard.updated.borrow()[0].description.clone();
-        title
+
+        pinboard.updated.borrow()[0].description.clone()
     };
     assert_eq!(shaped("/r/user/comments/abc/x/").await, "Real title");
     assert_eq!(

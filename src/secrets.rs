@@ -276,10 +276,10 @@ impl SecretSpec {
         setting: SecretSetting,
     ) -> Option<ConfiguredSecret> {
         let secret = self.resolve(flag, setting);
-        if secret.is_none() {
-            if let Some(hint) = self.retired_hint(setting) {
-                warn!("no {}: {hint}", self.what);
-            }
+        if secret.is_none()
+            && let Some(hint) = self.retired_hint(setting)
+        {
+            warn!("no {}: {hint}", self.what);
         }
         secret
     }

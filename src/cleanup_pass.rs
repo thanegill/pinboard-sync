@@ -35,6 +35,8 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, Result};
+use indexmap::map::Slice;
+use indexmap::IndexMap;
 use log::{debug, error, info, warn};
 use time::OffsetDateTime;
 use url::Url;
@@ -339,15 +341,13 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         pairs,
         mut untouchable,
     } = plans;
-    let (first_appearance, mut groups) = group_by_target(&pairs);
-    let group_order = write_order(&first_appearance, &groups);
-    let residents = residents_of(store, &pairs, &group_order, &untouchable);
+    let mut groups = write_order(group_by_target(&pairs));
+    let residents = residents_of(store, &pairs, &groups, &untouchable);
     let HeldBackPlans {
         from: held_back,
         kept,
     } = HoldBacks {
         store,
-        group_order: &group_order,
         residents: &residents,
         untouchable: &mut untouchable,
         mode,
@@ -360,10 +360,10 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
     // The URLs a planned write still owns, whose old record a rewrite never deletes. After
     // the hold-backs: an emptied group owns nothing, and keeping its key would leave a
     // bookmark moving away from it at both URLs for good.
-    let targets: HashSet<&Url> = group_order
+    let targets: HashSet<&Url> = groups
         .iter()
-        .filter(|key| groups.get(*key).is_some_and(|members| !members.is_empty()))
-        .copied()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(key, _)| *key)
         .collect();
     let mut writer = GroupWriter {
         store,
@@ -373,17 +373,14 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         outcome,
     };
 
-    propagate_refusals(&group_order, &groups, &mut untouchable);
+    propagate_refusals(groups.as_slice(), &mut untouchable);
 
-    for key in &group_order {
+    let mut unwritten = groups.as_slice();
+    while let Some(((key, group), rest)) = unwritten.split_first() {
+        unwritten = rest;
         if store.has_given_up() {
             break;
         }
-        #[expect(
-            clippy::expect_used,
-            reason = "`group_order` holds each key of `groups` once"
-        )]
-        let group = groups.remove(*key).expect("key came from group_order");
         // One abandoned write per held-back plan, unless the group is refused whole.
         let held_here = held_back.get(*key).copied().unwrap_or(0);
         // Nothing left to refuse or write; refusing it would count its plans twice. This
@@ -394,20 +391,20 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         }
         // Unlike the `targets` delete-guard, this protects a URL no plan may land on.
         if let Some(reason) = untouchable.get(key) {
-            writer.skip_group(key, &group, *reason);
+            writer.skip_group(key, group, *reason);
             continue;
         }
         // Something else is still there, such as a copy whose delete failed, and a store that
         // has it moved away first would stop at it.
-        if let Some(why) = conflict_at(store, key, &group, residents.contains_key(key)) {
-            writer.refuse_group(key, &group, &why);
-            for member in &group {
+        if let Some(why) = conflict_at(store, key, group, residents.contains_key(key)) {
+            writer.refuse_group(key, group, &why);
+            for member in group {
                 let from = member.stored.url.clone();
                 untouchable
                     .entry(from)
                     .or_insert(Refusal::OccupiedByRefused);
             }
-            propagate_refusals(&group_order, &groups, &mut untouchable);
+            propagate_refusals(unwritten, &mut untouchable);
             continue;
         }
         writer.outcome.refused += held_here;
@@ -415,7 +412,7 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
         let resident = residents.get(key);
         let stranded = match (resident, &group[..]) {
             (None, [lone]) => writer.write_single(lone.stored, lone.planned).await,
-            _ => writer.write_merge(key, &group, resident).await,
+            _ => writer.write_merge(key, group, resident).await,
         };
         // A failed or refused write left its bookmarks in place, where a later group would
         // overwrite them: protect them and re-close the refusals over the groups left.
@@ -423,7 +420,7 @@ pub async fn run_pass<S: BookmarkStore + AccountState, C: CleanupPass>(
             for (url, reason) in stranded {
                 untouchable.entry(url).or_insert(reason);
             }
-            propagate_refusals(&group_order, &groups, &mut untouchable);
+            propagate_refusals(unwritten, &mut untouchable);
         }
     }
 
@@ -648,49 +645,28 @@ fn settle_spellings<S: BookmarkStore + AccountState>(store: &S, pairs: &mut [Pla
     }
 }
 
-/// The plans grouped by target URL, with the groups' first-appearance order (and snapshot
-/// order within each group).
-fn group_by_target<'p>(
-    pairs: &'p [PlannedPair<'p>],
-) -> (Vec<&'p Url>, HashMap<&'p Url, Vec<Member<'p>>>) {
-    let mut group_order: Vec<&Url> = Vec::new();
-    let mut groups: HashMap<&Url, Vec<Member<'_>>> = HashMap::new();
+/// The plans by target URL, each group in snapshot order.
+type Groups<'p> = IndexMap<&'p Url, Vec<Member<'p>>>;
+
+/// The plans grouped by target URL, the groups in first-appearance order.
+fn group_by_target<'p>(pairs: &'p [PlannedPair<'p>]) -> Groups<'p> {
+    let mut groups = Groups::new();
     for PlannedPair {
         stored,
         planned,
         cut,
     } in pairs
     {
-        let key = &planned.url;
-        groups
-            .entry(key)
-            .or_insert_with(|| {
-                group_order.push(key);
-                Vec::new()
-            })
-            .push(Member {
-                stored,
-                planned,
-                cut,
-            });
+        groups.entry(&planned.url).or_default().push(Member {
+            stored,
+            planned,
+            cut,
+        });
     }
-    (group_order, groups)
+    groups
 }
 
-/// The members of the group at `key`, which must be a key of `groups`, as every
-/// [`write_order`] key is.
-#[expect(
-    clippy::expect_used,
-    reason = "`group_order` holds only keys of `groups`"
-)]
-fn members_at<'g, 'p>(
-    groups: &'g mut HashMap<&'p Url, Vec<Member<'p>>>,
-    key: &Url,
-) -> &'g mut Vec<Member<'p>> {
-    groups.get_mut(key).expect("key came from group_order")
-}
-
-/// The groups in write order: each after the group moving its target's occupant away, so a
+/// `groups` in write order: each after the group moving its target's occupant away, so a
 /// URL is vacated before a record lands on it, and a failed move leaves its record where
 /// [`propagate_refusals`] still protects it. Otherwise first-appearance order, so a dry
 /// run's preview is deterministic.
@@ -698,14 +674,11 @@ fn members_at<'g, 'p>(
 /// A ring, such as a swap, has no safe order: one write lands on a record not yet moved,
 /// which is lost if a later write in the ring fails or is refused as too long. None is
 /// written ([`HoldBacks::refuse_rings`]).
-fn write_order<'p>(
-    first_appearance: &[&'p Url],
-    groups: &HashMap<&'p Url, Vec<Member<'p>>>,
-) -> Vec<&'p Url> {
-    let leaving_to = moves(first_appearance, groups);
-    let mut placed: HashSet<&Url> = HashSet::with_capacity(first_appearance.len());
-    let mut order = Vec::with_capacity(first_appearance.len());
-    for key in first_appearance {
+fn write_order(mut groups: Groups<'_>) -> Groups<'_> {
+    let leaving_to = moves(&groups);
+    let mut placed: HashSet<&Url> = HashSet::with_capacity(groups.len());
+    let mut order = Vec::with_capacity(groups.len());
+    for key in groups.keys() {
         let mut chain = Vec::new();
         let mut next = Some(*key);
         while let Some(url) = next {
@@ -718,16 +691,16 @@ fn write_order<'p>(
         order.extend(chain.into_iter().rev());
     }
     order
+        .into_iter()
+        .filter_map(|key| groups.swap_remove_entry(key))
+        .collect()
 }
 
 /// Where each bookmark that is to leave its URL goes, by that URL.
-fn moves<'p>(
-    group_order: &[&'p Url],
-    groups: &HashMap<&'p Url, Vec<Member<'p>>>,
-) -> HashMap<&'p Url, &'p Url> {
-    group_order
+fn moves<'p>(groups: &Groups<'p>) -> HashMap<&'p Url, &'p Url> {
+    groups
         .iter()
-        .flat_map(|key| groups[*key].iter().map(|member| (&member.stored.url, *key)))
+        .flat_map(|(key, members)| members.iter().map(|member| (&member.stored.url, *key)))
         .filter(|(from, to)| from != to)
         .collect()
 }
@@ -780,12 +753,12 @@ fn conflict_at<S: BookmarkStore + AccountState>(
 fn residents_of<'p, S: AccountState>(
     store: &S,
     pairs: &[PlannedPair<'_>],
-    group_order: &[&'p Url],
+    groups: &Groups<'p>,
     untouchable: &HashMap<Url, Refusal>,
 ) -> HashMap<&'p Url, Bookmark> {
     let planned_originals: HashSet<&Url> = pairs.iter().map(|pair| &pair.stored.url).collect();
-    group_order
-        .iter()
+    groups
+        .keys()
         .filter(|key| !untouchable.contains_key(**key) && !planned_originals.contains(*key))
         .filter_map(|key| store.resident(key).map(|resident| (*key, resident)))
         .collect()
@@ -795,7 +768,6 @@ fn residents_of<'p, S: AccountState>(
 /// refusals they mark, the preview they add to and how many plans each target lost.
 struct HoldBacks<'h, 'p, S> {
     store: &'h S,
-    group_order: &'h [&'p Url],
     residents: &'h HashMap<&'p Url, Bookmark>,
     untouchable: &'h mut HashMap<Url, Refusal>,
     mode: WriteMode,
@@ -827,7 +799,7 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// one, runs each hold-back on the groups the last left: with merging off, all that a
     /// merge would delete; then visibility, cut notes, writes that can't be sent, bookmarks
     /// a merge may not delete, and rings of moves.
-    async fn hold_back(mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) -> HeldBackPlans {
+    async fn hold_back(mut self, groups: &mut Groups<'p>) -> HeldBackPlans {
         self.lead_with_an_active_mover(groups);
         self.lead_with_a_sendable_mover(groups);
         if self.store.on_duplicate() == OnDuplicate::LeaveAlone {
@@ -848,9 +820,9 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// its bookmarks stay ([`write_order`]), as do those that would merge into one of them.
     /// [`propagate_refusals`] then keeps those further back in a chain that ends there. Last,
     /// since a plan held back breaks the ring it was in.
-    fn refuse_rings(&mut self, groups: &HashMap<&'p Url, Vec<Member<'p>>>) {
-        let moves = moves(self.group_order, groups);
-        for key in self.group_order {
+    fn refuse_rings(&mut self, groups: &Groups<'p>) {
+        let moves = moves(groups);
+        for key in groups.keys() {
             if is_in_ring(key, &moves) {
                 self.untouchable
                     .entry((*key).clone())
@@ -862,13 +834,12 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// Drop from each group all that a merge would delete, marking each one's URL occupied:
     /// every mover where a record stays, else all but the one that leads. So no group left
     /// has anything to merge.
-    fn leave_duplicates_alone(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
-        for key in self.group_order {
+    fn leave_duplicates_alone(&mut self, groups: &mut Groups<'p>) {
+        for (key, members) in &mut *groups {
             if self.untouchable.contains_key(*key) {
                 continue;
             }
             let resident = self.residents.contains_key(key);
-            let members = members_at(groups, key);
             let lead = lead_of(members, key, resident).map(|at| members.remove(at));
             let why = match lead {
                 Some(lead) if lead.stored.url != **key => {
@@ -896,14 +867,13 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// Only that bookmark drops out, not its group: blocking the record that stays would
     /// let one mismatched duplicate freeze an unrelated bookmark's cleanup for good. Before
     /// the fixpoint, since a refused mover keeps its URL occupied as a refused group does.
-    fn hold_back_visibility_mismatches(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
+    fn hold_back_visibility_mismatches(&mut self, groups: &mut Groups<'p>) {
         let residents = self.residents;
         let mut held_back: Vec<HeldBack> = Vec::new();
-        for key in self.group_order {
+        for (key, members) in &mut *groups {
             if self.untouchable.contains_key(*key) {
                 continue;
             }
-            let members = &groups[key];
             // The record that stays sets the visibility. With none (an empty target, or an
             // occupant moving away) the plans must agree with each other, or none writes: a
             // merge would pick a visibility with nothing to justify it.
@@ -918,7 +888,6 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
                     .map(|member| member.planned.public)
                     .filter(|first| members.iter().all(|m| m.planned.public == *first))
             });
-            let members = members_at(groups, key);
             let (kept, refused): (Vec<_>, Vec<_>) = agreed.map_or_else(
                 || (Vec::new(), members.clone()),
                 |public| {
@@ -980,10 +949,9 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
 
     /// Put the archived members of each group after the active ones, so an active one leads
     /// where no record stays.
-    fn lead_with_an_active_mover(&self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
-        for key in self.group_order {
-            members_at(groups, key)
-                .sort_by_key(|member| self.store.is_archived(&member.stored.url));
+    fn lead_with_an_active_mover(&self, groups: &mut Groups<'p>) {
+        for members in groups.values_mut() {
+            members.sort_by_key(|member| self.store.is_archived(&member.stored.url));
         }
     }
 
@@ -992,12 +960,9 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// stays is the one the others are merged into. Where none does, it can be any member, so
     /// one that lets every other be deleted is looked for, the leading one first; returns
     /// those that aren't the leading one. Settled last, over the members that will merge.
-    async fn hold_back_unabsorbable(
-        &mut self,
-        groups: &mut HashMap<&'p Url, Vec<Member<'p>>>,
-    ) -> HashMap<Url, Url> {
+    async fn hold_back_unabsorbable(&mut self, groups: &mut Groups<'p>) -> HashMap<Url, Url> {
         let mut kept_instead = HashMap::new();
-        for key in self.group_order {
+        for (key, members) in &mut *groups {
             // Nothing will be written either way.
             if self.store.has_given_up() {
                 break;
@@ -1005,10 +970,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
             if self.untouchable.contains_key(*key) {
                 continue;
             }
-            let stays =
-                self.residents.contains_key(key) || incumbent_of(&groups[key], key).is_some();
-            let members = groups[key].iter();
-            let movers: Vec<Member<'p>> = members.copied().collect();
+            let stays = self.residents.contains_key(key) || incumbent_of(members, key).is_some();
+            let movers = members.clone();
             let candidates = if stays {
                 vec![*key]
             } else {
@@ -1049,7 +1012,7 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
                             .or_insert(Refusal::WriteFailed);
                     }
                 }
-                members_at(groups, key).retain(|member| member.stored.url != mover);
+                members.retain(|member| member.stored.url != mover);
             }
         }
         kept_instead
@@ -1097,17 +1060,16 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// up one member at a time, so a member that adds nothing is never held back for
     /// another's sake. Before any write, so the fixpoint closes over it and the outcome is
     /// order-free.
-    fn hold_back_cut_notes(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
+    fn hold_back_cut_notes(&mut self, groups: &mut Groups<'p>) {
         let (store, residents) = (self.store, self.residents);
         if !store.cuts_notes() {
             return;
         }
-        for key in self.group_order {
+        for (key, members) in &mut *groups {
             if self.untouchable.contains_key(*key) {
                 continue;
             }
             let resident = residents.get(key);
-            let members = members_at(groups, key);
             // A lone plan with nothing stored at its target is a rewrite, which loses
             // nothing a rewrite of it alone wouldn't.
             if members.is_empty() || (resident.is_none() && members.len() == 1) {
@@ -1172,14 +1134,13 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// cleanup of the record that stays. A group whose lead can't be sent even alone, or a
     /// lone plan that can't, is emptied, counting one refused write. Settled last, once the
     /// other hold-backs have fixed what each group merges, and before the fixpoint.
-    fn hold_back_unwritable(&mut self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
+    fn hold_back_unwritable(&mut self, groups: &mut Groups<'p>) {
         let (store, residents) = (self.store, self.residents);
-        for key in self.group_order {
+        for (key, members) in &mut *groups {
             if self.untouchable.contains_key(*key) {
                 continue;
             }
             let resident = residents.get(key);
-            let members = members_at(groups, key);
             if members.is_empty() {
                 continue;
             }
@@ -1236,9 +1197,8 @@ impl<'p, S: BookmarkStore + AccountState> HoldBacks<'_, 'p, S> {
     /// so an unsendable one would otherwise take the rest down with it, and which did would
     /// depend on snapshot order; behind a sendable lead it may still join. Runs first: the
     /// hold-backs build on a lead.
-    fn lead_with_a_sendable_mover(&self, groups: &mut HashMap<&'p Url, Vec<Member<'p>>>) {
-        for key in self.group_order {
-            let members = members_at(groups, key);
+    fn lead_with_a_sendable_mover(&self, groups: &mut Groups<'p>) {
+        for (key, members) in &mut *groups {
             if self.untouchable.contains_key(*key)
                 || self.residents.contains_key(key)
                 || members.len() < 2
@@ -2172,14 +2132,13 @@ fn emit_preview(kept: &mut Vec<String>, url: &Url, lines: impl IntoIterator<Item
 /// as a refusal does. Skipping that is worse than no protection: it refuses a group whose
 /// own members are then left unprotected, one lost record for several.
 fn propagate_refusals(
-    group_order: &[&Url],
-    groups: &HashMap<&Url, Vec<Member<'_>>>,
+    groups: &Slice<&Url, Vec<Member<'_>>>,
     untouchable: &mut HashMap<Url, Refusal>,
 ) {
     loop {
-        let newly_occupied: Vec<(Url, Refusal)> = group_order
+        let newly_occupied: Vec<(Url, Refusal)> = groups
             .iter()
-            .filter_map(|key| Some((untouchable.get(*key)?, groups.get(*key)?)))
+            .filter_map(|(key, members)| Some((untouchable.get(*key)?, members)))
             .flat_map(|(reason, members)| members.iter().map(move |member| (member, *reason)))
             .filter(|(member, _)| !untouchable.contains_key(&member.stored.url))
             .map(|(member, reason)| {

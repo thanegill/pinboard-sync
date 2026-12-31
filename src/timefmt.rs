@@ -7,7 +7,12 @@ use time::{OffsetDateTime, UtcOffset};
 
 const SECS_PER_DAY: i128 = 86_400;
 
-/// An RFC 3339 timestamp, its offset and fractional seconds kept.
+/// An RFC 3339 timestamp, its offset and fractional seconds kept, or `None` for text that is
+/// none.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "whether it is a date is the question, and the failure its answer"
+)]
 pub fn parse_rfc3339(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &Rfc3339).ok()
 }
@@ -27,7 +32,12 @@ pub fn utc_whole_seconds(dt: OffsetDateTime) -> Option<OffsetDateTime> {
         .map(OffsetDateTime::truncate_to_second)
 }
 
-/// `dt` as RFC 3339, offset and fractional seconds kept (for Pinboard, [`to_pinboard_dt`]).
+/// `dt` as RFC 3339, offset and fractional seconds kept (for Pinboard, [`to_pinboard_dt`]), or
+/// `None` for one it has no form for, such as a year before 0.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it fails only for a date that RFC 3339 can't write, which `None` says"
+)]
 pub fn to_rfc3339(dt: OffsetDateTime) -> Option<String> {
     dt.format(&Rfc3339).ok()
 }
@@ -38,6 +48,10 @@ pub fn to_pinboard_dt(dt: OffsetDateTime) -> Option<String> {
 }
 
 /// An [`OffsetDateTime`] from epoch seconds, or `None` out of range.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it fails only out of range, which `None` says"
+)]
 pub fn from_unix(secs: i64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(secs).ok()
 }

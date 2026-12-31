@@ -13,6 +13,10 @@ pub fn host_matches(host: &str, domain: &str) -> bool {
 }
 
 /// The URL that `text` is, or `None` when it is something else: for text that needn't be one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "whether it is a URL is the question, and the failure its answer"
+)]
 pub fn as_url(text: &str) -> Option<Url> {
     Url::parse(text).ok()
 }

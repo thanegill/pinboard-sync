@@ -79,6 +79,10 @@ pub fn ok_or_warn<T, E>(result: Result<T, E>, warn: impl FnOnce(E)) -> Option<T>
 }
 
 /// The text to log for `record`: its message, after the labels of what it is about.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "outside the scope there is no label to give"
+)]
 pub fn line(record: &log::Record) -> String {
     let prefix = |label: &'static LocalKey<String>| {
         label

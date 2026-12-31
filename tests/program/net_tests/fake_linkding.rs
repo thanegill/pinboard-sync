@@ -93,10 +93,10 @@ impl Held {
             self.writes.push(format!("{method} {path}"));
         }
         let below = path.strip_prefix(BOOKMARKS).unwrap();
-        let of_id = below.split('/').next().and_then(|id| id.parse().ok());
+        let of_id = below.split('/').next().map(str::parse::<u64>);
         let at = self.bookmarks.iter().position(|held| {
             let id = held["id"].as_u64();
-            id.is_some() && id == of_id
+            id.is_some() && id.map(Ok) == of_id
         });
         match (method, below, at) {
             ("OPTIONS", ..) => ResponseTemplate::new(405),

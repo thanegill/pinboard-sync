@@ -185,6 +185,11 @@ impl CleanupPass for GitHubCleanupPass<'_> {
         }))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`plan` was answered before this is asked, and its answer kept, so nothing fails; \
+                  `None` would leave the note as it is"
+    )]
     async fn own_note(&self, bookmark: &Bookmark) -> Option<String> {
         let root = repo_root(&bookmark.url)?;
         let info = self.client.repo(&root.owner, &root.name).await.ok()??;

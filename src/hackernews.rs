@@ -347,6 +347,10 @@ impl HackerNewsItemId {
 
     /// The id of a `news.ycombinator.com/item?id=<n>` URL, that host exactly, or `None` for
     /// any other.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "whether the URL is an item's is the question, and the failure its answer"
+    )]
     pub fn of_page(url: &Url) -> Option<Self> {
         if url.host_str() != Some("news.ycombinator.com")
             || !url.path().trim_start_matches('/').starts_with("item")

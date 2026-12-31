@@ -274,6 +274,10 @@ fn rate_limit_message(
         ));
     }
     if header("x-ratelimit-remaining") == Some("0") {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the time only adds to the message, which does without one that can't be read"
+        )]
         let reset = header("x-ratelimit-reset")
             .and_then(|value| value.parse::<i64>().ok())
             .and_then(crate::timefmt::from_unix)

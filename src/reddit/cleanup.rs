@@ -502,7 +502,12 @@ fn to_reddit_domain(url: &Url, domain: &str) -> Option<Url> {
     with_host(url, domain)
 }
 
-/// `url` over https on `host`, or `None` when it is already there.
+/// `url` over https on `host`, or `None` when it is already there or can't be: one of another
+/// scheme than http(s).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a URL that can't be on `host` stays as it is, as one already there does"
+)]
 fn with_host(url: &Url, host: &str) -> Option<Url> {
     if url.scheme() == "https" && url.host_str() == Some(host) {
         return None;

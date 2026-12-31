@@ -5,6 +5,8 @@ allow-panic-in-tests = true
 # Names of things, not code identifiers, in prose.
 doc-valid-idents = ["HackerNews", "YouTube", "ClientHello", ".."]
 disallowed-methods = [
+  { path = "core::result::Result::ok", reason = "it hides why something failed: use `?`, match the one error that is fine, or `log_context::ok_or_warn` where the run must go on" },
+  { path = "core::result::Result::unwrap_or_default", reason = "a failure is not an empty value: use `?`, or match the one error that is fine" },
   { path = "std::io::stdout", reason = "write command output through `stdout.rs`, which carries on after a closed pipe" },
   { path = "std::io::stderr", reason = "write messages through `log`" },
   { path = "clap::Parser::parse", reason = "parse through `cli::parse_with`, which refuses a flag given at two levels and adds up `-v`" },

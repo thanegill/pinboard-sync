@@ -380,6 +380,11 @@ pub async fn recording_waits<T>(fut: impl Future<Output = T>) -> (T, Vec<Duratio
 }
 
 /// The text of the header `name`, or `None` when it is absent or not plain ASCII.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "each header read here only refines what the status says, and one that isn't text \
+              says no more than one that isn't there"
+)]
 pub fn header_text(
     headers: &reqwest::header::HeaderMap,
     name: impl reqwest::header::AsHeaderName,

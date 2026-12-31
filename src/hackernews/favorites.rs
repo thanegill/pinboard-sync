@@ -52,6 +52,13 @@ impl FavoritesStream {
     }
 }
 
+/// The "More" link of a favorites page.
+struct MoreLink<'a> {
+    href: &'a str,
+    stream: &'a str,
+    page: usize,
+}
+
 /// What [`HackerNewsClient::collect_ids`] read from one stream.
 pub(super) struct FavoriteIds {
     /// The favorited item IDs, newest first.
@@ -73,13 +80,14 @@ impl HackerNewsClient {
         let stream = favorites.name();
         let mut out = Vec::new();
         let mut drafts = HashMap::new();
-        let mut next = Some(format!(
+        let first = format!(
             "{}/favorites?id={}{}",
             self.base,
             self.username,
             favorites.query_suffix()
-        ));
-        let mut visited = HashSet::new();
+        );
+        let mut visited = HashSet::from([first.clone()]);
+        let mut next = Some(first);
         let mut page = 0usize;
         while let Some(url) = next.take() {
             page += 1;
@@ -92,14 +100,6 @@ impl HackerNewsClient {
                 sink.mark_truncated(format!(
                     "{stream} stopped at the {MAX_FAVORITES_PAGES}-page cap"
                 ));
-                break;
-            }
-            if !visited.insert(url.clone()) {
-                warn!(
-                    "{stream} for '{}': 'More' link looped back to {url}; stopping",
-                    self.username
-                );
-                sink.mark_truncated(format!("{stream} looped back to an earlier page"));
                 break;
             }
             if page > 1 {
@@ -159,14 +159,50 @@ impl HackerNewsClient {
             let Some(href) = more else {
                 break;
             };
-            next = self.resolve(&href, stream);
-            if next.is_none() {
-                sink.mark_truncated(format!(
-                    "{stream} stopped at page {page}, whose 'More' link can't be followed"
-                ));
-            }
+            let link = MoreLink {
+                href: &href,
+                stream,
+                page,
+            };
+            next = self.next_page(&link, &mut visited, sink)?;
         }
         Ok(FavoriteIds { ids: out, drafts })
+    }
+
+    /// The page that `link` leads to, which `visited` then holds. A link that can't be
+    /// followed, or leads back to a page already read, ends a backup's walk as incomplete. It
+    /// is an error for `sync`, which would save the pages so far and then stop at the first
+    /// one as caught up.
+    fn next_page(
+        &self,
+        link: &MoreLink<'_>,
+        visited: &mut HashSet<String>,
+        sink: &mut RawSink,
+    ) -> Result<Option<String>, SourceError> {
+        let MoreLink { href, stream, page } = *link;
+        let problem = match self.resolve(href, stream) {
+            Some(url) if visited.insert(url.clone()) => return Ok(Some(url)),
+            Some(url) => {
+                warn!(
+                    "{stream} for '{}': the 'More' link of page {page} leads back to {url}",
+                    self.username
+                );
+                "leads back to a page already read"
+            }
+            None => "can't be followed",
+        };
+        if !sink.is_collecting() {
+            return Err(anyhow::anyhow!(
+                "{stream} for '{}': the 'More' link of page {page} {problem}, so the rest can't \
+                 be read",
+                self.username
+            )
+            .into());
+        }
+        sink.mark_truncated(format!(
+            "{stream} stopped at page {page}, whose 'More' link {problem}"
+        ));
+        Ok(None)
     }
 
     /// The drafts the items of a page of `ids` make, and whether that page [is caught

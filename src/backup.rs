@@ -82,6 +82,11 @@ impl RawSink {
         }
     }
 
+    /// Whether this is a backup's read, which can set aside a partial one.
+    pub const fn is_collecting(&self) -> bool {
+        self.enabled
+    }
+
     pub fn push(&mut self, stream: &'static str, kind: RawKind, body: &str) {
         if self.enabled {
             self.pages.push(RawPage {

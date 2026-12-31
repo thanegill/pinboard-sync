@@ -1049,11 +1049,11 @@ async fn an_algolia_answer_without_hits_is_an_error() {
 }
 
 /// A favorites walk that ends anywhere but at a last page didn't read them all, so a backup
-/// counts it as incomplete.
+/// counts it as incomplete. `sync` would never come back for the rest, so it fails.
 #[tokio::test]
-async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
+async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete_and_a_sync_fail() {
     for (more, reason) in [
-        ("favorites?id=psophis", "looped back to an earlier page"),
+        ("favorites?id=psophis", "leads back to a page already read"),
         ("https://elsewhere.example/favorites", "can't be followed"),
         ("https://[/favorites", "can't be followed"),
     ] {
@@ -1061,7 +1061,6 @@ async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
         Mock::given(query_param_is_missing("comments"))
             .and(path("/favorites"))
             .respond_with(favorites_page(&[1], Some(more)))
-            .expect(1)
             .mount(&hn)
             .await;
         Mock::given(query_param("comments", "t"))
@@ -1077,6 +1076,15 @@ async fn a_more_link_that_leads_nowhere_new_makes_a_backup_incomplete() {
             .await;
         let client = hackernews_client(hn.uri(), algolia.uri());
 
+        for read in [
+            with_warnings(client.fetch()).await.0,
+            with_warnings(client.fetch_incremental(&HashSet::new()))
+                .await
+                .0,
+        ] {
+            let error = read.unwrap_err().to_string();
+            assert!(error.contains(reason), "{more}: {error}");
+        }
         let (dump, warnings) = with_warnings(client.dump()).await;
 
         let truncated = dump.unwrap().truncated;

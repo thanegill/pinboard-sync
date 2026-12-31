@@ -154,8 +154,7 @@ async fn info_maps_a_login_redirect_to_reauth_without_following_it() {
 }
 
 #[tokio::test]
-async fn fetch_saved_terminates_when_after_cursor_loops() {
-    // A listing returning the same `after` with a non-empty page must not loop forever.
+async fn an_after_cursor_that_leads_back_fails_a_sync_and_makes_a_backup_incomplete() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/user/psophis/saved.json"))
@@ -170,15 +169,20 @@ async fn fetch_saved_terminates_when_after_cursor_loops() {
         .await;
 
     let client = reddit_client(&server);
-    let (entries, waits) = crate::http::recording_waits(client.fetch_saved()).await;
-    assert_eq!(entries.unwrap().len(), 2);
+    let (full, waits) = crate::http::recording_waits(client.fetch()).await;
     assert_eq!(waits, [REQUEST_PAUSE]);
+    let unsynced = HashSet::new();
+    let (incremental, _) = crate::http::recording_waits(client.fetch_incremental(&unsynced)).await;
+    for read in [full, incremental] {
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("leads back to t3_loop"), "{error}");
+    }
 
     let dump = crate::http::recording_waits(client.dump()).await.0.unwrap();
     assert!(
         dump.truncated
             .as_ref()
-            .is_some_and(|why| why.contains("looped back to t3_loop")),
+            .is_some_and(|why| why.contains("leads back to t3_loop")),
         "{:?}",
         dump.truncated
     );

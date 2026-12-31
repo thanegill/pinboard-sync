@@ -138,7 +138,7 @@ impl RedditSession {
 
     /// Follow `username`'s saved listing's `after` cursor, handing each page's entries to
     /// `on_page`, until the listing ends, `on_page` breaks (caught up), the cursor loops
-    /// back, or [`MAX_SAVED_PAGES`] is reached.
+    /// back ([`RawSink::end_early`]), or [`MAX_SAVED_PAGES`] is reached.
     async fn walk_saved(
         &self,
         username: &str,
@@ -191,11 +191,10 @@ impl RedditSession {
             match listing.data.after {
                 Some(a) => {
                     if !visited.insert(a.clone()) {
-                        warn!(
-                            "saved listing for '{username}': 'after' cursor looped back to \
-                             {a}; stopping"
-                        );
-                        sink.mark_truncated(format!("saved listing looped back to {a}"));
+                        sink.end_early(format!(
+                            "saved listing for '{username}': the 'after' cursor leads back to \
+                             {a}, so the rest can't be read"
+                        ))?;
                         break;
                     }
                     after = Some(a);

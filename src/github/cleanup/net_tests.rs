@@ -423,6 +423,48 @@ async fn assert_star_stays(html_url: &str) {
     assert!(pinboard.deleted.borrow().is_empty(), "{html_url}");
 }
 
+/// What comes after the loop would else pass for no longer starred.
+#[tokio::test]
+async fn cleanup_changes_nothing_by_a_listing_that_leads_back() {
+    for listing in ["/user/starred", "/gists/starred"] {
+        let server = MockServer::start().await;
+        let next = format!("<{}{listing}?page=1>; rel=\"next\"", server.uri());
+        Mock::given(path(listing))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("link", next.as_str())
+                    .set_body_json(json!([])),
+            )
+            .expect(1..)
+            .mount(&server)
+            .await;
+        let pinboard = FakePinboard {
+            all: vec![Bookmark {
+                tags: tag_list(&["github-star", "github-gist"]),
+                ..stored_at(&gist_url(None))
+            }],
+            ..Default::default()
+        };
+        let dates = DateOpts {
+            use_post_date: listing == "/user/starred",
+            ..NO_DATING
+        };
+
+        let result = run(
+            &pinboard.cleanup_store(),
+            &github_client(&server),
+            dates,
+            &[],
+        )
+        .await;
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("leads back to page 1"), "{error}");
+        assert!(pinboard.updated.borrow().is_empty(), "{listing}");
+        assert!(pinboard.deleted.borrow().is_empty(), "{listing}");
+    }
+}
+
 #[tokio::test]
 async fn cleanup_leaves_an_hn_story_of_a_repo_as_hn_wrote_it() {
     // `sync hackernews` bookmarks a Show HN at the repo it links. That bookmark is HN's:

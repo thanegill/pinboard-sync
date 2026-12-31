@@ -174,9 +174,8 @@ impl HackerNewsClient {
     }
 
     /// The page that `link` leads to, which `visited` then holds. A link that can't be
-    /// followed, or leads back to a page already read, ends a backup's walk as incomplete. It
-    /// is an error for `sync`, which would save the pages so far and then stop at the first
-    /// one as caught up.
+    /// followed, or leads back to a page already read, [ends the walk
+    /// early](RawSink::end_early).
     fn next_page(
         &self,
         link: &MoreLink<'_>,
@@ -195,17 +194,10 @@ impl HackerNewsClient {
             }
             None => "can't be followed",
         };
-        if !sink.is_collecting() {
-            return Err(anyhow::anyhow!(
-                "{stream} for '{}': the 'More' link of page {page} {problem}, so the rest can't \
-                 be read",
-                self.username
-            )
-            .into());
-        }
-        sink.mark_truncated(format!(
-            "{stream} stopped at page {page}, whose 'More' link {problem}"
-        ));
+        sink.end_early(format!(
+            "{stream} for '{}': the 'More' link of page {page} {problem}, so the rest can't be read",
+            self.username
+        ))?;
         Ok(None)
     }
 

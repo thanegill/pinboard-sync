@@ -666,8 +666,9 @@ impl GitHubClient {
                 break;
             }
             if !visited.insert(page) {
-                warn!("{label}: 'next' link looped back to page {page}; stopping");
-                sink.mark_truncated(format!("{label} looped back to page {page}"));
+                sink.end_early(format!(
+                    "{label}: a 'next' link leads back to page {page}, so the rest can't be read"
+                ))?;
                 break;
             }
             let resp = self

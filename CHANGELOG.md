@@ -206,8 +206,8 @@ with no credential.
   its bookmark alone. It could write that address into the note.
 - `sync` and `cleanup` warn of a date of a star or gist, and of a Hacker News item, that they
   can't read. They went on without it with nothing said.
-- `sync hackernews` fails, and writes nothing, when a favorites page's "More" link can't be
-  followed or leads back to a page already read. It saved the pages so far, and later runs
+- `sync`, `cleanup` and `doctor` fail when a source's pages lead back to one already read, or
+  a Hacker News "More" link can't be followed. `sync` saved the pages so far, and later runs
   never came back for the rest.
 
 ## [0.7.0] - 2026-11-11

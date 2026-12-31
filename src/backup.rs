@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use log::warn;
 use serde::Serialize;
 use serde_json::Value;
@@ -83,11 +83,6 @@ impl RawSink {
         }
     }
 
-    /// Whether this is a backup's read, which can set aside a partial one.
-    pub const fn is_collecting(&self) -> bool {
-        self.enabled
-    }
-
     pub fn push(&mut self, stream: &'static str, kind: RawKind, body: &str) {
         if self.enabled {
             self.pages.push(RawPage {
@@ -104,6 +99,17 @@ impl RawSink {
         if self.enabled && self.truncated.is_none() {
             self.truncated = Some(reason.into());
         }
+    }
+
+    /// End a listing whose rest can't be read, for `reason`: a backup's counts as incomplete,
+    /// and any other is an error. `sync` would save the pages so far, and later runs would
+    /// stop at the first of them as caught up.
+    pub fn end_early(&mut self, reason: String) -> Result<(), SourceError> {
+        if !self.enabled {
+            return Err(anyhow!(reason).into());
+        }
+        self.mark_truncated(reason);
+        Ok(())
     }
 
     /// The dump of what this sink captured, with `records` as its normalized half.

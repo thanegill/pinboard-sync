@@ -18,11 +18,11 @@ use serde::Deserialize;
 use crate::backup::{BackupDump, BackupSource, RawSink};
 use crate::bookmark::Bookmark;
 use crate::htmltext::{blockquote, html_to_markdown, html_to_plain};
-use crate::http::{client_builder, RetryingClient, DEFAULT_BACKOFF};
+use crate::http::{DEFAULT_BACKOFF, RetryingClient, client_builder};
 use crate::keys::{HackerNewsKeys, RedditKeys};
 use crate::source::{BookmarkDraft, DedupKey, Source, SourceError, UrlKey};
 use crate::tags::Tags;
-use favorites::{FavoritesStream, FAVORITES_PAGE_PAUSE};
+use favorites::{FAVORITES_PAGE_PAUSE, FavoritesStream};
 use url::Url;
 
 /// HN blocks some default User-Agents on the HTML pages, so present a browser one.

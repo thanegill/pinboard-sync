@@ -7,8 +7,8 @@ use super::*;
 use crate::pinboard::TRUNCATION_MARKER;
 use crate::source::Halt;
 use crate::test_support::{
-    capturing_logs, listing_entry, stored_at, strings, tag_list, warnings, FakePinboard,
-    FakeReddit, NO_DATING,
+    FakePinboard, FakeReddit, NO_DATING, capturing_logs, listing_entry, stored_at, strings,
+    tag_list, warnings,
 };
 use serde_json::json;
 

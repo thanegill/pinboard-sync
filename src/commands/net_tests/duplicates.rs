@@ -3,13 +3,13 @@
 
 use serde_json::json;
 
-use super::notes::{pass_for, sources, Thread, GIST, ITEM, POST, REPO};
+use super::notes::{GIST, ITEM, POST, REPO, Thread, pass_for, sources};
 use super::*;
 use crate::config::{Config, HackerNewsAccount, RedditAccount};
 use crate::github::GitHubConfig;
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
 use crate::jobs::SourceClient;
-use crate::linkding::fake::{held, Fake};
+use crate::linkding::fake::{Fake, held};
 use crate::reddit::RedditClient;
 use crate::test_support::complaints;
 

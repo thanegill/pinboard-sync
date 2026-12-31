@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use log::{debug, info};
 use url::Url;
 
@@ -15,7 +15,7 @@ use crate::bookmark::{
     TooLongToSend, UpdateOutcome, WriteOutcome,
 };
 use crate::config::{
-    account_label, Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults,
+    Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults, account_label,
 };
 use crate::linkding::LinkdingClient;
 use crate::log_context;
@@ -194,7 +194,7 @@ impl<'a> Destination<'a> {
             Err(e) => {
                 return Ok(Some(format!(
                     "can't tell whether --pinboard-token is for this entry's user: {e:#}"
-                )))
+                )));
             }
         };
         let (Some(User::Pinboard { name: own }), Some((given, _))) =
@@ -888,9 +888,9 @@ mod tests {
     #[tokio::test]
     async fn a_merge_on_pinboard_goes_by_its_own_rules() {
         use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
-        use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+        use crate::cleanup_pass::{CleanupPass, Plan, run_pass};
         use crate::source::SourceError;
-        use crate::test_support::{stored_at, NO_DATING};
+        use crate::test_support::{NO_DATING, stored_at};
 
         struct ToOneUrl;
         impl CleanupPass for ToOneUrl {
@@ -1043,7 +1043,7 @@ mod net_tests {
     /// opens it too. A backup only reads, so any version will do.
     #[tokio::test]
     async fn a_linkding_that_ignores_dates_is_never_opened_for_writing() {
-        use crate::linkding::fake::{held, Fake, Held};
+        use crate::linkding::fake::{Fake, Held, held};
         use crate::test_support::{capturing_logs, capturing_stdout, warnings};
 
         const TOO_OLD: &str = "doesn't store the date it is given; update it to 1.45.0 or newer";

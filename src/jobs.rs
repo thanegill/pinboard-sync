@@ -6,7 +6,7 @@ pub mod backup_jobs;
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use log::error;
 use url::Url;
 
@@ -18,10 +18,10 @@ use crate::destination::OpenDestination;
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::hackernews::{HackerNewsClient, HackerNewsConfig};
 use crate::log_context::{expect_source, naming_source, naming_source_sync};
-use crate::reddit::model::RedditConfig;
 use crate::reddit::RedditClient;
-use crate::secrets::{require_github_token, resolve_reddit_cookie, SecretRung, SecretSpec};
-use crate::settings::{resolve_hook, SourceTiers};
+use crate::reddit::model::RedditConfig;
+use crate::secrets::{SecretRung, SecretSpec, require_github_token, resolve_reddit_cookie};
+use crate::settings::{SourceTiers, resolve_hook};
 use crate::source::{BookmarkDraft, DedupKey, Source, SourceError, UrlKey};
 
 /// A target an `--all` run couldn't build, and why: counted as failed while the rest run.

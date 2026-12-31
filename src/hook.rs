@@ -131,7 +131,7 @@ pub fn cleanup_hook<A: SourceAccount>(account: Option<&A>, config: &Config) -> O
 mod tests {
     use super::*;
     use crate::config::{HackerNewsAccount, RedditAccount};
-    use crate::jobs::{build_job, SyncOverrides};
+    use crate::jobs::{SyncOverrides, build_job};
     use crate::secrets::FakeSecretEnv;
     use crate::test_support::scratch_dir;
     use anyhow::anyhow;

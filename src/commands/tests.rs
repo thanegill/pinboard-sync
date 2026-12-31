@@ -381,14 +381,16 @@ fn backup_accepts_out_before_or_after_the_target() {
     }
 
     // Backing up a source never contacts Pinboard, so it takes no token.
-    assert!(crate::test_support::parse_cli([
-        "saved-bookmark-sync",
-        "backup",
-        "reddit",
-        "--pinboard-token",
-        "x"
-    ])
-    .is_err());
+    assert!(
+        crate::test_support::parse_cli([
+            "saved-bookmark-sync",
+            "backup",
+            "reddit",
+            "--pinboard-token",
+            "x"
+        ])
+        .is_err()
+    );
     // Pinboard is a target, not a positional path.
     assert!(matches!(
         parse_backup(&["pinboard"]).target,
@@ -1036,7 +1038,7 @@ fn sync_source_flags_reach_the_overrides() {
 
 mod net_tests {
     use super::*;
-    use crate::test_support::{stored_at, tag_list, FakePinboard, NO_DATING};
+    use crate::test_support::{FakePinboard, NO_DATING, stored_at, tag_list};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

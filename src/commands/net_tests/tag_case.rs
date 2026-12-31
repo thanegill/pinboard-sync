@@ -3,9 +3,9 @@
 
 use serde_json::json;
 
-use super::notes::{pass_for, sources, Thread, COMMENT, GIST, POST, REPO};
+use super::notes::{COMMENT, GIST, POST, REPO, Thread, pass_for, sources};
 use super::*;
-use crate::linkding::fake::{held, with, Fake};
+use crate::linkding::fake::{Fake, held, with};
 use crate::test_support::tag_list;
 
 const ARTICLE: &str = "https://example.com/x";

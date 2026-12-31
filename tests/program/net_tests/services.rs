@@ -1,9 +1,9 @@
 //! Every command, for every source, from the services to Pinboard and linkding and back.
 //! At the highest log level, so that no secret is in any line there is.
 
-use super::fake_linkding::{bookmark, FakeLinkding};
+use super::fake_linkding::{FakeLinkding, bookmark};
 use super::fake_services::FakeServices;
-use crate::support::{Finished, Scratch, SECRET};
+use crate::support::{Finished, SECRET, Scratch};
 
 struct SourceCase {
     name: &'static str,

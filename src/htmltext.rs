@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use html5ever::tendril::TendrilSink;
-use html5ever::{local_name, ns, ParseOpts, QualName};
+use html5ever::{ParseOpts, QualName, local_name, ns};
 use markup5ever_rcdom::{NodeData, RcDom};
 
 /// A source title as plain text: entities decoded, whitespace collapsed. HN titles are

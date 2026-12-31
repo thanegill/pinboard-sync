@@ -6,7 +6,7 @@
 use super::*;
 use crate::bookmark::Bookmark;
 use crate::test_support::{
-    cleanup_writes_nothing, strings, synced_account, titles, ROUND_TRIP_DATINGS,
+    ROUND_TRIP_DATINGS, cleanup_writes_nothing, strings, synced_account, titles,
 };
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
@@ -602,8 +602,8 @@ async fn saved_listing_error_quotes_a_capped_one_line_excerpt() {
 
 #[tokio::test]
 async fn cleanup_looks_up_comments_by_their_own_fullname_in_the_post_batch() {
-    use crate::reddit::cleanup::{run, RedditCleanupOpts};
-    use crate::test_support::{stored_at, FakePinboard, NO_DATING};
+    use crate::reddit::cleanup::{RedditCleanupOpts, run};
+    use crate::test_support::{FakePinboard, NO_DATING, stored_at};
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -976,7 +976,7 @@ const FALLBACK_COOKIE: &str = "reddit_session=FALLBACK-SECRET";
 
 #[tokio::test]
 async fn a_blocked_api_info_falls_back_to_the_saved_listing() {
-    use crate::test_support::{capturing_logs, listing_entry, warnings, FakePinboard};
+    use crate::test_support::{FakePinboard, capturing_logs, listing_entry, warnings};
 
     let server = MockServer::start().await;
     mount_info_block(&server, 1).await;
@@ -1049,7 +1049,7 @@ async fn a_blocked_api_info_falls_back_to_the_saved_listing() {
 
 #[tokio::test]
 async fn a_dry_run_previews_the_fallback_and_writes_nothing() {
-    use crate::test_support::{capturing_stdout, FakePinboard};
+    use crate::test_support::{FakePinboard, capturing_stdout};
 
     let server = MockServer::start().await;
     mount_info_block(&server, 1).await;
@@ -1080,7 +1080,7 @@ async fn a_dry_run_previews_the_fallback_and_writes_nothing() {
 
 #[tokio::test]
 async fn a_blocked_saved_listing_still_fails_the_pass() {
-    use crate::test_support::{capturing_logs, warnings, FakePinboard};
+    use crate::test_support::{FakePinboard, capturing_logs, warnings};
 
     let server = MockServer::start().await;
     mount_info_block(&server, 1).await;
@@ -1123,7 +1123,7 @@ async fn a_blocked_saved_listing_still_fails_the_pass() {
 
 #[tokio::test]
 async fn a_block_on_a_later_batch_keeps_the_answers_before_it() {
-    use crate::test_support::{capturing_logs, stored_at, warnings, FakePinboard};
+    use crate::test_support::{FakePinboard, capturing_logs, stored_at, warnings};
 
     let id = |n: usize| format!("p{n:03}");
     let post = |n: usize, title: &str| {

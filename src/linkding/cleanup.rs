@@ -16,21 +16,21 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use log::{debug, warn};
 use reqwest::header::AUTHORIZATION;
 use reqwest::{Method, StatusCode};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 use tokio::time::Instant;
 use url::Url;
 
 use super::{
-    clash_key, fitted_title, id_of, latest_change_among, merge_key, page_query, Access, ClashKey,
-    LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, MAX_TAG_CHARS, RETRY_DELAY,
-    WHOLE_LISTING,
+    ATTEMPTS, Access, ClashKey, LinkdingBookmark, LinkdingClient, Listing, MAX_TAG_CHARS, Page,
+    RETRY_DELAY, WHOLE_LISTING, clash_key, fitted_title, id_of, latest_change_among, merge_key,
+    page_query,
 };
 use crate::bookmark::{Absorption, Bookmark, WriteOutcome, Written};
 use crate::config::{NoteField, QuoteStyle};
@@ -39,7 +39,7 @@ use crate::hackernews::HN_LINK;
 use crate::htmltext::{has_one_quote_apart, markdown_quote_to_html, quotes_to_markdown};
 use crate::http::{answered_a_retry, redact};
 use crate::reddit::model::THREAD;
-use crate::tags::{folded, Tags};
+use crate::tags::{Tags, folded};
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 /// A stored bookmark as this run last read or wrote it.
@@ -1132,7 +1132,7 @@ impl LinkdingClient {
                 None if matches!(write, Write::Delete { .. }) => break Ok(None),
                 Some(now) if now.is_as(known) => {}
                 Some(now) if unanswered.is_some() && write.made(&known.stored, &now.stored) => {
-                    break Ok(Some(now))
+                    break Ok(Some(now));
                 }
                 now => break Err(differs(known, now.as_ref()).after(unanswered)),
             }
@@ -1180,7 +1180,7 @@ impl LinkdingClient {
             (StatusCode::NOT_FOUND, Write::Patch { .. }) => {
                 return Err(Attempt::Settled(Stopped::Declined(
                     "it was deleted on linkding since this run read it".into(),
-                )))
+                )));
             }
             _ if status.is_success() && matches!(write, Write::Delete { .. }) => return Ok(None),
             _ => {}

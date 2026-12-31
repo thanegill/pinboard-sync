@@ -3,11 +3,11 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::bookmark::AccountState;
-use crate::cleanup_pass::{self, run_pass, Plan};
+use crate::cleanup_pass::{self, Plan, run_pass};
 use crate::test_support::{capturing_logs, url};
 
 fn row(href: &str, note: &str) -> Value {

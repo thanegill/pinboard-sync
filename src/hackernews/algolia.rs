@@ -9,7 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{HackerNewsItem, HackerNewsItemId, HackerNewsItemKind, NotHnItemId};
-use crate::backup::{RawKind, RawSink, PRIMARY_STREAM};
+use crate::backup::{PRIMARY_STREAM, RawKind, RawSink};
 use crate::http::RetryingClient;
 use crate::keys::HackerNewsKeys;
 use crate::log_context::ok_or_warn;

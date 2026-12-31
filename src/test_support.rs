@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Once;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde_json::Value;
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -19,11 +19,11 @@ use crate::bookmark::{
 };
 use crate::config::SyncLimit;
 use crate::keys::RedditKeys;
-use crate::pinboard::{PinboardBookmark, PinboardClient, PINBOARD_URL_LIMIT};
+use crate::pinboard::{PINBOARD_URL_LIMIT, PinboardBookmark, PinboardClient};
 use crate::reddit::model::{RedditConfig, RedditListingEntry};
 use crate::reddit::{InfoAnswer, PostInfo};
 use crate::source::{BookmarkDraft, DedupKey, Halt, Source, SourceError, UrlKey};
-use crate::sync::{prepare_new_drafts, write_drafts, JobSettings};
+use crate::sync::{JobSettings, prepare_new_drafts, write_drafts};
 use crate::tags::Tags;
 use crate::timefmt::DateOpts;
 

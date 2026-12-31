@@ -8,15 +8,15 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::str::FromStr;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use clap::ValueEnum;
 use serde::Deserialize;
 
 use crate::destination::Destination;
-use crate::github::gists::{GistConfig, GistPostDate};
 use crate::github::GitHubConfig;
+use crate::github::gists::{GistConfig, GistPostDate};
 use crate::hackernews::HackerNewsConfig;
-use crate::import::mapping::{check_new_tag, ImportSettings, Mapping};
+use crate::import::mapping::{ImportSettings, Mapping, check_new_tag};
 use crate::reddit::model::{MediaType, RedditConfig};
 use crate::secrets::{SecretSetting, SecretSpec};
 use crate::settings::SourceTiers;

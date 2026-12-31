@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::linkding::fake::{held, with, Fake};
+use crate::linkding::fake::{Fake, held, with};
 use crate::sync::write_drafts;
 use crate::tags::Tags;
 use crate::test_support::{capturing_logs, listing_entry, tag_list, warnings};

@@ -4,8 +4,8 @@ use super::*;
 use crate::backup::RawKind;
 use crate::source::Halt;
 use crate::test_support::{
-    assert_cleanup_changes_nothing, capturing_logs, strings, synced_account, warnings,
-    ROUND_TRIP_DATINGS,
+    ROUND_TRIP_DATINGS, assert_cleanup_changes_nothing, capturing_logs, strings, synced_account,
+    warnings,
 };
 use serde_json::json;
 use std::future::Future;
@@ -477,8 +477,8 @@ async fn a_second_favorites_429_stops_the_fetch() {
 
 #[tokio::test]
 async fn collect_ids_stops_at_the_page_cap() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use wiremock::{Request, Respond};
 
     // Every page advertises a fresh "More" link, so only the page cap can stop
@@ -696,7 +696,7 @@ async fn algolia_url_search_error_quotes_a_capped_one_line_excerpt() {
 #[tokio::test]
 async fn a_story_linking_github_is_not_re_added_after_cleanup_github_canonicalizes_it() {
     use crate::github::{GitHubClient, GitHubConfig};
-    use crate::test_support::{replay, FakePinboard, NO_DATING};
+    use crate::test_support::{FakePinboard, NO_DATING, replay};
 
     let github = MockServer::start().await;
     Mock::given(method("GET"))
@@ -819,7 +819,7 @@ fn round_trip_configs() -> [HackerNewsConfig; 2] {
 
 #[tokio::test]
 async fn cleanup_leaves_what_sync_wrote_as_it_is() {
-    use super::cleanup::{run, HackerNewsCleanupOpts};
+    use super::cleanup::{HackerNewsCleanupOpts, run};
 
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let favorites = round_trip_favorites(now - 2 * 86_400, 1_600_000_000);
@@ -874,8 +874,8 @@ async fn cleanup_leaves_what_sync_wrote_as_it_is() {
 /// lookup 404, as GitHub does for a page that is no repo's.
 #[tokio::test]
 async fn stories_linking_github_pages_are_each_saved_and_not_re_added_after_cleanup_github() {
-    use crate::github::{cleanup, GitHubClient, GitHubConfig};
-    use crate::test_support::{replay, FakePinboard, NO_DATING};
+    use crate::github::{GitHubClient, GitHubConfig, cleanup};
+    use crate::test_support::{FakePinboard, NO_DATING, replay};
 
     let server = MockServer::start().await;
     let github = GitHubClient::with_base_url("tok".into(), GitHubConfig::default(), server.uri());
@@ -1014,9 +1014,11 @@ async fn a_backup_with_no_favorite_from_algolia_fails_and_replaces_no_good_one()
     assert_fails(back_up(json!([]), &first).await);
     assert_eq!(read(&first, "normalized"), "[]");
     let scraped = first.join("raw/hackernews-psophis-favorites.html");
-    assert!(std::fs::read_to_string(scraped)
-        .unwrap()
-        .contains(r#"id="3""#));
+    assert!(
+        std::fs::read_to_string(scraped)
+            .unwrap()
+            .contains(r#"id="3""#)
+    );
 
     let kept = scratch.path().join("kept");
     let all = json!([text_post(1), text_post(2), text_post(3)]);

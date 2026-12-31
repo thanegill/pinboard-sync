@@ -8,11 +8,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
-use time::format_description::well_known::Rfc2822;
+use anyhow::{Context, Result, anyhow};
 use time::OffsetDateTime;
-use tower::retry::{Policy, Retry};
+use time::format_description::well_known::Rfc2822;
 use tower::ServiceExt;
+use tower::retry::{Policy, Retry};
 
 /// The crate name and version. GitHub requires a User-Agent, and Reddit rejects a generic
 /// or missing one.

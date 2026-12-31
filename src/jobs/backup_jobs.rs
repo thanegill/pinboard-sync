@@ -5,12 +5,12 @@
 use std::future::Future;
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use log::warn;
 
 use super::{
-    build_every, build_job, build_selected, refuse_secret_flag_for_several, Built, Selection,
-    SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
+    Built, Selection, SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
+    build_every, build_job, build_selected, refuse_secret_flag_for_several,
 };
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;

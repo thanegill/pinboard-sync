@@ -6,7 +6,7 @@
 use super::*;
 use crate::bookmark::{AccountState, AccountView, CleanupStore, OnDuplicate, WriteMode};
 use crate::pinboard::TRUNCATION_MARKER;
-use crate::test_support::{stored_at, strings, tag_list, url as u, FakePinboard, Op, NO_DATING};
+use crate::test_support::{FakePinboard, NO_DATING, Op, stored_at, strings, tag_list, url as u};
 use anyhow::anyhow;
 
 /// The fake behind the production store, so tests run the real view bookkeeping.
@@ -6452,7 +6452,7 @@ mod leaving_duplicates_alone {
 
 /// Merging on, the mode that deletes and writes over bookmarks.
 mod merging_duplicates {
-    use super::leaving_duplicates_alone::{drawn, faulty, run_pass_over, Drawn, Saved, URLS};
+    use super::leaving_duplicates_alone::{Drawn, Saved, URLS, drawn, faulty, run_pass_over};
     use super::*;
     use proptest::prelude::*;
     use proptest::sample::select;

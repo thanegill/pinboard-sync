@@ -1,8 +1,8 @@
 //! A bookmark's [`Tags`]. An empty tag means disabled, and no tag holds whitespace or a
 //! comma: Pinboard splits on whitespace and forbids commas.
 
-use indexmap::set::Iter;
 use indexmap::IndexSet;
+use indexmap::set::Iter;
 
 /// A bookmark's tags, each once, in the order first added, case-sensitive as Pinboard's.
 /// Adding skips an empty (disabled) tag. Equality sees order; [`Tags::differs_from`]

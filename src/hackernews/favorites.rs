@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use html5ever::tendril::TendrilSink;
-use html5ever::{ns, Attribute, LocalName, ParseOpts};
+use html5ever::{Attribute, LocalName, ParseOpts, ns};
 use log::{debug, warn};
 use markup5ever_rcdom::{NodeData, RcDom};
 use url::Url;
@@ -14,7 +14,7 @@ use super::{HackerNewsClient, HackerNewsItem, HackerNewsItemId, NotHnItemId};
 use crate::backup::{RawKind, RawSink};
 use crate::http::{header_text, read_body, retry_after_up_to};
 use crate::log_context::ok_or_warn;
-use crate::source::{page_is_caught_up, BookmarkDraft, DedupKey, Halt, SourceError};
+use crate::source::{BookmarkDraft, DedupKey, Halt, SourceError, page_is_caught_up};
 
 /// The longest `Retry-After` a favorites-page 429 is waited out for, once. A longer one, or
 /// none, fails the fetch at once rather than holding the run open.

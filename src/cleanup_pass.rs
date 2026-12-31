@@ -34,16 +34,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{anyhow, Result};
-use indexmap::map::Slice;
+use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
+use indexmap::map::Slice;
 use log::{debug, error, info, warn};
 use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, MergeKey, OnDuplicate,
-    WriteMode, WriteOutcome, Written,
+    AccountState, Bookmark, BookmarkStore, MergeKey, OnDuplicate, WriteMode, WriteOutcome, Written,
+    is_no_title, warn_note_cut,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -56,7 +56,7 @@ mod kept;
 mod merge;
 
 use hold_back::{HeldBackPlans, HoldBacks};
-use kept::{holds_what_it_keeps, HeldNote, MemberNote};
+use kept::{HeldNote, MemberNote, holds_what_it_keeps};
 use merge::{incumbent_of, merge_bookmarks};
 
 /// What a pass decided about one bookmark. [`Plan::Unchanged`] and [`Plan::Skipped`] both
@@ -201,7 +201,7 @@ impl std::fmt::Display for Refusal {
                 return write!(
                     f,
                     "occupied by a bookmark whose rewrite is too long for {REQUEST_URL}"
-                )
+                );
             }
             Self::Declined => "occupied by a bookmark whose own rewrite was not made",
         };

@@ -559,11 +559,7 @@ pub enum WriteMode {
 /// The mode a `--dry-run` flag sets: a dry run when it was given.
 impl From<bool> for WriteMode {
     fn from(dry_run: bool) -> Self {
-        if dry_run {
-            Self::DryRun
-        } else {
-            Self::Live
-        }
+        if dry_run { Self::DryRun } else { Self::Live }
     }
 }
 
@@ -571,11 +567,7 @@ impl WriteMode {
     /// A dry run when either one is: `--dry-run` may come before or after the subcommand.
     #[must_use]
     pub fn or(self, other: Self) -> Self {
-        if self.is_dry_run() {
-            self
-        } else {
-            other
-        }
+        if self.is_dry_run() { self } else { other }
     }
 
     pub fn is_dry_run(self) -> bool {

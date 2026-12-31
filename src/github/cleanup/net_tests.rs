@@ -8,8 +8,8 @@ use crate::github::gists::GistPostDate;
 use crate::pinboard::TRUNCATION_MARKER;
 use crate::source::Halt;
 use crate::test_support::{
-    assert_cleanup_changes_nothing, capturing_logs, stored_at, strings, synced_account, tag_list,
-    FakePinboard, NO_DATING, ROUND_TRIP_DATINGS,
+    FakePinboard, NO_DATING, ROUND_TRIP_DATINGS, assert_cleanup_changes_nothing, capturing_logs,
+    stored_at, strings, synced_account, tag_list,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, path_regex};

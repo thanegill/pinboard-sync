@@ -13,15 +13,15 @@ use anyhow::Result;
 use log::warn;
 
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+use crate::cleanup_pass::{CleanupPass, Plan, run_pass};
 use crate::config::own_then_configured;
 use crate::htmltext::collapse_whitespace;
 use crate::keys::RedditKeys;
-use crate::reddit::model::{
-    cased_subreddit, created_at, is_forum_url, permalink_ids, unwrap_over18, RedditConfig,
-    RedditKind, RedditListingEntry, RedditSavedItem, THREAD,
-};
 use crate::reddit::PostInfo;
+use crate::reddit::model::{
+    RedditConfig, RedditKind, RedditListingEntry, RedditSavedItem, THREAD, cased_subreddit,
+    created_at, is_forum_url, permalink_ids, unwrap_over18,
+};
 use crate::secrets::SecretSpec;
 use crate::source::{Halt, SourceError};
 use crate::tags::{TagCase, Tags};

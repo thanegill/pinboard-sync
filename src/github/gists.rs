@@ -15,7 +15,7 @@ use crate::htmltext::{blockquote, collapse_whitespace};
 use crate::keys::GitHubKeys;
 use crate::log_context::ok_or_warn;
 use crate::source::{BookmarkDraft, UrlKey};
-use crate::tags::{prefixed, Tags};
+use crate::tags::{Tags, prefixed};
 
 /// The host gists live on.
 pub const GIST_HOST: &str = "gist.github.com";

@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
-use crate::support::{set_mode, Output, Scratch, SECRET};
+use crate::support::{Output, SECRET, Scratch, set_mode};
 
 const NOT_TEXT: &[u8] = b"MADEUPSECRET \xff";
 

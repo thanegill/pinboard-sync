@@ -8,12 +8,12 @@ use log::debug;
 use url::Url;
 
 use super::{
-    hn_link_line, links_within_page, AlgoliaClient, HackerNewsConfig, HackerNewsItem,
-    HackerNewsItemId, HackerNewsItemKind, HN_LINK,
+    AlgoliaClient, HN_LINK, HackerNewsConfig, HackerNewsItem, HackerNewsItemId, HackerNewsItemKind,
+    hn_link_line, links_within_page,
 };
 use crate::backup::RawSink;
-use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, PassOutcome, Plan};
+use crate::bookmark::{AccountState, Bookmark, BookmarkStore, is_no_title};
+use crate::cleanup_pass::{CleanupPass, PassOutcome, Plan, run_pass, two_pass_verdict};
 use crate::htmltext::collapse_whitespace;
 use crate::keys::HackerNewsKeys;
 use crate::source::SourceError;

@@ -8,10 +8,10 @@ mod fake_services;
 #[cfg(target_os = "linux")]
 mod services;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::support::{mode, Scratch, NO_PROXY_THERE, SECRET};
-use fake_linkding::{bookmark, FakeLinkding};
+use crate::support::{NO_PROXY_THERE, SECRET, Scratch, mode};
+use fake_linkding::{FakeLinkding, bookmark};
 
 #[tokio::test]
 async fn doctor_counts_what_linkding_holds_and_reports_a_refused_token() {

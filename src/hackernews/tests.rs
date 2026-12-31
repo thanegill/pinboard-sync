@@ -1,4 +1,4 @@
-use super::favorites::{is_caught_up, parse_favorite_ids, FavoritesPage};
+use super::favorites::{FavoritesPage, is_caught_up, parse_favorite_ids};
 use super::*;
 use crate::test_support::url;
 use serde_json::json;
@@ -437,9 +437,9 @@ fn dedup_key_distinguishes_hn_items_from_articles() {
 /// Syncs a story linking `article`, runs `cleanup reddit` onto `domain`, and asserts the
 /// bookmark moved to `cleaned_url` and that syncing the story again writes nothing.
 async fn assert_cleanup_reddit_converges(domain: &str, article: &str, cleaned_url: &str) {
-    use crate::reddit::cleanup::{run, RedditCleanupOpts};
+    use crate::reddit::cleanup::{RedditCleanupOpts, run};
     use crate::reddit::model::RedditConfig;
-    use crate::test_support::{replay, FakePinboard, FakeReddit, NO_DATING};
+    use crate::test_support::{FakePinboard, FakeReddit, NO_DATING, replay};
 
     let client = HackerNewsClient::new("u".into(), HackerNewsConfig::default())
         .unwrap()

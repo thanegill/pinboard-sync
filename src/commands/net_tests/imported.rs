@@ -1,15 +1,15 @@
 //! What `cleanup` makes of bookmarks an import copied from Pinboard, against what the import
 //! warned of.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::notes::{pass_for, sources, Thread, COMMENT, GIST, ITEM, POST, REPO};
+use super::notes::{COMMENT, GIST, ITEM, POST, REPO, Thread, pass_for, sources};
 use super::*;
 use crate::config::{Config, LinkdingAccount, NoteField, QuoteStyle};
 use crate::destination::Destination;
 use crate::import::mapping::{ImportSettings, Mapping};
-use crate::import::{import, Export};
-use crate::linkding::fake::{held, with, Fake};
+use crate::import::{Export, import};
+use crate::linkding::fake::{Fake, held, with};
 use crate::test_support::tag_list;
 use NoteField::{Description, Notes};
 

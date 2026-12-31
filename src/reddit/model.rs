@@ -9,7 +9,7 @@ use crate::bookmark::Bookmark;
 use crate::htmltext::{blockquote, collapse_whitespace};
 use crate::keys::RedditKeys;
 use crate::source::{BookmarkDraft, UrlKey};
-use crate::tags::{prefixed, Tags};
+use crate::tags::{Tags, prefixed};
 use crate::urls::{as_url, host_matches};
 
 /// A Reddit "Listing" envelope (`{ "kind": "Listing", "data": { ... } }`).

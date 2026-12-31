@@ -1,6 +1,6 @@
 use super::tests::assert_error_hides;
 use super::*;
-use crate::test_support::{strings, SHORT_READ_TIMEOUT};
+use crate::test_support::{SHORT_READ_TIMEOUT, strings};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

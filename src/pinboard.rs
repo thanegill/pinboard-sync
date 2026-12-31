@@ -4,21 +4,22 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use log::{debug, info, warn};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawPage, PRIMARY_STREAM};
+use crate::backup::{BackupDump, BackupSource, ExportBookmark, PRIMARY_STREAM, RawKind, RawPage};
 use crate::bookmark::{
-    warn_note_cut, AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, TooLongToSend,
-    UpdateOutcome,
+    AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, TooLongToSend, UpdateOutcome,
+    warn_note_cut,
 };
 use crate::http::{
-    answered_a_retry, backoff_if_transient, body_to_quote, client_builder, error_with_body,
-    read_body, redact, retry_after, LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
+    LinearBackoff, REDACTED, RetryingClient, USER_AGENT, Verdict, answered_a_retry,
+    backoff_if_transient, body_to_quote, client_builder, error_with_body, read_body, redact,
+    retry_after,
 };
 use crate::log_context::ok_or_warn;
 use crate::source::SourceError;
@@ -182,7 +183,7 @@ impl TryFrom<PinboardBookmark> for Bookmark {
                 return Err(UnparseableHref {
                     href: b.url,
                     source,
-                })
+                });
             }
         };
         let timestamp = if b.time.is_empty() {

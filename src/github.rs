@@ -126,7 +126,8 @@ struct GitHubStarredRepo {
 impl GitHubStarredRepo {
     /// The draft, dated by the star time at whole UTC seconds.
     fn into_draft(self, cfg: &GitHubConfig) -> Option<BookmarkDraft> {
-        let starred_at = crate::timefmt::parse_rfc3339(&self.starred_at)
+        let subject = format!("the star of {}", self.repo.html_url);
+        let starred_at = crate::timefmt::parse_or_warn(&subject, &self.starred_at)
             .and_then(crate::timefmt::utc_whole_seconds);
         self.repo.into_draft_with_date(cfg, starred_at)
     }

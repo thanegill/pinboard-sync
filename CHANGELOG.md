@@ -203,6 +203,8 @@ with no credential.
   address has characters that aren't ASCII too. It passed for one that leads nowhere.
 - `cleanup github` reports a repo whose address in GitHub's answer can't be read, and leaves
   its bookmark alone. It could write that address into the note.
+- `sync` and `cleanup` warn of a date of a star or gist, and of a Hacker News item, that they
+  can't read. They went on without it with nothing said.
 
 ## [0.7.0] - 2026-11-11
 

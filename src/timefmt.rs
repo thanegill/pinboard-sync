@@ -1,6 +1,7 @@
 //! Post dates: a source's epoch or RFC 3339 date as the [`OffsetDateTime`] a bookmark
 //! carries, that as Pinboard's `dt`, and the `use_post_date` policy, [`DateOpts`].
 
+use log::warn;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -9,6 +10,15 @@ const SECS_PER_DAY: i128 = 86_400;
 /// An RFC 3339 timestamp, its offset and fractional seconds kept.
 pub fn parse_rfc3339(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &Rfc3339).ok()
+}
+
+/// [`parse_rfc3339`], with a warning that `subject` goes undated when `text` is no date.
+pub fn parse_or_warn(subject: impl std::fmt::Display, text: &str) -> Option<OffsetDateTime> {
+    let date = parse_rfc3339(text);
+    if date.is_none() {
+        warn!("{subject}: unparseable date {text:?}, dropping it");
+    }
+    date
 }
 
 /// `dt` in UTC at whole seconds, or `None` if that can't be represented.

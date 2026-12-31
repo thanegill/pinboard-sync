@@ -24,7 +24,7 @@ use crate::http::{
 use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, SourceError};
 use crate::tags::{folded, Tags};
-use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
+use crate::timefmt::{parse_or_warn, parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
 pub use cleanup::{note_to_merge, HeldByUrl};
@@ -150,13 +150,7 @@ struct Written {
 
 impl From<LinkdingBookmark> for ExportBookmark {
     fn from(b: LinkdingBookmark) -> Self {
-        let timestamp = parse_rfc3339(&b.date_added);
-        if timestamp.is_none() {
-            warn!(
-                "bookmark {}: unparseable date {:?}, dropping it",
-                b.url, b.date_added
-            );
-        }
+        let timestamp = parse_or_warn(format_args!("bookmark {}", b.url), &b.date_added);
         Self {
             url: b.url,
             title: b.title,
@@ -476,6 +470,7 @@ impl LinkdingClient {
     }
 
     fn bookmark(&self, url: Url, stored: LinkdingBookmark) -> Bookmark {
+        let timestamp = parse_or_warn(format_args!("bookmark {url}"), &stored.date_added);
         Bookmark {
             url,
             title: stored.title,
@@ -484,7 +479,7 @@ impl LinkdingClient {
                 NoteField::Description => stored.description,
             },
             tags: stored.tag_names.into_iter().collect(),
-            timestamp: parse_rfc3339(&stored.date_added),
+            timestamp,
             public: stored.shared,
             read_later: stored.unread,
         }

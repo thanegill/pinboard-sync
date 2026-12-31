@@ -187,14 +187,7 @@ impl TryFrom<PinboardBookmark> for Bookmark {
         let timestamp = if b.time.is_empty() {
             None
         } else {
-            let parsed = crate::timefmt::parse_rfc3339(&b.time);
-            if parsed.is_none() {
-                warn!(
-                    "bookmark {url}: unparseable creation time {:?}, dropping date",
-                    b.time
-                );
-            }
-            parsed
+            crate::timefmt::parse_or_warn(format_args!("bookmark {url}"), &b.time)
         };
         Ok(Self {
             url,

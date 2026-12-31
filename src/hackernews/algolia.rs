@@ -134,11 +134,15 @@ impl AlgoliaClient {
             sink.push(PRIMARY_STREAM, RawKind::Json, &body);
             let search: AlgoliaSearchResponse =
                 serde_json::from_str(&body).context("parsing Algolia's response")?;
-            let items = search
-                .hits
-                .into_iter()
-                .filter_map(|hit| HackerNewsItem::try_from(hit).ok());
-            out.extend(items.map(|item| (HackerNewsItemId::from(item.id), item)));
+            for hit in search.hits {
+                let object_id = hit.object_id.clone();
+                match HackerNewsItem::try_from(hit) {
+                    Ok(item) => {
+                        out.insert(HackerNewsItemId::from(item.id), item);
+                    }
+                    Err(e) => warn!("ignoring Algolia's item with the objectID {object_id:?}: {e}"),
+                }
+            }
         }
         Ok(out)
     }

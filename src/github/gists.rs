@@ -197,14 +197,14 @@ impl GitHubGist {
     }
 
     /// The post date `post_date` picks, at whole UTC seconds as a star's, or `None` for
-    /// [`GistPostDate::Now`] or an unparseable date.
+    /// [`GistPostDate::Now`] or an unparseable date (warned about).
     pub fn post_date(&self, post_date: GistPostDate) -> Option<time::OffsetDateTime> {
         let date = match post_date {
             GistPostDate::Now => return None,
             GistPostDate::Created => self.created_at.as_deref(),
             GistPostDate::Updated => self.updated_at.as_deref(),
         };
-        date.and_then(crate::timefmt::parse_rfc3339)
+        date.and_then(|date| crate::timefmt::parse_or_warn(format_args!("gist {}", self.id), date))
             .and_then(crate::timefmt::utc_whole_seconds)
     }
 

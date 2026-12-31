@@ -4,11 +4,11 @@ use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use super::fake::{Fake, Fault};
+use super::fake::{held, with, Fake, Fault};
 use super::*;
 use crate::bookmark::{BookmarkStore, WriteMode};
 use crate::log_context::naming_destination;
-use crate::test_support::{capturing_logs, stored_at};
+use crate::test_support::{capturing_logs, stored_at, warnings};
 
 fn client(server: &MockServer) -> LinkdingClient {
     client_with(server, LinkdingAccount::default())
@@ -981,4 +981,22 @@ async fn a_refused_write_says_why_and_hides_the_token() {
         assert!(error.contains(wanted), "{error}");
         assert!(!error.contains("SECRET"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn a_date_that_cannot_be_read_is_warned_about() {
+    let undated = with(
+        held(1, "https://a.test/"),
+        &json!({ "date_added": "yesterday" }),
+    );
+    let fake = Fake::holding(vec![undated]).await;
+    let client = fake.client();
+    let read = naming_destination("linkding", client.all());
+
+    let (bookmarks, logs) = capturing_logs(read).await;
+
+    assert_eq!(bookmarks.unwrap()[0].timestamp, None);
+    let warning = "WARN linkding: bookmark https://a.test/: unparseable date \"yesterday\", \
+                   dropping it";
+    assert_eq!(warnings(&logs), [warning]);
 }

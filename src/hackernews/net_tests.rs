@@ -4,7 +4,8 @@ use super::*;
 use crate::backup::RawKind;
 use crate::source::Halt;
 use crate::test_support::{
-    assert_cleanup_changes_nothing, strings, synced_account, ROUND_TRIP_DATINGS,
+    assert_cleanup_changes_nothing, capturing_logs, strings, synced_account, warnings,
+    ROUND_TRIP_DATINGS,
 };
 use serde_json::json;
 use std::future::Future;
@@ -121,6 +122,28 @@ async fn fetch_succeeds_on_genuinely_empty_favorites() {
         .0
         .unwrap();
     assert!(drafts.is_empty(), "{drafts:?}");
+}
+
+#[tokio::test]
+async fn an_item_whose_id_cannot_be_read_is_warned_about() {
+    let algolia = MockServer::start().await;
+    Mock::given(path("/api/v1/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "hits": [{ "objectID": "x42" }, { "objectID": "43" }]
+        })))
+        .mount(&algolia)
+        .await;
+    let client = algolia::AlgoliaClient::with_base_url(algolia.uri());
+    let ids = [HackerNewsItemId::from(42), HackerNewsItemId::from(43)];
+    let mut sink = RawSink::disabled();
+
+    let (items, logs) = capturing_logs(client.fetch_items(&ids, &mut sink)).await;
+
+    let found: Vec<_> = items.unwrap().into_keys().collect();
+    assert_eq!(found, [HackerNewsItemId::from(43)]);
+    let warnings = warnings(&logs);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(r#"objectID "x42""#), "{warnings:?}");
 }
 
 /// A scraped row id that isn't a number is dropped before it reaches Algolia's

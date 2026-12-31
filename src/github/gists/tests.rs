@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::keys::HackerNewsKeys;
-use crate::test_support::url;
+use crate::test_support::{capturing_logs, url};
 
 const ID: &str = "aa5a315d61ae9438b18d";
 
@@ -137,6 +137,19 @@ fn a_gist_is_dated_in_utc_at_whole_seconds() {
             .as_deref(),
         Some("2020-01-02T02:04:05Z")
     );
+}
+
+#[tokio::test]
+async fn a_gist_date_that_cannot_be_read_is_warned_about() {
+    let gist = gist(json!({
+        "id": ID,
+        "html_url": format!("https://gist.github.com/{ID}"),
+        "created_at": "yesterday",
+    }));
+    let (date, logs) = capturing_logs(async { gist.post_date(GistPostDate::Created) }).await;
+    assert_eq!(date, None);
+    let warning = format!("WARN gist {ID}: unparseable date \"yesterday\", dropping it");
+    assert_eq!(logs, [warning]);
 }
 
 #[test]

@@ -410,7 +410,7 @@ impl From<&BackupFile> for ManifestEntry {
 /// Fail before the fetch when `dir` is something else or its parent is missing, so a bad
 /// path doesn't spend a rate-limited run.
 pub fn check_backup_dir(dir: &Path) -> Result<()> {
-    if dir.is_dir() {
+    if is_dir(dir)? {
         return Ok(());
     }
     if dir.symlink_metadata().is_ok() {
@@ -420,13 +420,22 @@ pub fn check_backup_dir(dir: &Path) -> Result<()> {
         );
     }
     match dir.parent() {
-        Some(parent) if parent.as_os_str().is_empty() || parent.is_dir() => Ok(()),
+        Some(parent) if parent.as_os_str().is_empty() || is_dir(parent)? => Ok(()),
         Some(parent) => bail!(
             "backup directory {} cannot be created: {} does not exist",
             dir.display(),
             parent.display()
         ),
         None => Ok(()),
+    }
+}
+
+/// [`Path::is_dir`], but an error when that can't be told.
+fn is_dir(path: &Path) -> Result<bool> {
+    match path.metadata() {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
     }
 }
 

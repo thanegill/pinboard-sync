@@ -1289,6 +1289,18 @@ fn probe_creates_nothing_and_reports_a_missing_directory() {
     probe_writable(&dir.join("no/such/parent")).unwrap_err();
 }
 
+/// A link to itself can't be followed, whoever runs the test.
+#[test]
+fn a_parent_that_cannot_be_looked_at_is_not_called_missing() {
+    let scratch = scratch_dir("backup-unknowable-parent");
+    let parent = scratch.path().join("loop");
+    std::os::unix::fs::symlink(&parent, &parent).unwrap();
+    let error = check_backup_dir(&parent.join("backup")).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("checking"), "{error}");
+    assert!(!error.contains("does not exist"), "{error}");
+}
+
 #[test]
 fn a_directory_path_that_is_something_else_is_refused() {
     let scratch = scratch_dir("backup-not-a-dir");

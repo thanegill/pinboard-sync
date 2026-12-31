@@ -6099,10 +6099,10 @@ mod leaving_duplicates_alone {
         assert_eq!(outcome.refused, 1);
     }
 
-    const URLS: [&str; 6] = [A, B, "https://c/", "https://d/", T, U];
+    pub(super) const URLS: [&str; 6] = [A, B, "https://c/", "https://d/", T, U];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Saved {
+    pub(super) enum Saved {
         BeforeTheRun,
         /// Once the run has read the account.
         Meanwhile,
@@ -6111,18 +6111,38 @@ mod leaving_duplicates_alone {
 
     /// One bookmark of a random account, at the URL of its position in [`URLS`].
     #[derive(Debug, Clone)]
-    struct Drawn {
-        saved: Saved,
-        is_scanned: bool,
-        public: bool,
+    pub(super) struct Drawn {
+        pub(super) saved: Saved,
+        pub(super) is_scanned: bool,
+        pub(super) public: bool,
         /// Where it is to move, or `None` for a failed lookup.
-        target: Option<usize>,
-        /// What fails at its URL: an update, a delete, an update as too long, any write; an
-        /// update or a delete that is made all the same, and a move only a retry answers.
-        faults: [bool; 7],
+        pub(super) target: Option<usize>,
+        /// What goes wrong at its URL.
+        faults: Vec<Fault>,
     }
 
-    fn drawn() -> impl Strategy<Value = Vec<Drawn>> {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Fault {
+        UpdateFails,
+        DeleteFails,
+        UpdateTooLong,
+        NoWriteFits,
+        UpdateMadeUnanswered,
+        DeleteMadeUnanswered,
+        MoveAnsweredOnRetry,
+    }
+
+    const FAULTS: [Fault; 7] = [
+        Fault::UpdateFails,
+        Fault::DeleteFails,
+        Fault::UpdateTooLong,
+        Fault::NoWriteFits,
+        Fault::UpdateMadeUnanswered,
+        Fault::DeleteMadeUnanswered,
+        Fault::MoveAnsweredOnRetry,
+    ];
+
+    pub(super) fn drawn() -> impl Strategy<Value = Vec<Drawn>> {
         let fault = || proptest::bool::weighted(0.15);
         let one = (
             prop_oneof![
@@ -6133,28 +6153,49 @@ mod leaving_duplicates_alone {
             proptest::bool::weighted(0.8),
             any::<bool>(),
             proptest::option::weighted(0.9, 0..URLS.len()),
-            std::array::from_fn(|_| fault()),
+            std::array::from_fn::<_, { FAULTS.len() }, _>(|_| fault()),
         );
         let one = one.prop_map(|(saved, is_scanned, public, target, faults)| Drawn {
             saved,
             is_scanned,
             public,
             target,
-            faults,
+            faults: FAULTS
+                .into_iter()
+                .zip(faults)
+                .filter_map(|(fault, happens)| happens.then_some(fault))
+                .collect(),
         });
         proptest::collection::vec(one, URLS.len())
     }
 
-    /// Each bookmark's note is its own, so that it can be told wherever it is.
-    fn account(drawn: &[Drawn]) -> Vec<Bookmark> {
+    /// How long the notes are, many about as long as a write can hold.
+    fn note_lengths() -> impl Strategy<Value = Vec<usize>> {
+        let one = prop_oneof![5 => Just(0), 3 => 6800..8000_usize, 1 => Just(9000)];
+        proptest::collection::vec(one, URLS.len())
+    }
+
+    /// Each bookmark's note is its own, so that it can be told wherever it is. A long one ends
+    /// with the paragraph it starts with.
+    fn account(drawn: &[Drawn], note_lengths: &[usize]) -> Vec<Bookmark> {
         let held = drawn
             .iter()
             .zip(URLS)
-            .filter(|(drawn, _)| drawn.saved == Saved::BeforeTheRun);
-        held.map(|(drawn, url)| Bookmark {
-            note: format!("the one at {url}"),
-            public: drawn.public,
-            ..bookmark(url)
+            .zip(note_lengths)
+            .filter(|((drawn, _), _)| drawn.saved == Saved::BeforeTheRun);
+        held.map(|((drawn, url), length)| {
+            let own = format!("the one at {url}");
+            let note = if *length == 0 {
+                own
+            } else {
+                let paragraph = format!("{own} {}", "b".repeat(400));
+                [&*paragraph, &*"a".repeat(*length), &*paragraph].join("\n\n")
+            };
+            Bookmark {
+                note,
+                public: drawn.public,
+                ..bookmark(url)
+            }
         })
         .collect()
     }
@@ -6170,19 +6211,20 @@ mod leaving_duplicates_alone {
             .collect()
     }
 
-    fn faulty(drawn: &[Drawn]) -> FakePinboard {
-        let at = |fault: usize| {
-            let faulty = drawn.iter().zip(URLS).filter(|(d, _)| d.faults[fault]);
+    pub(super) fn faulty(drawn: &[Drawn]) -> FakePinboard {
+        let at = |fault: Fault| {
+            let drawn = drawn.iter().zip(URLS);
+            let faulty = drawn.filter(|(d, _)| d.faults.contains(&fault));
             faulty.map(|(_, url)| url.to_owned()).collect()
         };
         FakePinboard {
-            fail_update_urls: at(0),
-            fail_delete_urls: at(1),
-            too_long_urls: at(2),
-            unwritable_urls: at(3),
-            lose_update_answers: at(4),
-            lose_delete_answers: at(5),
-            retry_move_urls: at(6),
+            fail_update_urls: at(Fault::UpdateFails),
+            fail_delete_urls: at(Fault::DeleteFails),
+            too_long_urls: at(Fault::UpdateTooLong),
+            unwritable_urls: at(Fault::NoWriteFits),
+            lose_update_answers: at(Fault::UpdateMadeUnanswered),
+            lose_delete_answers: at(Fault::DeleteMadeUnanswered),
+            retry_move_urls: at(Fault::MoveAnsweredOnRetry),
             saved_meanwhile: saved_meanwhile(drawn),
             ..FakePinboard::default()
         }
@@ -6205,15 +6247,27 @@ mod leaving_duplicates_alone {
         scanned: &[Bookmark],
         targets: &[Option<usize>],
     ) -> (Vec<Bookmark>, PassOutcome) {
-        let runtime = tokio::runtime::Builder::new_current_thread();
-        let runtime = { runtime }.enable_all().build().unwrap();
         let pass = FakePass(|b: &Bookmark| {
             let plan = plan_of(b, targets).ok_or_else(item_error)?;
             Ok(Plan::Bookmark(plan))
         });
+        run_pass_over(pinboard, books, scanned, &pass, OnDuplicate::LeaveAlone)
+    }
+
+    /// The account after a run of `pass` over `books`, by the writes that landed, and its
+    /// outcome.
+    pub(super) fn run_pass_over(
+        pinboard: &FakePinboard,
+        books: &[Bookmark],
+        scanned: &[Bookmark],
+        pass: &impl CleanupPass,
+        on_duplicate: OnDuplicate,
+    ) -> (Vec<Bookmark>, PassOutcome) {
+        let runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = { runtime }.enable_all().build().unwrap();
         let view = AccountView::new(books.to_vec());
-        let store = CleanupStore::new(pinboard, view, WriteMode::Live, OnDuplicate::LeaveAlone);
-        let outcome = runtime.block_on(run_pass(&store, scanned, "test", NO_DATING, &pass));
+        let store = CleanupStore::new(pinboard, view, WriteMode::Live, on_duplicate);
+        let outcome = runtime.block_on(run_pass(&store, scanned, "test", NO_DATING, pass));
         let account = [books, &pinboard.saved_meanwhile].concat();
         let held = replay(&account, &pinboard.ops.borrow());
         // What the run can't know of: a write or a delete without an answer, or someone's own.
@@ -6227,9 +6281,17 @@ mod leaving_duplicates_alone {
                     .iter()
                     .any(|saved| saved.url == b.url))
         };
+        let titled = |b: &Bookmark| Bookmark {
+            title: if b.title.is_empty() {
+                b.url.to_string()
+            } else {
+                b.title.clone()
+            },
+            ..b.clone()
+        };
         let viewed = store.snapshot(|_| true);
-        let viewed: Vec<_> = viewed.iter().filter(is_known).collect();
-        let known: Vec<_> = held.iter().filter(is_known).collect();
+        let viewed: Vec<_> = viewed.iter().filter(is_known).map(titled).collect();
+        let known: Vec<_> = held.iter().filter(is_known).map(titled).collect();
         assert_eq!(viewed.len(), known.len(), "{viewed:?} {known:?}");
         assert!(
             viewed.iter().all(|b| known.contains(b)),
@@ -6241,18 +6303,21 @@ mod leaving_duplicates_alone {
     proptest! {
         #![proptest_config(crate::test_support::proptest_config())]
 
-        /// Chains, cycles, bookmarks other passes own or someone saves meanwhile, failed
-        /// lookups, writes and deletes, and those made without an answer: each bookmark is
-        /// where it was as it was, or whole where it was to go.
+        /// Chains, cycles, notes too long to write, bookmarks other passes own or someone
+        /// saves meanwhile, failed lookups, writes and deletes, and those made without an
+        /// answer: each bookmark is where it was as it was, or whole where it was to go.
         #[test]
-        fn no_bookmark_is_lost_or_written_over(drawn in drawn()) {
-            let books = account(&drawn);
+        fn no_bookmark_is_lost_or_written_over(
+            drawn in drawn(),
+            note_lengths in note_lengths(),
+        ) {
+            let books = account(&drawn, &note_lengths);
             let targets: Vec<_> = drawn.iter().map(|d| d.target).collect();
             let is_scanned = |b: &Bookmark| {
                 drawn.iter().zip(URLS).any(|(d, url)| d.is_scanned && u(url) == b.url)
             };
             let scanned: Vec<_> = books.iter().filter(|b| is_scanned(b)).cloned().collect();
-            let pinboard = faulty(&drawn);
+            let pinboard = FakePinboard { trims_notes: true, ..faulty(&drawn) };
 
             let (held, _) = run_drawn(&pinboard, &books, &scanned, &targets);
 
@@ -6277,7 +6342,7 @@ mod leaving_duplicates_alone {
         /// its own bookmark stays.
         #[test]
         fn a_second_run_writes_nothing(drawn in drawn()) {
-            let books = account(&drawn);
+            let books = account(&drawn, &[0; URLS.len()]);
             let settles = |to: usize| if drawn[to].public { to } else { 4 + to % 2 };
             let targets: Vec<_> = (0..URLS.len())
                 .map(|at| Some(if at < 4 { settles(at) } else { at }))
@@ -6292,6 +6357,459 @@ mod leaving_duplicates_alone {
             prop_assert_eq!(second.changed, 0);
             prop_assert_eq!(second.left_alone, first.left_alone);
             prop_assert_eq!(second.refused, 0);
+        }
+    }
+}
+
+/// Merging on, the mode that deletes and writes over bookmarks.
+mod merging_duplicates {
+    use super::leaving_duplicates_alone::{drawn, faulty, run_pass_over, Drawn, Saved, URLS};
+    use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    /// The line the pass adds to a note, which one may have already.
+    const LINK: &str = "HN Link: https://hn/link1q";
+    const FILLER: &str = "ab cd ";
+
+    /// Of a block of a note, what is the bookmark's own.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Own {
+        Nothing,
+        Start,
+        End,
+        All,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ending {
+        LastBlock,
+        FirstBlockAgain,
+    }
+
+    /// The text of a random bookmark. Every word that ends in `q` is looked for after a run, and
+    /// each block ends in one.
+    #[derive(Debug, Clone)]
+    struct Text {
+        is_titled: bool,
+        /// Each block by its position in the account's shared ones, and what is added to it.
+        blocks: Vec<(usize, Own)>,
+        separator: &'static str,
+        ending: Ending,
+        /// How many bytes over what a write can hold the note is, padded to that.
+        over_limit: Option<i32>,
+        /// At what percentage of its length the note is stored cut, if it is.
+        cut_at: Option<usize>,
+        /// Tags besides its own two, which leave the note less room.
+        tag_count: usize,
+        gets_link: bool,
+        read_later: bool,
+    }
+
+    fn text() -> impl Strategy<Value = Text> {
+        let own = select(vec![Own::Nothing, Own::Start, Own::End, Own::All]);
+        let tag_count = prop_oneof![7 => Just(0), 3 => 1..120_usize, 1 => 330..450_usize];
+        (
+            proptest::bool::weighted(0.8),
+            proptest::collection::vec((0..5_usize, own), 0..5),
+            select(vec!["\n\n", "\n\n", "\n\n\n", "\r\n\r\n"]),
+            prop_oneof![7 => Just(Ending::LastBlock), 3 => Just(Ending::FirstBlockAgain)],
+            proptest::option::weighted(0.2, -30..30),
+            proptest::option::weighted(0.25, 0..=100_usize),
+            tag_count,
+            any::<bool>(),
+            any::<bool>(),
+        )
+            .prop_map(
+                |(
+                    is_titled,
+                    blocks,
+                    separator,
+                    ending,
+                    over_limit,
+                    cut_at,
+                    tag_count,
+                    gets_link,
+                    read_later,
+                )| Text {
+                    is_titled,
+                    blocks,
+                    separator,
+                    ending,
+                    over_limit,
+                    cut_at,
+                    tag_count,
+                    gets_link,
+                    read_later,
+                },
+            )
+    }
+
+    /// The blocks several notes of one account may have, `sizes` long, some of which start
+    /// alike.
+    fn shared_blocks(sizes: [usize; 4]) -> Vec<String> {
+        let starts = ["", "same start ", "same start of it all ", "> "];
+        let sized = starts.iter().zip(sizes).enumerate();
+        let blocks =
+            sized.map(|(n, (start, size))| format!("{start}{}pool{n}q", FILLER.repeat(size)));
+        blocks.chain([LINK.to_owned()]).collect()
+    }
+
+    /// The blocks of a note, and what follows its padding.
+    fn note_of(at: usize, text: &Text, shared: &[String]) -> (String, String) {
+        let blocks = text.blocks.iter().enumerate().map(|(n, (block, own))| {
+            let (word, block) = (format!("own{at}x{n}q"), &shared[*block]);
+            match own {
+                Own::Nothing => block.clone(),
+                Own::Start => format!("{word} {block}"),
+                Own::End => format!("{block} {word}"),
+                Own::All => word,
+            }
+        });
+        let blocks: Vec<String> = blocks.collect();
+        let again = blocks
+            .first()
+            .filter(|_| text.ending == Ending::FirstBlockAgain);
+        let again = again.map(|block| format!("{}{block}", text.separator));
+        (blocks.join(text.separator), again.unwrap_or_default())
+    }
+
+    /// The longest `b` may be padded, from 0, with its note still whole when written.
+    fn room_left(b: &Bookmark, pinboard: &FakePinboard) -> usize {
+        let fits = |padding: usize| {
+            let note = format!("{}{}", b.note, "x".repeat(padding));
+            pinboard
+                .fit(Bookmark {
+                    note: note.clone(),
+                    ..b.clone()
+                })
+                .note
+                == note
+        };
+        let (mut fitting, mut too_long) = (0, 8000);
+        while too_long - fitting > 1 {
+            let middle = usize::midpoint(fitting, too_long);
+            if fits(middle) {
+                fitting = middle;
+            } else {
+                too_long = middle;
+            }
+        }
+        fitting
+    }
+
+    fn mark(at: usize) -> String {
+        format!("mark{at}")
+    }
+
+    fn drawn_bookmark(
+        at: usize,
+        public: bool,
+        text: &Text,
+        shared: &[String],
+        pinboard: &FakePinboard,
+    ) -> Bookmark {
+        let mut tags = tag_list(&["a", &mark(at)]);
+        for n in 0..text.tag_count {
+            tags.push(&format!("tag{at}-{n:03}-padding"));
+        }
+        let (note, again) = note_of(at, text, shared);
+        let mut b = Bookmark {
+            title: if text.is_titled {
+                format!("Title {at}")
+            } else {
+                String::new()
+            },
+            note,
+            tags,
+            timestamp: crate::timefmt::from_unix(1_577_836_800 + i64::try_from(at).unwrap()),
+            public,
+            read_later: text.read_later,
+            ..bookmark(URLS[at])
+        };
+        if text.over_limit.is_none() {
+            b.note.push_str(&again);
+        }
+        if let Some(over_limit) = text.over_limit {
+            let end = format!(" own{at}endq{again}");
+            b.note.push_str(&end);
+            let padding = i32::try_from(room_left(&b, pinboard)).unwrap() + over_limit;
+            b.note.truncate(b.note.len() - end.len());
+            b.note
+                .push_str(&"x".repeat(usize::try_from(padding).unwrap_or_default()));
+            b.note.push_str(&end);
+        }
+        if let Some(percent) = text.cut_at {
+            let stored = pinboard.fit(b.clone()).note;
+            let whole = stored.strip_suffix(TRUNCATION_MARKER).unwrap_or(&stored);
+            let kept = &whole[..whole.len() * percent / 100];
+            b.note = format!("{kept} own{at}cutq{TRUNCATION_MARKER}");
+        }
+        b
+    }
+
+    /// `books` for a message, without the filling of their notes.
+    fn shown<'b>(books: impl IntoIterator<Item = &'b Bookmark>) -> String {
+        let shown = books.into_iter().map(|b| {
+            let note = b.note.replace(FILLER, "").replace("xx", "");
+            let tags = b.tags.iter().filter(|tag| !tag.ends_with("-padding"));
+            let (length, tags) = (b.note.len(), tags.collect::<Vec<_>>());
+            let flags = (b.public, b.read_later);
+            format!(
+                "\n  {} {:?} {note:?} ({length}) {tags:?} {flags:?}",
+                b.url, b.title
+            )
+        });
+        shown.collect()
+    }
+
+    fn shown_ops(ops: &[Op]) -> String {
+        let shown = ops.iter().map(|op| match op {
+            Op::Write(b) => format!("\n  write{}", shown([b])),
+            Op::Delete(url) => format!("\n  delete {url}"),
+        });
+        shown.collect()
+    }
+
+    /// The blocks of `note`, whatever ends its lines, less the marks of where it was cut.
+    fn blocks(note: &str) -> Vec<String> {
+        let note = note.replace("\r\n", "\n").replace(TRUNCATION_MARKER, "");
+        let blocks = note.split("\n\n").map(|block| block.trim().to_owned());
+        blocks.filter(|block| !block.is_empty()).collect()
+    }
+
+    /// Whether `held` has each block that of `owned` only `b` has as often as `b` does. One
+    /// another has too may be written once for both.
+    fn has_each_copy(held: &Bookmark, b: &Bookmark, owned: &[Bookmark]) -> bool {
+        let others = owned.iter().filter(|other| other.url != b.url);
+        let others: Vec<String> = others.flat_map(|other| blocks(&other.note)).collect();
+        let (held, own) = (blocks(&held.note), blocks(&b.note));
+        let copies = |of: &[String], block| of.iter().filter(|held| *held == block).count();
+        own.iter()
+            .filter(|block| *block != LINK && !others.contains(block))
+            .all(|block| copies(&held, block) >= copies(&own, block))
+    }
+
+    /// The words of `note` a run may not lose.
+    fn words(note: &str) -> HashSet<&str> {
+        let words = note.split(|c: char| !c.is_ascii_alphanumeric());
+        words.filter(|word| word.ends_with('q')).collect()
+    }
+
+    /// Where the bookmark at `URLS[from]` may be: there, or on the way of its moves.
+    fn way_from(from: usize, targets: &[Option<usize>]) -> HashSet<Url> {
+        let mut way = HashSet::new();
+        let mut next = Some(from);
+        while let Some(at) = next {
+            if !way.insert(u(URLS[at])) {
+                break;
+            }
+            next = targets[at];
+        }
+        way
+    }
+
+    fn slot(url: &Url) -> usize {
+        URLS.iter().position(|own| u(own) == *url).unwrap()
+    }
+
+    /// Check `held`, what is left of `owned`, the bookmarks the user made, after any number of
+    /// runs, however they went.
+    fn assert_all_kept(
+        owned: &[Bookmark],
+        held: &[Bookmark],
+        targets: &[Option<usize>],
+    ) -> Result<(), TestCaseError> {
+        for b in owned {
+            let at = slot(&b.url);
+            let holders: Vec<&Bookmark> = held.iter().filter(|h| h.tags.has(&mark(at))).collect();
+            let wanted = words(&b.note);
+            prop_assert!(
+                holders.iter().any(|h| words(&h.note).is_superset(&wanted)
+                    && has_each_copy(h, b, owned)
+                    && b.tags.iter().all(|tag| h.tags.has(tag))),
+                "lost:{} now:{}",
+                shown([b]),
+                shown(holders.iter().copied())
+            );
+            let way = way_from(at, targets);
+            for h in holders {
+                prop_assert_eq!(h.public, b.public, "{} now:{}", shown([b]), shown([h]));
+                prop_assert!(way.contains(&h.url), "{} is in{}", shown([b]), shown([h]));
+            }
+        }
+        for h in held {
+            let of: Vec<_> = owned
+                .iter()
+                .filter(|b| h.tags.has(&mark(slot(&b.url))))
+                .collect();
+            let titles: Vec<_> = of
+                .iter()
+                .map(|b| &b.title)
+                .filter(|t| !t.is_empty())
+                .collect();
+            prop_assert!(
+                titles.contains(&&h.title) || (titles.is_empty() && is_no_title(&h.title, &h.url)),
+                "none of {titles:?} is the title of{}",
+                shown([h])
+            );
+            if let [b] = of[..] {
+                prop_assert!(
+                    h.note
+                        .starts_with(b.note.strip_suffix(TRUNCATION_MARKER).unwrap_or(&b.note)),
+                    "changed:{} now:{}",
+                    shown([b]),
+                    shown([h])
+                );
+                prop_assert_eq!(
+                    (h.timestamp, h.read_later),
+                    (b.timestamp, b.read_later),
+                    "of{}",
+                    shown([h])
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Check one run by what `before` had at the URLs nothing left.
+    fn assert_the_rest_stays(
+        before: &[Bookmark],
+        after: &[Bookmark],
+        is_scanned: impl Fn(usize) -> bool,
+        targets: &[Option<usize>],
+    ) -> Result<(), TestCaseError> {
+        for b in before {
+            let at = slot(&b.url);
+            if is_scanned(at) && targets[at].is_none() {
+                prop_assert!(
+                    after.contains(b),
+                    "not looked up:{} now:{}",
+                    shown([b]),
+                    shown(after)
+                );
+            }
+            if is_scanned(at) && targets[at] != Some(at) {
+                continue;
+            }
+            let is_same = |h: &&Bookmark| {
+                h.url == b.url
+                    && (h.title == b.title || is_no_title(&b.title, &b.url))
+                    && (h.timestamp, h.read_later) == (b.timestamp, b.read_later)
+                    && b.tags.iter().all(|tag| h.tags.has(tag))
+            };
+            prop_assert!(
+                after.iter().any(|h| is_same(&h)),
+                "stays:{} now:{}",
+                shown([b]),
+                shown(after)
+            );
+            let is_joined = before.iter().any(|other| {
+                let from = slot(&other.url);
+                is_scanned(from) && targets[from] == Some(at)
+            });
+            prop_assert!(
+                is_joined || after.contains(b),
+                "left:{} now:{}",
+                shown([b]),
+                shown(after)
+            );
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(crate::test_support::proptest_config())]
+
+        /// Duplicates, chains and rings of moves, notes that don't fit together, bookmarks other
+        /// passes own or someone saves meanwhile, failed lookups, writes and deletes, and those
+        /// made without an answer: all a user wrote in the bookmarks the run read is still in
+        /// one bookmark, as public as it was, however often `cleanup` runs.
+        ///
+        /// In the end it has nothing left to do, which is only asked where no moves form a
+        /// ring, about half the accounts. A bookmark saved meanwhile is not safe: one that
+        /// moves to its URL is written over it.
+        #[test]
+        fn a_merge_loses_no_text_and_settles(
+            drawn in drawn(),
+            texts in proptest::collection::vec(text(), URLS.len()),
+            sizes in std::array::from_fn(|_| select(vec![0, 0, 3, 40, 300, 700, 1100])),
+        ) {
+            let shared = shared_blocks(sizes);
+            let mut pinboard = FakePinboard {
+                saved_meanwhile: Vec::new(),
+                trims_notes: true,
+                ..faulty(&drawn)
+            };
+            let saved = |when: Saved| -> Vec<Bookmark> {
+                let chosen = drawn.iter().zip(&texts).enumerate().filter(|(_, (d, _))| d.saved == when);
+                chosen
+                    .map(|(at, (d, text))| drawn_bookmark(at, d.public, text, &shared, &pinboard))
+                    .collect()
+            };
+            let mut owned = saved(Saved::BeforeTheRun);
+            let meanwhile = saved(Saved::Meanwhile);
+            pinboard.saved_meanwhile = meanwhile.clone();
+            let targets: Vec<_> = drawn.iter().map(|d| d.target).collect();
+            let is_scanned = |at: usize| { let one: &Drawn = &drawn[at]; one.is_scanned };
+            let pass = FakePass(|b: &Bookmark| {
+                let at = slot(&b.url);
+                let mut planned = Bookmark {
+                    url: u(URLS[targets[at].ok_or_else(item_error)?]),
+                    ..b.clone()
+                };
+                planned.tags.push("tidied");
+                if texts[at].gets_link && !b.note.contains(LINK) {
+                    if !planned.note.is_empty() {
+                        planned.note.push_str("\n\n");
+                    }
+                    planned.note.push_str(LINK);
+                }
+                Ok(Plan::Bookmark(planned))
+            });
+            let run = |pinboard: &FakePinboard, books: &[Bookmark]| {
+                let scanned: Vec<_> =
+                    books.iter().filter(|b| is_scanned(slot(&b.url))).cloned().collect();
+                run_pass_over(pinboard, books, &scanned, &pass, OnDuplicate::Merge)
+            };
+
+            let mut books = owned.clone();
+            let mut is_settled = false;
+            let mut last_ops = Vec::new();
+            // With one gone from a ring of URLs, the rest go round it, as no real pass sends them.
+            let is_ringed = (0..URLS.len()).any(|at| {
+                targets[at] != Some(at)
+                    && targets[at].is_some_and(|to| way_from(to, &targets).contains(&u(URLS[at])))
+            });
+            for round in 0..if is_ringed { 3 } else { 2 + 2 * URLS.len() } {
+                let (held, _) = run(&pinboard, &books);
+                if round == 0 {
+                    for b in &meanwhile {
+                        let there = held.iter().find(|h| h.url == b.url);
+                        prop_assert!(there.is_some(), "lost:{} now:{}", shown([b]), shown(&held));
+                    }
+                    owned.extend(meanwhile.iter().filter(|b| held.contains(b)).cloned());
+                }
+                assert_all_kept(&owned, &held, &targets)?;
+                assert_the_rest_stays(&books, &held, is_scanned, &targets)?;
+                last_ops = pinboard.ops.take();
+                is_settled = round > 1 && last_ops.is_empty();
+                if is_settled {
+                    break;
+                }
+                books = held;
+                pinboard.saved_meanwhile.clear();
+                if round == 1 {
+                    pinboard = FakePinboard {
+                        trimmer: pinboard.trimmer,
+                        ..FakePinboard::trimming()
+                    };
+                }
+            }
+            prop_assert!(
+                is_settled || is_ringed,
+                "still writing:{} in:{}", shown_ops(&last_ops), shown(&books)
+            );
         }
     }
 }

@@ -76,8 +76,10 @@ is left alone before the fixpoint (`HoldBacks::leave_duplicates_alone`), no writ
 a URL whose bookmark is still there (`may_write_over`), and a move is sent so that one
 saved at its target meanwhile stays (`BookmarkStore::apply_move`). A new way to delete or
 overwrite must ask `AccountState::on_duplicate`; the property test
-`no_bookmark_is_lost_or_written_over` holds the driver to it. A bookmark whose whole note
-Pinboard can't take is left alone, merging or not (`note_cuts`).
+`no_bookmark_is_lost_or_written_over` holds the driver to it. With merging on,
+`a_merge_loses_no_text_and_settles` holds it to losing nothing the run read; one saved
+meanwhile where another moves to is written over. A bookmark whose whole note Pinboard
+can't take is left alone, merging or not (`note_cuts`).
 
 **`Plan::Skipped` means no lookup was made.** A new pass returns it only for a bookmark it
 never asked the source about, never for one the source answered; otherwise an unreachable

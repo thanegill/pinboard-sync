@@ -66,6 +66,9 @@ pub struct SecretSpec {
     what: &'static str,
     /// `None` for a secret only the config gives.
     flag: Option<&'static str>,
+    /// Whether it says whose account to read, rather than opening one: a backup refuses a
+    /// flag that gives another user's, or their bookmarks would go in the account's files.
+    is_username: bool,
     /// The config key holding it inline; `<key>_env` and `<key>_file` are the others.
     key: &'static str,
     config_inline: &'static str,
@@ -81,6 +84,7 @@ impl SecretSpec {
     pub const PINBOARD_TOKEN: Self = Self {
         what: "Pinboard token",
         flag: Some("--pinboard-token"),
+        is_username: false,
         key: "token",
         config_inline: "a `[[pinboard]]` entry's `token`",
         config_env: "a `[[pinboard]]` entry's `token_env`",
@@ -91,6 +95,7 @@ impl SecretSpec {
     pub const REDDIT_USERNAME: Self = Self {
         what: "Reddit username",
         flag: Some("--reddit-username"),
+        is_username: true,
         key: "username",
         config_inline: "the config's `username`",
         config_env: "the config's `username_env`",
@@ -101,6 +106,7 @@ impl SecretSpec {
     pub const REDDIT_COOKIE: Self = Self {
         what: "Reddit cookie",
         flag: Some("--reddit-cookie"),
+        is_username: false,
         key: "cookie",
         config_inline: "the config's `cookie`",
         config_env: "the config's `cookie_env`",
@@ -111,6 +117,7 @@ impl SecretSpec {
     pub const GITHUB_TOKEN: Self = Self {
         what: "GitHub token",
         flag: Some("--github-token"),
+        is_username: false,
         key: "token",
         config_inline: "the config's `token`",
         config_env: "the config's `token_env`",
@@ -121,6 +128,7 @@ impl SecretSpec {
     pub const HN_USERNAME: Self = Self {
         what: "HackerNews username",
         flag: Some("--hn-username"),
+        is_username: true,
         key: "username",
         config_inline: "the config's `username`",
         config_env: "the config's `username_env`",
@@ -132,6 +140,7 @@ impl SecretSpec {
     pub const LINKDING_TOKEN: Self = Self {
         what: "linkding token",
         flag: None,
+        is_username: false,
         key: "token",
         config_inline: "a `[[linkding]]` entry's `token`",
         config_env: "a `[[linkding]]` entry's `token_env`",
@@ -231,8 +240,8 @@ impl SecretSpec {
     }
 
     /// Whether it says whose account to read, rather than opening one.
-    pub fn is_username(self) -> bool {
-        self.key == "username"
+    pub const fn is_username(self) -> bool {
+        self.is_username
     }
 
     /// Whether the ladder would take `value` for this secret rather than skip it.

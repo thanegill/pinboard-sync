@@ -1,4 +1,5 @@
 use super::*;
+use crate::bookmark::WriteOutcome;
 use crate::test_support::{
     assert_quotes_capped_excerpt, capturing_logs, long_error_page, stored_at, tag_list,
     ERROR_PAGE_TAIL, SHORT_READ_TIMEOUT,
@@ -115,14 +116,18 @@ async fn a_redirect_is_an_error_and_never_followed() {
 
         let (errors, logs) = capturing_logs(async {
             let moved = client.apply_move(&stored, &old_url).await;
-            assert!(!moved.wrote && moved.deleted.is_empty(), "{moved:?}");
+            let WriteOutcome::Failed(moved) = moved else {
+                panic!("{moved:?}");
+            };
             let merged = client.apply_update(&stored, Some(&old_url)).await;
-            assert!(!merged.wrote && merged.deleted.is_empty(), "{merged:?}");
+            let WriteOutcome::Failed(merged) = merged else {
+                panic!("{merged:?}");
+            };
             [
                 ("posts/add", client.add(&stored).await.unwrap_err().into()),
                 ("posts/add", client.update(&stored).await.unwrap_err()),
-                ("posts/add", moved.error.unwrap()),
-                ("posts/add", merged.error.unwrap()),
+                ("posts/add", moved),
+                ("posts/add", merged),
                 ("posts/delete", client.delete(&old_url).await.unwrap_err()),
                 ("posts/all", client.all().await.unwrap_err()),
                 ("posts/all", client.export_all().await.unwrap_err()),

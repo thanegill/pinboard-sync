@@ -32,7 +32,7 @@ use super::{
     LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, MAX_TAG_CHARS, RETRY_DELAY,
     WHOLE_LISTING,
 };
-use crate::bookmark::{Bookmark, WriteOutcome};
+use crate::bookmark::{Bookmark, WriteOutcome, Written};
 use crate::config::{NoteField, QuoteStyle};
 use crate::github::gists::FILES;
 use crate::hackernews::HN_LINK;
@@ -742,10 +742,10 @@ impl LinkdingClient {
         old_urls: &[&Url],
     ) -> WriteOutcome {
         match self.try_write(target, update, old_urls).await {
-            Ok(outcome) => outcome,
-            Err(Stopped::Declined(why)) => WriteOutcome::declined(why),
+            Ok(written) => WriteOutcome::Written(written),
+            Err(Stopped::Declined(why)) => WriteOutcome::Declined(why),
             Err(Stopped::Failed(error)) => {
-                WriteOutcome::failed(error.context(format!("updating bookmark {target}")))
+                WriteOutcome::Failed(error.context(format!("updating bookmark {target}")))
             }
         }
     }
@@ -755,7 +755,7 @@ impl LinkdingClient {
         target: &Url,
         update: Option<&Bookmark>,
         old_urls: &[&Url],
-    ) -> Result<WriteOutcome, Stopped> {
+    ) -> Result<Written, Stopped> {
         let (kept_url, mut kept, absorbed) = {
             let records = self.records.borrow();
             let known = |url: &Url| records.at(url).cloned().map_err(Stopped::Declined);
@@ -792,9 +792,9 @@ impl LinkdingClient {
             kept = self.patch(&kept, target, &moving, changes).await?;
         }
 
-        let mut outcome = WriteOutcome::wrote();
+        let mut written = Written::default();
         if moves {
-            outcome.deleted.push(kept_url.clone());
+            written.deleted.push(kept_url.clone());
         }
         for (url, gone) in &absorbed {
             let deleted = self.delete(gone, &kept).await.map_err(|stopped| {
@@ -804,9 +804,9 @@ impl LinkdingClient {
                 }
                 .context(format!("deleting absorbed bookmark {url}"))
             });
-            outcome.record_delete(url, deleted);
+            written.record_delete(url, deleted);
         }
-        Ok(outcome)
+        Ok(written)
     }
 
     /// The fields of `update` that differ from what is stored, as linkding takes them. The

@@ -103,7 +103,7 @@ only while it is the current description (`github::cleanup::html_quotes`).
 **A linkding bookmark is written by id, never re-added.** linkding has no conditional write,
 so `linkding::cleanup` makes the read of a bookmark the last request before its PATCH or
 DELETE, retries included, with the one merged into read just before a DELETE, and declines
-(`WriteOutcome::declined`) rather than lose something. A new check goes in `look`, before
+(`WriteOutcome::Declined`) rather than lose something. A new check goes in `look`, before
 those reads, so that every try makes it.
 What a merge doesn't carry is checked up front by `BookmarkStore::absorb_objection`, so a
 dry run shows it: a field `Bookmark` drops that a user can fill in belongs there.

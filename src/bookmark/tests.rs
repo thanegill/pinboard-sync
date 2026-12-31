@@ -1,6 +1,14 @@
 use super::*;
 use crate::test_support::{strings, tag_list, url, FakePinboard};
 
+/// What a write that landed did.
+fn landed(outcome: WriteOutcome) -> Written {
+    let WriteOutcome::Written(written) = outcome else {
+        panic!("nothing was written: {outcome:?}");
+    };
+    written
+}
+
 /// A stored bookmark at `url`, titled "T", with `note`.
 fn at(url: &str, note: &str) -> Bookmark {
     Bookmark {
@@ -19,10 +27,10 @@ async fn a_merge_reports_the_write_and_every_delete_that_landed() {
     let out = pinboard
         .apply_merge(&at("https://target/", ""), &[&old_a, &old_b])
         .await;
+    let out = landed(out);
 
-    assert!(out.wrote);
     assert_eq!(out.deleted, vec![old_a, old_b]);
-    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(out.delete_error.is_none(), "{:?}", out.delete_error);
 }
 
 #[tokio::test]
@@ -36,8 +44,9 @@ async fn a_merge_never_deletes_its_own_target() {
     let outcome = pinboard
         .apply_merge(&at("https://target/", ""), &[&target, &absorbed])
         .await;
+    let outcome = landed(outcome);
 
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    assert!(outcome.delete_error.is_none(), "{:?}", outcome.delete_error);
     assert_eq!(outcome.deleted, vec![absorbed]);
     assert_eq!(
         *pinboard.deleted.borrow(),
@@ -74,9 +83,11 @@ async fn a_merge_returns_the_first_delete_error_and_still_tries_the_rest() {
         "{warning}"
     );
     assert!(warning.contains("https://b/"), "{warning}");
+    let outcome = landed(outcome);
 
-    assert!(outcome.wrote);
-    let reported = outcome.error.expect("the caller still sees a failure");
+    let reported = outcome
+        .delete_error
+        .expect("the caller still sees a failure");
     assert!(
         format!("{reported:#}").contains("https://a/"),
         "the first failure is the one reported, not the last: {reported:#}"
@@ -104,14 +115,14 @@ async fn a_failed_delete_does_not_strand_the_remaining_absorbed_urls() {
     let out = pinboard
         .apply_merge(&at("https://target/", ""), &[&old_a, &old_b, &old_c])
         .await;
+    let out = landed(out);
 
-    assert!(out.wrote, "the write landed and the caller must know");
     assert_eq!(
         out.deleted,
         vec![old_a, old_c],
         "the delete after the failing one must still be attempted"
     );
-    assert!(out.error.is_some());
+    assert!(out.delete_error.is_some());
 }
 
 #[tokio::test]
@@ -126,9 +137,7 @@ async fn a_failed_write_reports_nothing_written_and_deletes_nothing() {
         .apply_merge(&at("https://target/", ""), &[&old])
         .await;
 
-    assert!(!out.wrote);
-    assert!(out.deleted.is_empty(), "{:?}", out.deleted);
-    assert!(out.error.is_some());
+    assert!(matches!(out, WriteOutcome::Failed(_)), "{out:?}");
     assert!(
         pinboard.deleted.borrow().is_empty(),
         "{:?}",
@@ -185,7 +194,7 @@ async fn a_refused_merge_deletes_nothing() {
         .apply_merge(&at("https://a/", "merged"), &[&absorbed])
         .await;
 
-    assert!(out.too_long && !out.wrote && out.error.is_none(), "{out:?}");
+    assert!(matches!(out, WriteOutcome::TooLong), "{out:?}");
     assert!(pinboard.deleted.borrow().is_empty());
 }
 
@@ -201,7 +210,7 @@ async fn a_refused_move_keeps_its_old_url() {
         .apply_update(&at("https://a/", "moved"), Some(&old))
         .await;
 
-    assert!(out.too_long && !out.wrote && out.error.is_none(), "{out:?}");
+    assert!(matches!(out, WriteOutcome::TooLong), "{out:?}");
     assert!(pinboard.deleted.borrow().is_empty());
 }
 
@@ -239,7 +248,7 @@ async fn a_write_is_visible_to_the_next_read_without_refetching() {
     let out = store
         .apply_update(&at("https://b/", "new"), Some(&url("https://a/")))
         .await;
-    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(landed(out).delete_error.is_none());
 
     assert_eq!(store.resident(&url("https://b/")).unwrap().note, "new");
     assert_eq!(store.resident(&url("https://a/")), None);
@@ -260,7 +269,7 @@ async fn a_dry_run_updates_the_view_but_writes_nothing() {
     let out = store
         .apply_update(&at("https://b/", "new"), Some(&url("https://a/")))
         .await;
-    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(landed(out).delete_error.is_none());
 
     assert!(store.resident(&url("https://b/")).is_some());
     assert_eq!(store.resident(&url("https://a/")), None);
@@ -304,7 +313,7 @@ async fn a_failed_write_leaves_the_view_alone() {
         .apply_update(&at("https://b/", "new"), Some(&url("https://a/")))
         .await;
 
-    assert!(!out.wrote);
+    assert!(matches!(out, WriteOutcome::Failed(_)), "{out:?}");
     assert_eq!(store.resident(&url("https://b/")), None);
     assert!(
         store.resident(&url("https://a/")).is_some(),

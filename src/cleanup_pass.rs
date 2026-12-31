@@ -41,7 +41,7 @@ use url::Url;
 
 use crate::bookmark::{
     is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend,
-    WriteMode,
+    WriteMode, WriteOutcome, Written,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -172,11 +172,10 @@ enum Refusal {
     /// [`Refusal::OccupiedByRefused`], since the writes, not the plan, are the problem.
     WriteFailed,
     /// The target holds a bookmark whose own rewrite the store refused as too long
-    /// ([`crate::bookmark::WriteOutcome::too_long`]), so it is still there.
+    /// ([`WriteOutcome::TooLong`]), so it is still there.
     TooLong,
     /// The target holds a bookmark whose own rewrite the store declined
-    /// ([`crate::bookmark::WriteOutcome::declined`]), or that would cut its note, so it is
-    /// still there.
+    /// ([`WriteOutcome::Declined`]), or that would cut its note, so it is still there.
     Declined,
 }
 
@@ -1473,20 +1472,22 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
             let old_url = delete_old.then_some(&original.url);
             self.store.apply_update(planned, old_url).await
         };
-        if let Some(why) = &write.declined {
-            let what = format!("not rewriting {}", original.url);
-            return self.tally_declined(&what, why, [&original.url]);
-        }
-        if let Some(why) = &write.target_taken {
-            leave_alone(&mut self.outcome, self.mode, &original.url, why);
-            return vec![(original.url.clone(), Refusal::LeftAlone)];
-        }
-        match write.error {
-            None if write.too_long => {
+        match write {
+            WriteOutcome::Declined(why) => {
+                let what = format!("not rewriting {}", original.url);
+                self.tally_declined(&what, &why, [&original.url])
+            }
+            WriteOutcome::TargetTaken(why) => {
+                leave_alone(&mut self.outcome, self.mode, &original.url, &why);
+                vec![(original.url.clone(), Refusal::LeftAlone)]
+            }
+            WriteOutcome::TooLong => {
                 self.tally_too_long(&format!("not rewriting {}", original.url));
                 vec![(original.url.clone(), Refusal::TooLong)]
             }
-            None => {
+            WriteOutcome::Written(Written {
+                delete_error: None, ..
+            }) => {
                 self.outcome.changed += 1;
                 debug!(
                     "updated {} -> {} [{}]",
@@ -1497,14 +1498,17 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
                 Vec::new()
             }
             // Half-applied: the record landed and only the old URL's delete failed.
-            Some(e) if write.wrote => {
+            WriteOutcome::Written(Written {
+                delete_error: Some(e),
+                ..
+            }) => {
                 self.outcome.changed += 1;
                 self.outcome.write_failed += 1;
                 error!("rewrote {} to {} but: {e:#}", original.url, planned.url);
                 Vec::new()
             }
             // The move didn't happen, so the record is still at its old URL.
-            Some(e) => {
+            WriteOutcome::Failed(e) => {
                 self.outcome.write_failed += 1;
                 error!("rewriting bookmark {}: {e:#}", original.url);
                 vec![(original.url.clone(), Refusal::WriteFailed)]
@@ -1576,42 +1580,45 @@ impl<S: BookmarkStore + AccountState> GroupWriter<'_, '_, S> {
         } else {
             self.store.apply_absorb(merged, &old_urls).await
         };
-        if let Some(why) = &write.declined {
-            let stored = group.iter().map(|member| &member.stored.url);
-            return self.tally_declined(&format!("not merging into {target}"), why, stored);
-        }
-        match write.error {
+        match write {
+            WriteOutcome::Declined(why) | WriteOutcome::TargetTaken(why) => {
+                let stored = group.iter().map(|member| &member.stored.url);
+                self.tally_declined(&format!("not merging into {target}"), &why, stored)
+            }
             // Nothing was written or absorbed: every member is still at its URL.
-            None if write.too_long => {
+            WriteOutcome::TooLong => {
                 self.tally_too_long(&format!("not merging into {target}"));
                 group
                     .iter()
                     .map(|member| (member.stored.url.clone(), Refusal::TooLong))
                     .collect()
             }
-            None => {
+            WriteOutcome::Written(Written {
+                deleted,
+                delete_error: None,
+            }) => {
                 self.outcome.changed += 1;
-                let absorbed: Vec<&str> = write.deleted.iter().map(Url::as_str).collect();
+                let absorbed: Vec<&str> = deleted.iter().map(Url::as_str).collect();
                 debug!("{done} {target} <- [{}]", absorbed.join(" "));
                 Vec::new()
             }
             // Half-applied: the record is at the target and an absorbed URL survived. Name
             // that, not the merge, or the operator chases a record that is fine.
-            Some(e) if write.wrote => {
-                if rewrite || !write.deleted.is_empty() {
+            WriteOutcome::Written(Written {
+                deleted,
+                delete_error: Some(e),
+            }) => {
+                if rewrite || !deleted.is_empty() {
                     self.outcome.changed += 1;
                 }
                 self.outcome.write_failed += 1;
-                let stranded = old_urls
-                    .iter()
-                    .filter(|url| !write.deleted.contains(url))
-                    .count();
+                let stranded = old_urls.iter().filter(|url| !deleted.contains(url)).count();
                 error!("{done} {target} but {stranded} absorbed URL(s) remain: {e:#}");
                 Vec::new()
             }
             // Every member, not `old_urls`, which leaves out the URLs other groups target:
             // exactly the ones in danger now.
-            Some(e) => {
+            WriteOutcome::Failed(e) => {
                 self.outcome.write_failed += 1;
                 error!("merging into {target}: {e:#}");
                 group

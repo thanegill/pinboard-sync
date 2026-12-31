@@ -136,6 +136,31 @@ fn into_draft_skips_item_with_unparseable_url() {
     assert_eq!(it.into_draft(&cfg), None);
 }
 
+#[tokio::test]
+async fn an_item_skipped_for_its_url_is_named_if_it_has_a_fullname() {
+    let cfg = RedditConfig {
+        domain: "bad host".into(),
+        ..RedditConfig::default()
+    };
+    for (name, warned) in [
+        (Some("t3_abc"), "WARN skipping item t3_abc: bad URL:"),
+        (None, "WARN skipping item with no fullname: bad URL:"),
+    ] {
+        let saved = item(
+            "t3",
+            serde_json::json!({
+                "name": name, "subreddit": "rust",
+                "permalink": "/r/rust/comments/abc/x/", "title": "T"
+            }),
+        );
+        let (_, logs) = crate::test_support::capturing_logs(async { saved.into_draft(&cfg) }).await;
+        assert!(
+            matches!(&logs[..], [log] if log.starts_with(warned)),
+            "{logs:?}"
+        );
+    }
+}
+
 #[test]
 fn post_tags_include_author_flair_and_type() {
     let it = item(
@@ -208,10 +233,19 @@ fn tags_come_in_a_fixed_order() {
 
 #[test]
 fn a_video_is_typed_by_its_flag_or_either_video_hint() {
-    assert_eq!(post_media_type(true, None), Some("video"));
-    assert_eq!(post_media_type(false, Some("hosted:video")), Some("video"));
-    assert_eq!(post_media_type(false, Some("rich:video")), Some("video"));
-    assert_eq!(post_media_type(false, Some("image")), Some("image"));
+    assert_eq!(post_media_type(true, None), Some(MediaType::Video));
+    assert_eq!(
+        post_media_type(false, Some("hosted:video")),
+        Some(MediaType::Video)
+    );
+    assert_eq!(
+        post_media_type(false, Some("rich:video")),
+        Some(MediaType::Video)
+    );
+    assert_eq!(
+        post_media_type(false, Some("image")),
+        Some(MediaType::Image)
+    );
     assert_eq!(post_media_type(false, Some("link")), None);
 }
 
@@ -487,6 +521,14 @@ fn a_kind_that_is_not_a_string_is_malformed() {
         }));
         assert!(entry.is_err(), "accepted kind {kind}");
     }
+}
+
+#[test]
+fn an_entry_with_no_kind_is_malformed() {
+    let entry = serde_json::from_value::<RedditListingEntry>(serde_json::json!({
+        "data": { "subreddit": "rust", "permalink": "/r/rust/comments/a/x/" }
+    }));
+    assert!(entry.is_err(), "{entry:?}");
 }
 
 #[test]

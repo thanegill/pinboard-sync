@@ -17,7 +17,9 @@ use crate::cli::ImportCmd;
 use crate::config::Config;
 use crate::destination::{Destination, DestinationClient, OpenDestination, TokenFlag};
 use crate::jobs::AllRun;
-use crate::linkding::{over_limit, url_identity, HeldByUrl, LinkdingBookmark, LinkdingClient};
+use crate::linkding::{
+    clash_key, over_limit, ClashKey, HeldByUrl, LinkdingBookmark, LinkdingClient,
+};
 use crate::log_context::{naming_destination, naming_destination_sync, on_destination};
 use crate::pinboard::PinboardClient;
 use crate::preview::INDENT;
@@ -194,11 +196,11 @@ impl Plan {
         mut bookmarks: Vec<Bookmark>,
         held: &HeldByUrl,
     ) -> Self {
-        let mut taken: HashMap<String, Url> = HashMap::new();
+        let mut taken: HashMap<ClashKey, Url> = HashMap::new();
         let mut plan = Self::default();
         bookmarks.sort_by_key(|bookmark| bookmark.timestamp);
         for bookmark in bookmarks {
-            let key = url_identity(bookmark.url.as_str());
+            let key = clash_key(bookmark.url.as_str());
             let is_undated = mapping.keeps_dates() && bookmark.timestamp.is_none();
             let (bookmark, sharedness) = mapping.apply(bookmark);
             // First, or a second run would take it for there by a twin written in the first.

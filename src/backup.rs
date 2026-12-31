@@ -272,6 +272,11 @@ pub fn merge_html_pages(bodies: &[&str]) -> String {
     out
 }
 
+/// Where a snapshot's files go: as the service sent them, and as bookmarks.
+const RAW_DIR: &str = "raw";
+const NORMALIZED_DIR: &str = "normalized";
+const HALVES: [&str; 2] = [RAW_DIR, NORMALIZED_DIR];
+
 /// One account's payload as files relative to the snapshot directory, without touching the
 /// disk. The primary stream lands at `stem`, any other at `stem-<stream>`.
 pub fn layout(stem: &str, dump: &BackupDump) -> Result<Vec<BackupFile>> {
@@ -304,7 +309,7 @@ pub fn layout(stem: &str, dump: &BackupDump) -> Result<Vec<BackupFile>> {
             RawKind::Html => (merge_html_pages(&bodies), Count::Pages(bodies.len())),
         };
         files.push(BackupFile {
-            path: format!("raw/{name}.{}", kind.extension()),
+            path: format!("{RAW_DIR}/{name}.{}", kind.extension()),
             kind,
             body,
             count,
@@ -664,7 +669,8 @@ fn remove_set_aside(dir: &Path, in_place: &[String]) {
             warn!("removing the outdated {}: {e}", path.display());
         }
     }
-    for emptied in ["incomplete/raw", "incomplete/normalized", INCOMPLETE_DIR] {
+    let halves = HALVES.map(set_aside_path);
+    for emptied in halves.iter().map(String::as_str).chain([INCOMPLETE_DIR]) {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "it fails for a directory still in use, which is to stay"
@@ -683,7 +689,7 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
 
 /// The normalized half's relative path, shared by [`layout`] and [`run_job`]'s removal.
 fn normalized_path(stem: &str) -> String {
-    format!("normalized/{stem}.json")
+    format!("{NORMALIZED_DIR}/{stem}.json")
 }
 
 /// `manifest.json`, a snapshot directory's description of itself.
@@ -737,13 +743,11 @@ fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
 }
 
 /// Every directory a run writes files in, relative to the snapshot's.
-const SNAPSHOT_DIRS: [&str; 5] = [
-    "",
-    "raw",
-    "normalized",
-    "incomplete/raw",
-    "incomplete/normalized",
-];
+fn snapshot_dirs() -> impl Iterator<Item = String> {
+    std::iter::once(String::new())
+        .chain(HALVES.map(str::to_owned))
+        .chain(HALVES.map(set_aside_path))
+}
 
 /// Prepare `dir` for a run that writes, before its first fetch: check that it takes files,
 /// clear the temp files of killed runs, and take back the last manifest's `complete`, which
@@ -752,7 +756,7 @@ const SNAPSHOT_DIRS: [&str; 5] = [
 pub fn start_run(dir: &Path) -> Result<()> {
     create_private_dir(dir)?;
     probe_file_in(dir)?;
-    for written in SNAPSHOT_DIRS {
+    for written in snapshot_dirs() {
         remove_leftovers(&dir.join(written), SystemTime::now());
     }
     // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.

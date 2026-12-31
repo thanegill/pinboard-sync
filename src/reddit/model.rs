@@ -51,32 +51,33 @@ where
 /// One listing entry: its kind and payload.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RedditListingEntry {
-    pub kind: RedditKind,
+    /// `None` for any other thing (a subreddit, an award, ...), which never becomes a
+    /// bookmark.
+    #[serde(deserialize_with = "post_or_comment")]
+    pub kind: Option<RedditKind>,
     #[serde(rename = "data")]
     pub fields: RedditEntryFields,
 }
 
-/// A listing entry's `kind`: Reddit's type prefix for the thing it holds.
+/// The two things that can be saved, told by the type prefix in a listing entry's `kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedditKind {
     /// `t3`.
     Post,
     /// `t1`.
     Comment,
-    /// Any other thing (a subreddit, an award, ...), which never becomes a bookmark.
-    Other,
 }
 
 /// From a string only: a derived impl would also take `{"t3": null}`, letting a malformed
 /// entry through the lenient listing parse.
-impl<'de> Deserialize<'de> for RedditKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(deserializer)?.as_str() {
-            "t3" => Self::Post,
-            "t1" => Self::Comment,
-            _ => Self::Other,
-        })
-    }
+fn post_or_comment<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RedditKind>, D::Error> {
+    Ok(match String::deserialize(deserializer)?.as_str() {
+        "t3" => Some(RedditKind::Post),
+        "t1" => Some(RedditKind::Comment),
+        _ => None,
+    })
 }
 
 /// The post and comment fields read; the rest are ignored.
@@ -138,8 +139,8 @@ impl RedditEntryFields {
 /// A saved post or comment, ready to become a bookmark.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RedditSavedItem {
-    pub fullname: String,
-    /// [`RedditKind::Post`] or [`RedditKind::Comment`]; never [`RedditKind::Other`].
+    /// The entry's `name`, if it had one.
+    pub fullname: Option<String>,
     pub kind: RedditKind,
     pub subreddit: String,
     /// Relative permalink, e.g. `/r/rust/comments/.../`.
@@ -153,8 +154,8 @@ pub struct RedditSavedItem {
     pub author: Option<String>,
     /// Post flair text (`flair:<slug>` tag).
     pub flair: Option<String>,
-    /// Media type for posts (`image`/`video` only; `type:<x>` tag).
-    pub media_type: Option<&'static str>,
+    /// Media type for posts (`type:<x>` tag).
+    pub media_type: Option<MediaType>,
 }
 
 impl RedditListingEntry {
@@ -164,11 +165,10 @@ impl RedditListingEntry {
     /// A missing `subreddit`/`permalink` warns: every field is optional, so a renamed one
     /// deserializes as `None` past the listing's all-fail guard.
     pub fn into_saved_item(self, domain: &str) -> Option<RedditSavedItem> {
-        let kind = self.kind;
+        let kind = self.kind?;
         let wire_kind = match kind {
             RedditKind::Comment => "t1",
             RedditKind::Post => "t3",
-            RedditKind::Other => return None,
         };
         let is_comment = kind == RedditKind::Comment;
         let fields = self.fields;
@@ -188,7 +188,6 @@ impl RedditListingEntry {
             );
             return None;
         };
-        let fullname = fields.name.unwrap_or_default();
 
         let title = if is_comment {
             fields
@@ -208,7 +207,7 @@ impl RedditListingEntry {
         };
 
         Some(RedditSavedItem {
-            fullname,
+            fullname: fields.name,
             kind,
             subreddit,
             permalink,
@@ -252,14 +251,33 @@ fn parent_thread_url(link_permalink: Option<&str>, domain: &str) -> Option<Strin
     }
 }
 
-/// A post's media type, `image` or `video`, or `None` for a text or link post.
-fn post_media_type(is_video: bool, post_hint: Option<&str>) -> Option<&'static str> {
+/// The media type of a post that has one, as `tag_media_types` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaType {
+    Image,
+    Video,
+}
+
+impl MediaType {
+    /// What the config takes, so a new variant goes here too; nothing checks that.
+    pub const ALL: [Self; 2] = [Self::Image, Self::Video];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// A post's media type, or `None` for a text or link post.
+fn post_media_type(is_video: bool, post_hint: Option<&str>) -> Option<MediaType> {
     if is_video {
-        return Some("video");
+        return Some(MediaType::Video);
     }
     match post_hint {
-        Some("image") => Some("image"),
-        Some("hosted:video" | "rich:video") => Some("video"),
+        Some("image") => Some(MediaType::Image),
+        Some("hosted:video" | "rich:video") => Some(MediaType::Video),
         _ => None,
     }
 }
@@ -269,9 +287,6 @@ pub struct DetailTag<'c> {
     pub family: &'c str,
     pub tag: String,
 }
-
-/// Every media type a post can have, as [`post_media_type`] tells them.
-pub const MEDIA_TYPES: [&str; 2] = ["image", "video"];
 
 /// Per-account Reddit config: the host of bookmark and thread URLs, and the tags. An empty
 /// tag or prefix disables it; `media_types` lists the media types tagged `media_prefix`.
@@ -299,7 +314,9 @@ impl Default for RedditConfig {
             author_prefix: "author:reddit:".into(),
             flair_prefix: "reddit-flair:".into(),
             media_prefix: "type:".into(),
-            media_types: MEDIA_TYPES.map(String::from).to_vec(),
+            media_types: MediaType::ALL
+                .map(|known| known.as_str().to_owned())
+                .to_vec(),
         }
     }
 }
@@ -339,7 +356,7 @@ impl RedditSavedItem {
         if let Some(flair) = &self.flair {
             push(&cfg.flair_prefix, &flair.to_lowercase());
         }
-        if let Some(media_type) = self.media_type {
+        if let Some(media_type) = self.media_type.map(MediaType::as_str) {
             if cfg.media_types.iter().any(|t| t == media_type) {
                 push(&cfg.media_prefix, media_type);
             }
@@ -352,7 +369,8 @@ impl RedditSavedItem {
         let url = match Url::parse(&self.bookmark_url(&cfg.domain)) {
             Ok(url) => url,
             Err(e) => {
-                log::warn!("skipping item {}: bad URL: {e}", self.fullname);
+                let fullname = self.fullname.as_deref().unwrap_or("with no fullname");
+                log::warn!("skipping item {fullname}: bad URL: {e}");
                 return None;
             }
         };

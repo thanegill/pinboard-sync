@@ -19,7 +19,6 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
-use crate::bookmark::Bookmark;
 use crate::config::own_then_configured;
 use crate::http::{client_builder, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT};
 use crate::keys::RedditKeys;
@@ -414,10 +413,6 @@ impl BackupSource for RedditClient {
 impl UrlKey for RedditClient {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey> {
         self.keys().dedup_key(url)
-    }
-
-    fn synced_keys(&self, existing: &[Bookmark]) -> HashSet<DedupKey> {
-        self.keys().synced_keys(existing)
     }
 }
 

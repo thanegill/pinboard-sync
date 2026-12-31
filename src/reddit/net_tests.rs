@@ -4,6 +4,7 @@
 )]
 
 use super::*;
+use crate::bookmark::Bookmark;
 use crate::test_support::{
     cleanup_writes_nothing, strings, synced_account, titles, ROUND_TRIP_DATINGS,
 };

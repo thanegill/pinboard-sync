@@ -553,7 +553,8 @@ hackernews in turn over each destination's bookmarks.
 **It leaves duplicates alone unless told to [merge them](#duplicates)**, so by default it
 deletes nothing but the old copy of a bookmark it moved. Don't edit or save bookmarks on
 Pinboard while it runs: it writes what it read at the start, so an edit to one it is changing
-is lost, and one saved at the old URL of a bookmark it is moving can be deleted.
+is lost, and one saved at the old URL of a bookmark it is moving can be deleted. One saved at
+the URL a bookmark is moving to stays with merging off, and is written over with merging on.
 
 **Some rewrites are refused** and reported, leaving the bookmark and any duplicate
 untouched. Cleanup won't write over a bookmark it couldn't read this run. When it merges, it

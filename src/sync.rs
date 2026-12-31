@@ -2,7 +2,7 @@
 //! Pinboard rate-limits `posts/add`. The caller reads the sources, concurrently. Generic
 //! over the ports, for the in-memory fakes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use log::{debug, error, info, warn};
 use time::OffsetDateTime;
@@ -15,23 +15,19 @@ use crate::source::{BookmarkDraft, UrlKey};
 use crate::stdout::outln;
 use crate::timefmt::DateOpts;
 
-/// The drafts not already among `existing`, by `source`'s [`UrlKey::dedup_key`]. A draft left
-/// out only for a bookmark at another URL is logged at debug, so a wrong match can be found.
+/// The drafts not already among `existing`, by `source`'s [`UrlKey::synced_urls`]. A draft
+/// left out only for a bookmark at another URL is logged at debug, so a wrong match can be
+/// found.
 pub fn filter_new<S: UrlKey>(
     source: &S,
     drafts: Vec<BookmarkDraft>,
     existing: &[Bookmark],
 ) -> Vec<BookmarkDraft> {
-    let mut held: HashMap<_, Vec<&Url>> = HashMap::new();
-    for bookmark in existing {
-        if let Some(key) = source.dedup_key(&bookmark.url) {
-            held.entry(key).or_default().push(&bookmark.url);
-        }
-    }
+    let synced = source.synced_urls(existing);
     drafts
         .into_iter()
         .filter(|draft| {
-            let Some(held_urls) = held.get(&draft.dedup_key) else {
+            let Some(held_urls) = synced.get(&draft.dedup_key) else {
                 return true;
             };
             let url = &draft.bookmark.url;

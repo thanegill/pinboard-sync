@@ -36,8 +36,8 @@ impl Bookmark {
     /// The written fields where `new` differs from the stored `self`, for the dry run as
     /// `(label, new value)`; empty means `cleanup` skips it. `timestamp` compares by
     /// instant. `public` and `read_later` aren't compared: the driver makes them match
-    /// first, in `cleanup_pass::HoldBacks::hold_back_visibility_mismatches` and
-    /// `cleanup_pass::merge_members`, before any diff is taken.
+    /// first, in `hold_back::HoldBacks::hold_back_visibility_mismatches` and
+    /// `merge_members`, both in `cleanup_pass`, before any diff is taken.
     pub fn diff(&self, new: &Self) -> Vec<(&'static str, String)> {
         let mut changes = Vec::new();
         if new.url != self.url {
@@ -70,6 +70,17 @@ pub fn is_no_title(title: &str, url: &Url) -> bool {
     title.is_empty() || Url::parse(title).is_ok_and(|address| address == *url)
 }
 
+/// What a store surely tells bookmarks apart by: two URLs with one key name one bookmark. It
+/// may only miss URLs a store reads as one, since a merge deletes the bookmark at one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MergeKey(String);
+
+impl MergeKey {
+    pub const fn new(key: String) -> Self {
+        Self(key)
+    }
+}
+
 /// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
 /// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
@@ -84,10 +95,10 @@ pub trait BookmarkStore {
     async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
 
-    /// What the store tells bookmarks apart by: two URLs with one identity name one bookmark.
-    /// Each spelling is its own unless a store says otherwise.
-    fn url_identity(&self, url: &Url) -> String {
-        url.as_str().to_owned()
+    /// What the store tells bookmarks apart by. Each spelling is its own unless a store says
+    /// otherwise.
+    fn merge_key(&self, url: &Url) -> MergeKey {
+        MergeKey::new(url.as_str().to_owned())
     }
 
     /// How the store spells the URL of each bookmark it held at `url` when it was read.
@@ -122,16 +133,9 @@ pub trait BookmarkStore {
         false
     }
 
-    /// Why a merge at `target`, into the bookmark now at `into`, may not delete the one at
-    /// `url`, which brings `note` to it, as in "not merging it: {why}". Asked before any
-    /// write, in a dry run too.
-    async fn absorb_objection(
-        &self,
-        _url: &Url,
-        _note: &str,
-        _into: &Url,
-        _target: &Url,
-    ) -> Result<Option<String>> {
+    /// Why a merge may not delete the bookmark it absorbs, as in "not merging it: {why}".
+    /// Asked before any write, in a dry run too.
+    async fn absorb_objection(&self, _absorbed: Absorption<'_>) -> Result<Option<String>> {
         Ok(None)
     }
 
@@ -208,43 +212,43 @@ pub trait BookmarkStore {
     fn can_write(&self, b: &Bookmark) -> Result<(), TooLongToSend>;
 
     /// `update` the bookmark, then `delete` `old_url`, unless the write was refused
-    /// ([`WriteOutcome::too_long`]). Pacing is the store's concern.
+    /// ([`WriteOutcome::TooLong`]). Pacing is the store's concern.
     async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
         match self
             .update(update)
             .await
             .with_context(|| format!("updating bookmark {}", update.url))
         {
-            Err(e) => return WriteOutcome::failed(e),
-            Ok(UpdateOutcome::TooLong) => return WriteOutcome::too_long(),
+            Err(e) => return WriteOutcome::Failed(e),
+            Ok(UpdateOutcome::TooLong) => return WriteOutcome::TooLong,
             Ok(UpdateOutcome::Written) => {}
         }
-        let mut outcome = WriteOutcome::wrote();
+        let mut written = Written::default();
         if let Some(old) = old_url {
-            outcome.record_delete(
+            written.record_delete(
                 old,
                 self.delete(old)
                     .await
                     .with_context(|| format!("deleting old URL {old}")),
             );
         }
-        outcome
+        WriteOutcome::Written(written)
     }
 
     /// Move the bookmark at `old_url` to where `moved` is, a URL that held none when the run
-    /// read the account. If one is there now, both stay ([`WriteOutcome::target_taken`]).
+    /// read the account. If one is there now, both stay ([`WriteOutcome::TargetTaken`]).
     async fn apply_move(&self, moved: &Bookmark, old_url: &Url) -> WriteOutcome {
         let to = &moved.url;
         let written = self.move_to(moved).await;
         let taken = match written.with_context(|| format!("moving a bookmark to {to}")) {
-            Err(e) => return WriteOutcome::failed(e),
-            Ok(MoveOutcome::TooLong) => return WriteOutcome::too_long(),
+            Err(e) => return WriteOutcome::Failed(e),
+            Ok(MoveOutcome::TooLong) => return WriteOutcome::TooLong,
             Ok(MoveOutcome::Written) => {
-                let mut outcome = WriteOutcome::wrote();
+                let mut written = Written::default();
                 let deleted = self.delete(old_url).await;
                 let deleted = deleted.with_context(|| format!("deleting old URL {old_url}"));
-                outcome.record_delete(old_url, deleted);
-                return outcome;
+                written.record_delete(old_url, deleted);
+                return WriteOutcome::Written(written);
             }
             Ok(MoveOutcome::AlreadyExists) => {
                 format!("{to}, where it would move, holds one the run did not find there")
@@ -255,23 +259,20 @@ pub trait BookmarkStore {
                  first try to move it that got no answer"
             ),
         };
-        WriteOutcome {
-            target_taken: Some(taken),
-            ..WriteOutcome::default()
-        }
+        WriteOutcome::TargetTaken(taken)
     }
 
     /// `update` the merged record, then delete each absorbed `old_urls` entry but the
     /// target, so a later run sees one bookmark and converges. A failed delete doesn't stop
-    /// the independent rest. A refused write deletes nothing ([`WriteOutcome::too_long`]).
+    /// the independent rest. A refused write deletes nothing ([`WriteOutcome::TooLong`]).
     async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
         match self
             .update(update)
             .await
             .with_context(|| format!("updating merged bookmark {}", update.url))
         {
-            Err(e) => WriteOutcome::failed(e),
-            Ok(UpdateOutcome::TooLong) => WriteOutcome::too_long(),
+            Err(e) => WriteOutcome::Failed(e),
+            Ok(UpdateOutcome::TooLong) => WriteOutcome::TooLong,
             Ok(UpdateOutcome::Written) => self.apply_absorb(update, old_urls).await,
         }
     }
@@ -279,25 +280,37 @@ pub trait BookmarkStore {
     /// The deleting half of [`Self::apply_merge`], for a merge that stores nothing new: the
     /// record at `target`'s URL already is the merged one, so it counts as written.
     async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
-        let mut outcome = WriteOutcome::wrote();
+        let mut written = Written::default();
         for old in old_urls {
             if **old == target.url {
                 continue;
             }
-            outcome.record_delete(
+            written.record_delete(
                 old,
                 self.delete(old)
                     .await
                     .with_context(|| format!("deleting absorbed URL {old}")),
             );
         }
-        outcome
+        WriteOutcome::Written(written)
     }
 
     /// Told of a move or merge a dry run previews and doesn't make: the bookmarks at
     /// `old_urls` end up as `update`. A store that knows more of its bookmarks than the
     /// account view does keeps that in step here.
     fn preview_merge(&self, _update: &Bookmark, _old_urls: &[&Url]) {}
+}
+
+/// A bookmark a merge would delete, for [`BookmarkStore::absorb_objection`] to judge.
+#[derive(Debug, Clone, Copy)]
+pub struct Absorption<'a> {
+    pub url: &'a Url,
+    /// What it brings to the merged note.
+    pub note: &'a str,
+    /// Where the bookmark it is merged into is now.
+    pub into: &'a Url,
+    /// Where that bookmark is after the merge.
+    pub target: &'a Url,
 }
 
 /// A write too long to send even with no note: its request URL's length without the note
@@ -404,63 +417,38 @@ pub enum MoveOutcome {
 /// What a write accomplished. Not a `Result<()>`: a merge whose write landed and whose
 /// delete failed changed the account, which a caller must tell from "nothing happened".
 #[must_use]
-#[derive(Debug, Default)]
-pub struct WriteOutcome {
+#[derive(Debug)]
+pub enum WriteOutcome {
     /// The record is at its URL: written there, or already there for an absorb.
-    pub wrote: bool,
+    Written(Written),
     /// The store refused the write as too long ([`UpdateOutcome::TooLong`]), so nothing was
     /// written or deleted.
-    pub too_long: bool,
+    TooLong,
     /// Why the store left everything as it was, though it is working: nothing was written or
     /// deleted.
-    pub declined: Option<String>,
+    Declined(String),
     /// Why a move left everything as it was: its target holds a bookmark now.
-    pub target_taken: Option<String>,
-    /// URLs the store confirmed hold no bookmark any more: deleted, or moved.
-    pub deleted: Vec<Url>,
-    /// The first failure, if any. Later deletes are still attempted.
-    pub error: Option<anyhow::Error>,
+    TargetTaken(String),
+    /// The write failed, so nothing was deleted.
+    Failed(anyhow::Error),
 }
 
-impl WriteOutcome {
-    pub fn wrote() -> Self {
-        Self {
-            wrote: true,
-            ..Self::default()
-        }
-    }
+/// What became of the old URLs once a write landed.
+#[derive(Debug, Default)]
+pub struct Written {
+    /// URLs the store confirmed hold no bookmark any more: deleted, or moved.
+    pub deleted: Vec<Url>,
+    /// The first delete that failed, if any. Later ones are still attempted.
+    pub delete_error: Option<anyhow::Error>,
+}
 
-    fn too_long() -> Self {
-        Self {
-            too_long: true,
-            ..Self::default()
-        }
-    }
-
-    pub const fn declined(why: String) -> Self {
-        Self {
-            wrote: false,
-            too_long: false,
-            declined: Some(why),
-            target_taken: None,
-            deleted: Vec::new(),
-            error: None,
-        }
-    }
-
-    pub fn failed(error: anyhow::Error) -> Self {
-        Self {
-            error: Some(error),
-            ..Self::default()
-        }
-    }
-
+impl Written {
     /// What a dry run takes a merge into `target` to do.
     fn previewed(target: &Url, old_urls: &[&Url]) -> Self {
         let deleted = old_urls.iter().filter(|old| **old != target);
         Self {
             deleted: deleted.map(|old| (*old).clone()).collect(),
-            ..Self::wrote()
+            delete_error: None,
         }
     }
 
@@ -469,8 +457,8 @@ impl WriteOutcome {
             Ok(()) => self.deleted.push(url.clone()),
             Err(e) => {
                 // The caller reports one error, so log each later one here.
-                if self.error.is_none() {
-                    self.error = Some(e);
+                if self.delete_error.is_none() {
+                    self.delete_error = Some(e);
                 } else {
                     warn!("{e:#}");
                 }
@@ -603,8 +591,8 @@ pub trait AccountState {
     /// Whether the account holds several bookmarks at `url`, told apart only by a spelling
     /// that parsing drops. Nothing may be written or deleted there.
     fn is_held_twice(&self, url: &Url) -> bool;
-    /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
-    /// ([`BookmarkStore::url_identity`]).
+    /// The URLs, as stored, of the bookmarks whose URL has `url`'s
+    /// [`merge_key`](BookmarkStore::merge_key).
     fn spellings(&self, url: &Url) -> Vec<Url>;
     /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it, but
     /// none at a URL that [`Self::is_held_twice`].
@@ -626,8 +614,8 @@ pub trait AccountState {
 pub struct CleanupStore<'a, P> {
     inner: &'a P,
     view: RefCell<AccountView>,
-    /// The view's URLs by their identity.
-    spellings: RefCell<HashMap<String, Vec<Url>>>,
+    /// The view's URLs by their key.
+    spellings: RefCell<HashMap<MergeKey, Vec<Url>>>,
     mode: WriteMode,
     on_duplicate: OnDuplicate,
 }
@@ -639,10 +627,10 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
         mode: WriteMode,
         on_duplicate: OnDuplicate,
     ) -> Self {
-        let mut spellings: HashMap<String, Vec<Url>> = HashMap::new();
+        let mut spellings: HashMap<MergeKey, Vec<Url>> = HashMap::new();
         for bookmark in view.iter() {
-            let identity = inner.url_identity(&bookmark.url);
-            let same = spellings.entry(identity).or_default();
+            let key = inner.merge_key(&bookmark.url);
+            let same = spellings.entry(key).or_default();
             same.push(bookmark.url.clone());
             if view.is_held_twice(&bookmark.url) {
                 warn!(
@@ -664,9 +652,9 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
 
     fn insert(&self, bookmark: &Bookmark) {
         self.view.borrow_mut().insert(bookmark);
-        let identity = self.inner.url_identity(&bookmark.url);
+        let key = self.inner.merge_key(&bookmark.url);
         let mut spellings = self.spellings.borrow_mut();
-        let same = spellings.entry(identity).or_default();
+        let same = spellings.entry(key).or_default();
         if !same.contains(&bookmark.url) {
             same.push(bookmark.url.clone());
         }
@@ -674,19 +662,21 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
 
     fn remove(&self, url: &Url) {
         self.view.borrow_mut().remove(url);
-        let identity = self.inner.url_identity(url);
-        if let Some(same) = self.spellings.borrow_mut().get_mut(&identity) {
+        let key = self.inner.merge_key(url);
+        if let Some(same) = self.spellings.borrow_mut().get_mut(&key) {
             same.retain(|spelling| spelling != url);
         }
     }
 
     /// Bring the view in step with `outcome`, of a write that stored `written`, if any.
     fn follow(&self, written: Option<&Bookmark>, outcome: WriteOutcome) -> WriteOutcome {
-        if let Some(written) = written.filter(|_| outcome.wrote) {
-            self.insert(written);
-        }
-        for url in &outcome.deleted {
-            self.remove(url);
+        if let WriteOutcome::Written(Written { deleted, .. }) = &outcome {
+            if let Some(written) = written {
+                self.insert(written);
+            }
+            for url in deleted {
+                self.remove(url);
+            }
         }
         outcome
     }
@@ -703,7 +693,7 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
 
     fn spellings(&self, url: &Url) -> Vec<Url> {
         let spellings = self.spellings.borrow();
-        let same = spellings.get(&self.inner.url_identity(url));
+        let same = spellings.get(&self.inner.merge_key(url));
         same.cloned().unwrap_or_default()
     }
 
@@ -776,7 +766,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn apply_update(&self, update: &Bookmark, old_url: Option<&Url>) -> WriteOutcome {
         let outcome = if self.mode.is_dry_run() {
             self.inner.preview_merge(update, old_url.as_slice());
-            WriteOutcome::previewed(&update.url, old_url.as_slice())
+            WriteOutcome::Written(Written::previewed(&update.url, old_url.as_slice()))
         } else {
             self.inner.apply_update(update, old_url).await
         };
@@ -786,7 +776,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn apply_move(&self, moved: &Bookmark, old_url: &Url) -> WriteOutcome {
         let outcome = if self.mode.is_dry_run() {
             self.inner.preview_merge(moved, &[old_url]);
-            WriteOutcome::previewed(&moved.url, &[old_url])
+            WriteOutcome::Written(Written::previewed(&moved.url, &[old_url]))
         } else {
             self.inner.apply_move(moved, old_url).await
         };
@@ -796,7 +786,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn apply_merge(&self, update: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
         let outcome = if self.mode.is_dry_run() {
             self.inner.preview_merge(update, old_urls);
-            WriteOutcome::previewed(&update.url, old_urls)
+            WriteOutcome::Written(Written::previewed(&update.url, old_urls))
         } else {
             self.inner.apply_merge(update, old_urls).await
         };
@@ -806,7 +796,7 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
     async fn apply_absorb(&self, target: &Bookmark, old_urls: &[&Url]) -> WriteOutcome {
         let outcome = if self.mode.is_dry_run() {
             self.inner.preview_merge(target, old_urls);
-            WriteOutcome::previewed(&target.url, old_urls)
+            WriteOutcome::Written(Written::previewed(&target.url, old_urls))
         } else {
             self.inner.apply_absorb(target, old_urls).await
         };
@@ -817,8 +807,8 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.preview_merge(update, old_urls);
     }
 
-    fn url_identity(&self, url: &Url) -> String {
-        self.inner.url_identity(url)
+    fn merge_key(&self, url: &Url) -> MergeKey {
+        self.inner.merge_key(url)
     }
 
     fn stored_as(&self, url: &Url) -> Vec<String> {
@@ -845,14 +835,8 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.has_given_up()
     }
 
-    async fn absorb_objection(
-        &self,
-        url: &Url,
-        note: &str,
-        into: &Url,
-        target: &Url,
-    ) -> Result<Option<String>> {
-        self.inner.absorb_objection(url, note, into, target).await
+    async fn absorb_objection(&self, absorbed: Absorption<'_>) -> Result<Option<String>> {
+        self.inner.absorb_objection(absorbed).await
     }
 
     async fn planned_tags(&self, stored: &Bookmark, planned: &Bookmark) -> Tags {

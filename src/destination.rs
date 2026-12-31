@@ -11,8 +11,8 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
-    AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, OnDuplicate, TooLongToSend,
-    UpdateOutcome, WriteOutcome,
+    Absorption, AddError, AddOutcome, Bookmark, BookmarkStore, MergeKey, MoveOutcome, OnDuplicate,
+    TooLongToSend, UpdateOutcome, WriteOutcome,
 };
 use crate::config::{
     account_label, Config, LinkdingAccount, LinkdingDefaults, PinboardAccount, PinboardDefaults,
@@ -73,7 +73,7 @@ impl<'a> Destination<'a> {
     }
 
     /// Every configured linkding entry.
-    fn linkding(config: &'a Config) -> impl Iterator<Item = Self> {
+    pub fn linkding(config: &'a Config) -> impl Iterator<Item = Self> {
         config.linkding.iter().map(|entry| Self::Linkding {
             entry,
             defaults: &config.defaults.linkding,
@@ -113,8 +113,8 @@ impl<'a> Destination<'a> {
         Ok(selected)
     }
 
-    /// [`Self::select`] among the Pinboard accounts alone, for a command that leaves
-    /// linkding out or covers it another way.
+    /// [`Self::select`] among the Pinboard accounts alone, for a command that leaves linkding
+    /// out or selects it separately.
     pub fn select_pinboard(
         config: &'a Config,
         name: Option<&str>,
@@ -131,6 +131,20 @@ impl<'a> Destination<'a> {
         let selected = Self::named(Self::pinboard(config), name)?;
         Self::check_token_flag(&selected, token_flag)?;
         Self::check_accounts_differ(&selected)?;
+        Ok(selected)
+    }
+
+    /// The linkding entry `name`, or every one, for `backup linkding`; none is an error.
+    pub fn select_linkding(config: &'a Config, name: Option<&str>) -> Result<Vec<Self>> {
+        let selected: Vec<_> = Self::linkding(config)
+            .filter(|destination| name.is_none_or(|name| destination.name() == name))
+            .collect();
+        if selected.is_empty() {
+            match name {
+                Some(name) => bail!("no linkding account named '{name}' configured"),
+                None => bail!("no `[[linkding]]` entry is configured"),
+            }
+        }
         Ok(selected)
     }
 
@@ -252,11 +266,16 @@ impl<'a> Destination<'a> {
 
     /// The backup file name stem: `pinboard-main`, or `pinboard` with no name.
     pub fn backup_stem(&self) -> String {
-        let kind = self.kind();
-        self.own_name().map_or_else(
-            || kind.to_owned(),
-            |name| format!("{kind}-{}", crate::backup::slug(Some(name))),
-        )
+        match self {
+            Self::Linkding { entry, .. } => entry.backup_stem(),
+            Self::Pinboard { .. } => {
+                let kind = self.kind();
+                self.own_name().map_or_else(
+                    || kind.to_owned(),
+                    |name| format!("{kind}-{}", crate::backup::slug(Some(name))),
+                )
+            }
+        }
     }
 
     /// The settings it brings to the ladder of each source writing to it.
@@ -463,10 +482,10 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    fn url_identity(&self, url: &Url) -> String {
+    fn merge_key(&self, url: &Url) -> MergeKey {
         match self {
-            Self::Pinboard(c) => c.url_identity(url),
-            Self::Linkding(_) => crate::linkding::surely_same(url.as_str()),
+            Self::Pinboard(c) => c.merge_key(url),
+            Self::Linkding(_) => crate::linkding::merge_key(url.as_str()),
         }
     }
 
@@ -512,17 +531,11 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    async fn absorb_objection(
-        &self,
-        url: &Url,
-        note: &str,
-        into: &Url,
-        target: &Url,
-    ) -> Result<Option<String>> {
+    async fn absorb_objection(&self, absorbed: Absorption<'_>) -> Result<Option<String>> {
         log_context::expect_destination();
         match self {
-            Self::Pinboard(c) => c.absorb_objection(url, note, into, target).await,
-            Self::Linkding(c) => c.absorb_objection(url, note, into, target).await,
+            Self::Pinboard(c) => c.absorb_objection(absorbed).await,
+            Self::Linkding(c) => c.absorb_objection(absorbed).await,
         }
     }
 

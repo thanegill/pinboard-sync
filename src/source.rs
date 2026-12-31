@@ -1,7 +1,7 @@
 //! The source port: every service yields [`BookmarkDraft`]s and keys the URL of an existing
 //! bookmark ([`UrlKey`]), so the sync loop is service-agnostic.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use url::Url;
 
@@ -118,14 +118,21 @@ impl PartialEq<String> for DedupKey {
 pub trait UrlKey {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey>;
 
-    /// The dedup keys of the `existing` bookmarks this source manages: a draft whose
-    /// `dedup_key` is among them is already synced. An override must give the same keys, as
-    /// `sync::filter_new` asks [`Self::dedup_key`] about each bookmark itself.
+    /// The URLs of the `existing` bookmarks this source manages, by dedup key: a draft whose
+    /// `dedup_key` is among them is already synced.
+    fn synced_urls<'b>(&self, existing: &'b [Bookmark]) -> HashMap<DedupKey, Vec<&'b Url>> {
+        let mut synced: HashMap<_, Vec<&Url>> = HashMap::new();
+        for bookmark in existing {
+            if let Some(key) = self.dedup_key(&bookmark.url) {
+                synced.entry(key).or_default().push(&bookmark.url);
+            }
+        }
+        synced
+    }
+
+    /// The keys of [`Self::synced_urls`], which a source pages by.
     fn synced_keys(&self, existing: &[Bookmark]) -> HashSet<DedupKey> {
-        existing
-            .iter()
-            .filter_map(|bookmark| self.dedup_key(&bookmark.url))
-            .collect()
+        self.synced_urls(existing).into_keys().collect()
     }
 }
 

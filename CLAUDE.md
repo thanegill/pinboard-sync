@@ -76,8 +76,10 @@ is left alone before the fixpoint (`HoldBacks::leave_duplicates_alone`), no writ
 a URL whose bookmark is still there (`may_write_over`), and a move is sent so that one
 saved at its target meanwhile stays (`BookmarkStore::apply_move`). A new way to delete or
 overwrite must ask `AccountState::on_duplicate`; the property test
-`no_bookmark_is_lost_or_written_over` holds the driver to it. A bookmark whose whole note
-Pinboard can't take is left alone, merging or not (`note_cuts`).
+`no_bookmark_is_lost_or_written_over` holds the driver to it. With merging on,
+`a_merge_loses_no_text_and_settles` holds it to losing nothing the run read; one saved
+meanwhile where another moves to is written over. A bookmark whose whole note Pinboard
+can't take is left alone, merging or not (`note_cuts`).
 
 **`Plan::Skipped` means no lookup was made.** A new pass returns it only for a bookmark it
 never asked the source about, never for one the source answered; otherwise an unreachable
@@ -101,7 +103,7 @@ only while it is the current description (`github::cleanup::html_quotes`).
 **A linkding bookmark is written by id, never re-added.** linkding has no conditional write,
 so `linkding::cleanup` makes the read of a bookmark the last request before its PATCH or
 DELETE, retries included, with the one merged into read just before a DELETE, and declines
-(`WriteOutcome::declined`) rather than lose something. A new check goes in `look`, before
+(`WriteOutcome::Declined`) rather than lose something. A new check goes in `look`, before
 those reads, so that every try makes it.
 What a merge doesn't carry is checked up front by `BookmarkStore::absorb_objection`, so a
 dry run shows it: a field `Bookmark` drops that a user can fill in belongs there.
@@ -114,10 +116,6 @@ first, and Pinboard takes two spellings for two tags.
 in whichever style or field. A field is cleared only when its text is stored whole in the
 other in the same PATCH (`LinkdingClient::cleared_by`), so a new shape of note goes in
 `own_note`, never in a looser comparison.
-
-**A merge on linkding goes by `linkding::surely_same`, an add by `url_identity`.** The first
-may only miss URLs linkding reads as one, since a merge deletes; the second may only match
-too many, since an add overwrites. Don't use one for the other.
 
 ## Sources and sync
 
@@ -134,7 +132,7 @@ array and `config::Account` impl to `config.rs`, and implement `SourceAccount`
 
 **linkding overwrites on a POST whose URL it holds**, by its own idea of the same URL, with
 no way to ask it not to. Every new bookmark goes through `LinkdingClient::add`, which
-checks `url_identity` first; that must match at least whatever linkding's `normalize_url`
+checks `clash_key` first; that must match at least whatever linkding's `normalize_url`
 does. [`src/linkding/url_pairs.json`](src/linkding/url_pairs.json) holds both to that, the
 VM test reading linkding's, so a spelling found to differ goes there.
 

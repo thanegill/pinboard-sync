@@ -1,5 +1,6 @@
 use super::tests::fetch_only;
 use super::*;
+use crate::bookmark::Bookmark;
 use crate::test_support::open_destination;
 use serde_json::json;
 use std::num::NonZeroUsize;

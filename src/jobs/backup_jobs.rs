@@ -14,12 +14,9 @@ use super::{
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
 use crate::cli::{BackupCmd, BackupTarget};
-use crate::config::{
-    self, Config, GitHubAccount, HackerNewsAccount, LinkdingAccount, RedditAccount,
-};
+use crate::config::{self, Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::{Destination, DestinationClient, TokenFlag};
 use crate::hook::on_auth_failure_from_env;
-use crate::linkding::LinkdingClient;
 use crate::log_context::{
     expect_destination, naming_destination, naming_destination_sync, naming_source,
 };
@@ -48,17 +45,15 @@ impl BackupJob {
 
 /// A backup target's client: a destination is no `Source`, so it can't join `SourceClient`.
 pub enum BackupClient {
-    /// Boxed: a `SourceClient` is several times a `DestinationClient`'s size.
     Source(Box<SourceClient>),
-    Destination(DestinationClient),
-    Linkding(LinkdingClient),
+    Destination(Box<DestinationClient>),
 }
 
 impl BackupClient {
     const fn is_destination(&self) -> bool {
         match self {
             Self::Source(_) => false,
-            Self::Destination(_) | Self::Linkding(_) => true,
+            Self::Destination(_) => true,
         }
     }
 }
@@ -71,7 +66,6 @@ impl BackupSource for BackupClient {
         match self {
             Self::Source(c) => c.dump().await,
             Self::Destination(c) => c.dump().await,
-            Self::Linkding(c) => c.dump().await,
         }
     }
 }
@@ -139,17 +133,8 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             if let (Some(token), [only]) = (token_flag, destinations.as_slice()) {
                 only.refuse_another_users_token(token)?;
             }
-            let Built { targets, skipped } = match destinations.as_slice() {
-                [only] => Built::one(
-                    build_destination_backup_job(only, |each| {
-                        each.client(TokenFlag::Taken(token_flag))
-                    })
-                    .with_context(|| only.label())?,
-                ),
-                several => build_destination_backup_jobs(several, |each| {
-                    each.client(TokenFlag::Taken(token_flag))
-                }),
-            };
+            let Built { targets, skipped } =
+                build_selected_destinations(&destinations, TokenFlag::Taken(token_flag))?;
             Ok(BackupPlan {
                 jobs: targets,
                 skipped,
@@ -158,23 +143,9 @@ pub fn build_backup_plan(cmd: BackupCmd, config: &Config) -> Result<BackupPlan> 
             })
         }
         (false, Some(BackupTarget::Linkding(args))) => {
-            let entries: Vec<&LinkdingAccount> = config
-                .linkding
-                .iter()
-                .filter(|entry| {
-                    args.account
-                        .as_deref()
-                        .is_none_or(|name| entry.name() == name)
-                })
-                .collect();
-            let Built { targets, skipped } = match (entries.as_slice(), args.account) {
-                ([], Some(name)) => bail!("no linkding account named '{name}' configured"),
-                ([], None) => bail!("no `[[linkding]]` entry is configured"),
-                ([only], _) => Built::one(
-                    build_linkding_backup_job(only, config).with_context(|| only.label())?,
-                ),
-                (several, _) => build_linkding_backup_jobs(several, config),
-            };
+            let destinations = Destination::select_linkding(config, args.account.as_deref())?;
+            let Built { targets, skipped } =
+                build_selected_destinations(&destinations, TokenFlag::NotTaken)?;
             Ok(BackupPlan {
                 jobs: targets,
                 skipped,
@@ -210,7 +181,7 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
         out: None,
         mode: WriteMode::Live,
     };
-    let destinations = if config.means_pinboard() {
+    let mut destinations = if config.means_pinboard() {
         Destination::select_pinboard(config, None, None).unwrap_or_else(|reason| {
             plan.skipped.push(SkippedTarget {
                 label: "pinboard".into(),
@@ -221,10 +192,8 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     } else {
         Vec::new()
     };
-    let linkding: Vec<&LinkdingAccount> = config.linkding.iter().collect();
-    let built =
-        build_destination_backup_jobs(&destinations, |each| each.client(TokenFlag::NotTaken))
-            .and(build_linkding_backup_jobs(&linkding, config));
+    destinations.extend(Destination::linkding(config));
+    let built = build_destination_backup_jobs(&destinations, TokenFlag::NotTaken);
     let nothing_configured = config.pinboard.is_empty() && config.linkding.is_empty();
     if nothing_configured && plan.jobs.is_empty() && plan.skipped.is_empty() {
         if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
@@ -268,7 +237,7 @@ fn refuse_another_username<A: SourceAccount>(account: &A, overrides: &SyncOverri
         return Ok(());
     };
     for (spec, flag) in A::secret_flags(overrides) {
-        let given = flag.as_deref().unwrap_or_default().trim();
+        let given = flag.unwrap_or_default().trim();
         if spec.is_username() && spec.accepts(given) && !A::is_same_user(given, &own) {
             bail!(
                 "{} is not this account's `username`, so another user's bookmarks would be \
@@ -304,15 +273,28 @@ fn build_backup_job<A: SourceAccount>(
     })
 }
 
-/// A backup job per destination, with the client `client_of` gives it; one with no token is
-/// skipped, so the rest still run.
+/// A backup job per one of `destinations`, a target's selection: the only one failing is an
+/// error, and one of several is skipped.
+fn build_selected_destinations(
+    destinations: &[Destination],
+    token_flag: TokenFlag,
+) -> Result<Built<BackupJob>> {
+    match destinations {
+        [only] => build_destination_backup_job(only, token_flag)
+            .map(Built::one)
+            .with_context(|| only.label()),
+        several => Ok(build_destination_backup_jobs(several, token_flag)),
+    }
+}
+
+/// A backup job per destination; one with no token is skipped, so the rest still run.
 fn build_destination_backup_jobs(
     destinations: &[Destination],
-    client_of: impl Fn(&Destination) -> Result<DestinationClient>,
+    token_flag: TokenFlag,
 ) -> Built<BackupJob> {
     let mut built = Built::none();
     for destination in destinations {
-        match build_destination_backup_job(destination, &client_of) {
+        match build_destination_backup_job(destination, token_flag) {
             Ok(job) => built.targets.push(job),
             Err(reason) => built.skipped.push(SkippedTarget {
                 label: destination.label(),
@@ -323,41 +305,14 @@ fn build_destination_backup_jobs(
     built
 }
 
-/// A backup job per linkding entry; one with no token is skipped, so the rest still run.
-fn build_linkding_backup_jobs(entries: &[&LinkdingAccount], config: &Config) -> Built<BackupJob> {
-    let mut built = Built::none();
-    for entry in entries {
-        match build_linkding_backup_job(entry, config) {
-            Ok(job) => built.targets.push(job),
-            Err(reason) => built.skipped.push(SkippedTarget {
-                label: entry.label(),
-                reason,
-            }),
-        }
-    }
-    built
-}
-
-fn build_linkding_backup_job(entry: &LinkdingAccount, config: &Config) -> Result<BackupJob> {
-    let label = entry.label();
-    let new_client = || LinkdingClient::new(entry, &config.defaults.linkding);
-    let client = naming_destination_sync(&label, new_client)?;
-    Ok(BackupJob {
-        client: BackupClient::Linkding(client),
-        stem: entry.backup_stem(),
-        label,
-        hook: None,
-    })
-}
-
 fn build_destination_backup_job(
     destination: &Destination,
-    client_of: impl Fn(&Destination) -> Result<DestinationClient>,
+    token_flag: TokenFlag,
 ) -> Result<BackupJob> {
     let label = destination.label();
-    let client = naming_destination_sync(&label, || client_of(destination))?;
+    let client = naming_destination_sync(&label, || destination.client(token_flag))?;
     Ok(BackupJob {
-        client: BackupClient::Destination(client),
+        client: BackupClient::Destination(Box::new(client)),
         stem: destination.backup_stem(),
         label,
         hook: None,
@@ -502,9 +457,54 @@ mod tests {
         for job in &plan.jobs {
             let expect = match job.client {
                 BackupClient::Source(_) => expect_source,
-                BackupClient::Destination(_) | BackupClient::Linkding(_) => expect_destination,
+                BackupClient::Destination(_) => expect_destination,
             };
             job.naming(async { expect() }).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linkding_backup_keeps_its_labels_files_and_messages() {
+        const URL: &str = "url = \"http://127.0.0.1:1\"";
+        const UNREAD: &str = "WARN linkding: a `[[linkding]]` entry's `token_file` names a file \
+                              that can't be read: /no/such/file: No such file or directory (os \
+                              error 2)";
+        const NOT_COVERED: &str = "WARN linkding: NOT in this `backup --all` snapshot";
+        let config = Config::parse(&format!(
+            "[[linkding]]\nname = \"Home One\"\n{URL}\ntoken = \"x\"\n\
+             [[linkding]]\n{URL}\ntoken_file = \"/no/such/file\"\n"
+        ))
+        .unwrap();
+        let backup_linkding = || {
+            let argv = ["saved-bookmark-sync", "backup", "linkding"];
+            let cli = crate::test_support::parse_cli(argv).unwrap();
+            let crate::cli::Command::Backup(cmd) = cli.command else {
+                panic!("not a backup");
+            };
+            cmd
+        };
+        for (cmd, warnings) in [
+            (backup_linkding(), &[UNREAD][..]),
+            (backup_all(), &[UNREAD, NOT_COVERED]),
+        ] {
+            let planning = async { build_backup_plan(cmd, &config).expect("plans") };
+            let (plan, logs) = crate::test_support::capturing_logs(planning).await;
+            assert_eq!(logs, warnings);
+            let [job] = plan.jobs.as_slice() else {
+                panic!("{} jobs", plan.jobs.len());
+            };
+            assert_eq!(job.label, "linkding[Home One]");
+            assert_eq!(job.stem, "linkding-home-one");
+            assert_eq!(job.hook, None);
+            let [skipped] = plan.skipped.as_slice() else {
+                panic!("{} skipped", plan.skipped.len());
+            };
+            assert_eq!(skipped.label, "linkding");
+            assert_eq!(
+                format!("{:#}", skipped.reason),
+                "missing linkding token (set a `[[linkding]]` entry's `token`, `token_env` or \
+                 `token_file`)"
+            );
         }
     }
 

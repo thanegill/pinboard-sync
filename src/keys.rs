@@ -29,7 +29,7 @@ pub fn url_key(url: &Url) -> Option<String> {
 /// twice, once, where a key two articles share hides one for ever.
 ///
 /// But it must be one for any two URLs a destination takes for one, as linkding does by
-/// `linkding::url_identity`: `sync` would try the bookmark again on every run.
+/// `linkding::clash_key`: `sync` would try the bookmark again on every run.
 fn article_key(url: &Url) -> Option<String> {
     let port = url
         .port()

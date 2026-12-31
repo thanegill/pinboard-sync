@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::ValueEnum;
 use serde::Deserialize;
 
 use crate::bookmark::Bookmark;
-use crate::config::{check_taggable, NoteField, NoteTarget, QuoteStyle};
+use crate::config::{NoteField, NoteTarget, QuoteStyle, check_taggable};
 use crate::linkding::MAX_TAG_CHARS;
 use crate::tags::{TagCase, Tags};
 

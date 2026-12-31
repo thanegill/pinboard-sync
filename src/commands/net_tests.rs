@@ -8,7 +8,7 @@ use crate::destination::DestinationClient;
 use crate::jobs::backup_jobs::BackupClient;
 use crate::pinboard::PinboardClient;
 use crate::reddit::RedditClient;
-use crate::test_support::{open_destination, stored_at, FakePinboard, NO_DATING};
+use crate::test_support::{FakePinboard, NO_DATING, open_destination, stored_at};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1014,7 +1014,7 @@ type LinkdingCase<'a> = (
 /// writes: the others are cleaned all the same, and a second run finds nothing to do.
 #[tokio::test]
 async fn reddit_and_hackernews_are_cleaned_up_on_linkding_though_another_destination_fails() {
-    use crate::linkding::fake::{held, with, Fake, Fault};
+    use crate::linkding::fake::{Fake, Fault, held, with};
     use serde_json::json;
 
     let sources = reddit_and_algolia().await;
@@ -1145,7 +1145,7 @@ async fn after_moving_notes(pass: &CleanupPass, bookmark: serde_json::Value) -> 
 /// `stale_to_now` would replace.
 #[tokio::test]
 async fn converting_an_articles_note_keeps_its_date() {
-    use crate::linkding::fake::{held, with, Fake};
+    use crate::linkding::fake::{Fake, held, with};
     use serde_json::json;
 
     let sources = reddit_and_algolia().await;
@@ -1205,7 +1205,7 @@ async fn link_discussions_adds_only_the_link_beside_a_note_in_the_other_field() 
 #[tokio::test]
 async fn hackernews_looks_up_only_the_notes_it_may_convert() {
     use crate::config::{LinkdingAccount, NoteField};
-    use crate::linkding::fake::{held, with, Fake};
+    use crate::linkding::fake::{Fake, held, with};
     use serde_json::json;
 
     let algolia = MockServer::start().await;
@@ -1269,7 +1269,7 @@ async fn hackernews_looks_up_only_the_notes_it_may_convert() {
 /// stopped working gets no further source's pass.
 #[tokio::test]
 async fn cleanup_all_names_each_destination_and_leaves_one_given_up_on() {
-    use crate::linkding::fake::{held, Fake, Fault};
+    use crate::linkding::fake::{Fake, Fault, held};
 
     let sources = reddit_and_algolia().await;
     let stored = || {
@@ -1396,11 +1396,11 @@ fn by_account<'l>(logs: &'l [String], of_the_run: &[&str]) -> Messages<'l> {
         }
         let (mut named, mut message) = (Vec::new(), text);
         for labels in [&DESTINATIONS[..], &SOURCES[..]] {
-            if let Some((label, rest)) = message.split_once(": ") {
-                if labels.contains(&label) {
-                    named.push(label);
-                    message = rest;
-                }
+            if let Some((label, rest)) = message.split_once(": ")
+                && labels.contains(&label)
+            {
+                named.push(label);
+                message = rest;
             }
         }
         assert!(!named.is_empty(), "{line}");
@@ -1613,7 +1613,7 @@ async fn every_line_of_a_failed_fetch_names_its_account_alone() {
 
 #[tokio::test]
 async fn every_line_of_a_cleanup_names_its_destination_and_source() {
-    use crate::linkding::fake::{held, Fake, Fault};
+    use crate::linkding::fake::{Fake, Fault, held};
 
     let post = "https://www.reddit.com/r/rust/comments/abc/x/";
     let repo = "https://github.com/o/r";

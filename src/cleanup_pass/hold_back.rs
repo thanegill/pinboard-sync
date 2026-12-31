@@ -9,8 +9,8 @@ use url::Url;
 
 use super::merge::incumbent_of;
 use super::{
-    emit_preview, is_in_ring, kept_text, lead_of, leave_alone, merge_members, moves, Groups,
-    Member, PassOutcome, Refusal,
+    Groups, Member, PassOutcome, Refusal, emit_preview, is_in_ring, kept_text, lead_of,
+    leave_alone, merge_members, moves,
 };
 use crate::bookmark::{
     Absorption, AccountState, Bookmark, BookmarkStore, OnDuplicate, TooLongToSend, WriteMode,

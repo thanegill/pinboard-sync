@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use log::info;
 
 use crate::bookmark::{
@@ -15,21 +15,21 @@ use crate::destination::{Destination, DestinationClient, OpenDestination, TokenF
 use crate::github::{GitHubClient, GitHubConfig, Lookups};
 use crate::hackernews::cleanup::{HackerNewsCleanupOpts, HackerNewsCleanupOverrides};
 use crate::hackernews::{AlgoliaClient, HackerNewsConfig};
-use crate::hook::{cleanup_hook, handle_source_err, on_auth_failure_from_env, HookOnce};
-use crate::jobs::backup_jobs::{build_backup_plan, refuse_files_of_a_doubtful_user, BackupJob};
+use crate::hook::{HookOnce, cleanup_hook, handle_source_err, on_auth_failure_from_env};
+use crate::jobs::backup_jobs::{BackupJob, build_backup_plan, refuse_files_of_a_doubtful_user};
 use crate::jobs::{
-    build_all_jobs, build_jobs, source_label, AllRun, RepeatWith, Selection, SkippedTarget,
-    SourceAccount, SyncJob, SyncOverrides,
+    AllRun, RepeatWith, Selection, SkippedTarget, SourceAccount, SyncJob, SyncOverrides,
+    build_all_jobs, build_jobs, source_label,
 };
 use crate::log_context::{
     expect_source, naming_destination, naming_destination_sync, naming_source, naming_source_sync,
     on_destination,
 };
+use crate::reddit::RedditInfoClient;
 use crate::reddit::cleanup::RedditCleanupOverrides;
 use crate::reddit::model::RedditConfig;
-use crate::reddit::RedditInfoClient;
 use crate::secrets::{
-    first_nonempty, missing_reddit_cookie, require_github_token, resolve_reddit_cookie, SecretSpec,
+    SecretSpec, first_nonempty, missing_reddit_cookie, require_github_token, resolve_reddit_cookie,
 };
 use crate::settings::SourceTiers;
 use crate::source::{BookmarkDraft, SourceError};

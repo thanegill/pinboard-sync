@@ -4,31 +4,31 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use log::{debug, warn};
-use reqwest::header::{HeaderValue, AUTHORIZATION};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Method, StatusCode};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
+use crate::backup::{BackupDump, BackupSource, ExportBookmark, PRIMARY_STREAM, RawKind, RawSink};
 use crate::bookmark::{AddError, AddOutcome, Bookmark, MergeKey};
 use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, NoteTarget, QuoteStyle};
 use crate::http::{
-    backoff_if_transient, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
-    Verdict, ELLIPSIS, USER_AGENT,
+    ELLIPSIS, LinearBackoff, RetryingClient, USER_AGENT, Verdict, backoff_if_transient,
+    client_builder, error_with_body, redact,
 };
 use crate::log_context::ok_or_warn;
 use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, SourceError};
-use crate::tags::{folded, Tags};
+use crate::tags::{Tags, folded};
 use crate::timefmt::{parse_or_warn, parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
 mod cleanup;
-pub use cleanup::{note_to_merge, HeldByUrl};
+pub use cleanup::{HeldByUrl, note_to_merge};
 #[cfg(test)]
 pub mod fake;
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{strings, tag_list, url, FakePinboard};
+use crate::test_support::{FakePinboard, strings, tag_list, url};
 
 /// What a write that landed did.
 fn landed(outcome: WriteOutcome) -> Written {

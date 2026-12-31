@@ -14,11 +14,11 @@ use openssl::nid::Nid;
 use openssl::pkey::{PKey, Private};
 use openssl::ssl::{SslAcceptor, SslMethod};
 use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
-use openssl::x509::{X509Builder, X509NameBuilder, X509};
-use serde_json::{json, Value};
+use openssl::x509::{X509, X509Builder, X509NameBuilder};
+use serde_json::{Value, json};
 use url::Url;
 
-use crate::support::{Program, Scratch, SECRET};
+use crate::support::{Program, SECRET, Scratch};
 
 const PINBOARD: &str = "api.pinboard.in";
 const REDDIT: &str = "old.reddit.com";

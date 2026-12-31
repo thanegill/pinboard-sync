@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-    capturing_logs, replay, stored_at, strings, tag_list, warnings, FakePinboard, NO_DATING,
+    FakePinboard, NO_DATING, capturing_logs, replay, stored_at, strings, tag_list, warnings,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};

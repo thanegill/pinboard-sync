@@ -75,12 +75,14 @@ fn a_blocked_or_sso_gated_repo_is_refused_for_good() {
         "required; url=https://github.com/orgs/acme/sso?authorization_request=x",
     )]);
     assert!(permanent_refusal(forbidden, &sso, r#"{"message":"Resource protected"}"#).is_some());
-    assert!(permanent_refusal(
-        reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
-        &headers(&[]),
-        ""
-    )
-    .is_some());
+    assert!(
+        permanent_refusal(
+            reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            &headers(&[]),
+            ""
+        )
+        .is_some()
+    );
 }
 
 #[test]

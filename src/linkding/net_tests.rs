@@ -4,7 +4,7 @@ use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use super::fake::{held, with, Fake, Fault};
+use super::fake::{Fake, Fault, held, with};
 use super::*;
 use crate::bookmark::{BookmarkStore, WriteMode};
 use crate::log_context::naming_destination;

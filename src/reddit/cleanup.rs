@@ -13,15 +13,15 @@ use anyhow::Result;
 use log::warn;
 
 use crate::bookmark::{AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+use crate::cleanup_pass::{CleanupPass, Plan, run_pass};
 use crate::config::own_then_configured;
 use crate::htmltext::collapse_whitespace;
 use crate::keys::RedditKeys;
-use crate::reddit::model::{
-    cased_subreddit, created_at, is_forum_url, permalink_ids, unwrap_over18, RedditConfig,
-    RedditKind, RedditListingEntry, RedditSavedItem, THREAD,
-};
 use crate::reddit::PostInfo;
+use crate::reddit::model::{
+    RedditConfig, RedditKind, RedditListingEntry, RedditSavedItem, THREAD, cased_subreddit,
+    created_at, is_forum_url, permalink_ids, unwrap_over18,
+};
 use crate::secrets::SecretSpec;
 use crate::source::{Halt, SourceError};
 use crate::tags::{TagCase, Tags};
@@ -239,10 +239,11 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
         tags.sort();
 
         let mut title = collapse_whitespace(&bookmark.title, " ");
-        if opts.fix_titles && is_placeholder_title(&title) {
-            if let Some(real_title) = post.and_then(|p| p.title.clone()) {
-                title = collapse_whitespace(&real_title, " ");
-            }
+        if opts.fix_titles
+            && is_placeholder_title(&title)
+            && let Some(real_title) = post.and_then(|p| p.title.clone())
+        {
+            title = collapse_whitespace(&real_title, " ");
         }
 
         // Only a post's notes are rebuilt, and only when the tool wrote them; a comment's
@@ -361,10 +362,10 @@ async fn fetch_post_info<R: PostInfo>(
                 },
             );
         }
-        if let Some(item) = entry.into_saved_item(&opts.config.domain) {
-            if let Some(fullname) = item.fullname.clone() {
-                info.items.insert(fullname, item);
-            }
+        if let Some(item) = entry.into_saved_item(&opts.config.domain)
+            && let Some(fullname) = item.fullname.clone()
+        {
+            info.items.insert(fullname, item);
         }
     }
     Ok(info)

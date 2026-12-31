@@ -32,6 +32,7 @@ disallowed-methods = [
   { path = "std::env::vars_os", reason = "read through `secrets::env_var`, which a test fakes with `FakeSecretEnv`, so no test sees the developer's real environment" },
   { path = "dotenvy::var", reason = "read through `secrets::env_var`, which a test fakes with `FakeSecretEnv`, so no test sees the developer's real environment" },
   { path = "dotenvy::vars", reason = "read through `secrets::env_var`, which a test fakes with `FakeSecretEnv`, so no test sees the developer's real environment" },
+  { path = "saved_bookmark_sync::dotenv::load", reason = "it changes the process environment, so only the first line of `main` may call it, before any thread starts" },
   { path = "std::env::set_var", reason = "the run reads the environment through `secrets::env_var`, so a test sets it with `FakeSecretEnv`, not the process environment" },
   { path = "std::env::remove_var", reason = "the run reads the environment through `secrets::env_var`, so a test clears it with `FakeSecretEnv`, not the process environment" },
 ]

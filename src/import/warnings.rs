@@ -1,13 +1,13 @@
 //! What an import warns of: the choices of a [`Mapping`] that a later `cleanup` would undo,
 //! or by which it would take a user's bookmarks for its own.
 
-use super::mapping::{is_same_tag, Date, Mapping, Sharing};
+use super::mapping::{Date, Mapping, Sharing, is_same_tag};
 use crate::config::{
     Account, Config, GitHubAccount, HackerNewsAccount, NoteField, NoteTarget, RedditAccount,
     WriteSettings,
 };
-use crate::github::cleanup::GISTS;
 use crate::github::GitHubConfig;
+use crate::github::cleanup::GISTS;
 use crate::hackernews::HackerNewsConfig;
 use crate::jobs::source_label;
 use crate::reddit::model::RedditConfig;

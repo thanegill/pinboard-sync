@@ -3,12 +3,12 @@
 
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 use crate::backup;
 use crate::config::{Config, GitHubAccount, HackerNewsAccount, RedditAccount};
 use crate::destination::{Destination, TokenFlag};
-use crate::jobs::{build_job, source_label, SourceAccount, SyncOverrides};
+use crate::jobs::{SourceAccount, SyncOverrides, build_job, source_label};
 use crate::linkding::{Counts, LinkdingClient};
 use crate::log_context::{naming_destination, naming_source};
 use crate::source::{Source, SourceError};

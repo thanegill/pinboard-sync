@@ -599,7 +599,7 @@ async fn a_backup_with_gists_off_empties_their_file() {
 /// the first page that is already on Pinboard the way `sync` does.
 #[tokio::test]
 async fn cleanup_with_post_dates_reads_every_star_page() {
-    use crate::test_support::{stored_at, FakePinboard};
+    use crate::test_support::{FakePinboard, stored_at};
     use crate::timefmt::DateOpts;
 
     let server = MockServer::start().await;

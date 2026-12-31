@@ -1,8 +1,8 @@
 //! What of a URL's query and fragment tells its page from another's, for the dedup keys in
 //! [`crate::keys`].
 
-use url::form_urlencoded::Serializer;
 use url::Url;
+use url::form_urlencoded::Serializer;
 
 use crate::urls::UrlExt;
 

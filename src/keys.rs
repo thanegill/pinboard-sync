@@ -7,9 +7,9 @@
 use url::Url;
 
 use crate::domains::page_suffix;
-use crate::github::gists::{gist_root_id, GIST_HOST};
+use crate::github::gists::{GIST_HOST, gist_root_id};
 use crate::github::repo_path;
-use crate::hackernews::{links_within_page, HackerNewsItemId};
+use crate::hackernews::{HackerNewsItemId, links_within_page};
 use crate::reddit::model::{is_forum_url, is_short_link, permalink_ids, unwrap_over18};
 use crate::source::{DedupKey, UrlKey};
 use crate::urls::UrlExt;

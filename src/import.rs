@@ -8,7 +8,7 @@ mod warnings;
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use log::{debug, error, info, warn};
 use url::Url;
 
@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::destination::{Destination, DestinationClient, OpenDestination, TokenFlag};
 use crate::jobs::AllRun;
 use crate::linkding::{
-    clash_key, over_limit, ClashKey, HeldByUrl, LinkdingBookmark, LinkdingClient,
+    ClashKey, HeldByUrl, LinkdingBookmark, LinkdingClient, clash_key, over_limit,
 };
 use crate::log_context::{naming_destination, naming_destination_sync, on_destination};
 use crate::pinboard::PinboardClient;
@@ -370,11 +370,7 @@ impl Plan {
 }
 
 const fn yes_or_no(is_so: bool) -> &'static str {
-    if is_so {
-        "yes"
-    } else {
-        "no"
-    }
+    if is_so { "yes" } else { "no" }
 }
 
 /// Name each of `differing`, but only count those that differ in the date alone: `sync` dates

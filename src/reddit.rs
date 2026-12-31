@@ -14,21 +14,21 @@ use std::time::Duration;
 
 use anyhow::Context;
 use log::{debug, warn};
-use reqwest::header::{HeaderValue, COOKIE};
+use reqwest::header::{COOKIE, HeaderValue};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
+use crate::backup::{BackupDump, BackupSource, ExportBookmark, PRIMARY_STREAM, RawKind, RawSink};
 use crate::config::own_then_configured;
 use crate::http::{
-    client_builder, header_text, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT,
+    DEFAULT_BACKOFF, RetryingClient, USER_AGENT, client_builder, header_text, read_body,
 };
 use crate::keys::RedditKeys;
-use crate::reddit::cookie::{refused_cookie_advice, SessionCookie};
+use crate::reddit::cookie::{SessionCookie, refused_cookie_advice};
 use crate::reddit::model::{RedditConfig, RedditListing, RedditListingEntry};
 use crate::secrets::ConfiguredSecret;
 use crate::source::{
-    page_is_caught_up, BookmarkDraft, DedupKey, Halt, Source, SourceError, UrlKey,
+    BookmarkDraft, DedupKey, Halt, Source, SourceError, UrlKey, page_is_caught_up,
 };
 
 /// Serves both endpoints, and matches the bookmark URLs.
@@ -459,8 +459,8 @@ async fn reddit_body(
     request: RedditRequest,
     cookie: Option<&SessionCookie>,
 ) -> Result<String, SourceError> {
-    use reqwest::header::CONTENT_TYPE;
     use reqwest::StatusCode;
+    use reqwest::header::CONTENT_TYPE;
 
     let RedditRequest { what, block_issue } = request;
 

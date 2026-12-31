@@ -6,13 +6,13 @@ use wiremock::{Mock, MockServer};
 
 use super::*;
 use crate::bookmark::{AccountState, AccountView, CleanupStore, OnDuplicate, WriteMode};
-use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
+use crate::cleanup_pass::{CleanupPass, PassOutcome, Plan, run_pass};
 use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
-use crate::linkding::fake::{held, json_answer, with, Change, Fake, Fault, Held};
+use crate::linkding::fake::{Change, Fake, Fault, Held, held, json_answer, with};
 use crate::log_context::naming_destination;
 use crate::source::SourceError;
-use crate::test_support::{capturing_logs, NO_DATING};
+use crate::test_support::{NO_DATING, capturing_logs};
 
 /// Moves each bookmark in `0` to the URL beside it.
 struct Moves(&'static [(&'static str, &'static str)]);
@@ -812,10 +812,12 @@ async fn a_text_that_is_only_part_of_the_new_note_is_not_cleared() {
     assert_eq!(counts(&outcome), (1, 0, 0));
     let stored = fake.bookmark(1);
     assert_eq!(stored["notes"], "Link");
-    assert!(stored["description"]
-        .as_str()
-        .unwrap()
-        .ends_with("HN Link: x"));
+    assert!(
+        stored["description"]
+            .as_str()
+            .unwrap()
+            .ends_with("HN Link: x")
+    );
 }
 
 /// The note stays where the user added to it, so a source that finds the field in use empty

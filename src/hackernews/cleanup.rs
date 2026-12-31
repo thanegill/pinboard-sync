@@ -8,12 +8,12 @@ use log::debug;
 use url::Url;
 
 use super::{
-    hn_link_line, links_within_page, AlgoliaClient, HackerNewsConfig, HackerNewsItem,
-    HackerNewsItemId, HackerNewsItemKind, HN_LINK,
+    AlgoliaClient, HN_LINK, HackerNewsConfig, HackerNewsItem, HackerNewsItemId, HackerNewsItemKind,
+    hn_link_line, links_within_page,
 };
 use crate::backup::RawSink;
-use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, PassOutcome, Plan};
+use crate::bookmark::{AccountState, Bookmark, BookmarkStore, is_no_title};
+use crate::cleanup_pass::{CleanupPass, PassOutcome, Plan, run_pass, two_pass_verdict};
 use crate::htmltext::collapse_whitespace;
 use crate::keys::HackerNewsKeys;
 use crate::source::SourceError;
@@ -193,15 +193,15 @@ impl CleanupPass for HackerNewsCleanupPass<'_> {
         };
         // A meta-post linking another item is stored at that item's URL, but its marker
         // names its own discussion: the URL's id would re-shape the wrong item.
-        if let Some(marker_id) = hn_link_marker_id(&bookmark.note) {
-            if marker_id != url_id {
-                debug!(
-                    "leaving {} unchanged; its note's HN Link marker \
+        if let Some(marker_id) = hn_link_marker_id(&bookmark.note)
+            && marker_id != url_id
+        {
+            debug!(
+                "leaving {} unchanged; its note's HN Link marker \
                      references item {marker_id}, not the URL's item {url_id} (meta-post)",
-                    bookmark.url
-                );
-                return Ok(Plan::Skipped);
-            }
+                bookmark.url
+            );
+            return Ok(Plan::Skipped);
         }
         let Some(item) = self.items.get(&url_id) else {
             return Ok(Plan::Skipped);

@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use url::Url;
 
 use super::{html_quotes, is_word_or_current, retag};
-use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+use crate::bookmark::{AccountState, Bookmark, BookmarkStore, is_no_title};
+use crate::cleanup_pass::{CleanupPass, Plan, run_pass};
 use crate::config::own_then_configured;
-use crate::github::gists::{gist_root_id, is_gist_host, GistConfig, GitHubGist, FILES};
+use crate::github::gists::{FILES, GistConfig, GitHubGist, gist_root_id, is_gist_host};
 use crate::github::{GitHubClient, GitHubConfig};
 use crate::htmltext::{blockquote, collapse_whitespace, is_lone_blockquote};
 use crate::source::SourceError;

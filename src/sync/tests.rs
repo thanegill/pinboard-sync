@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
 use super::*;
-use crate::source::{page_is_caught_up, DedupKey, Source, SourceError, UrlKey};
+use crate::source::{DedupKey, Source, SourceError, UrlKey, page_is_caught_up};
 use crate::test_support::{
-    listing_entry, replay, stored_at as bookmark, tag_list, FakePinboard, FakeReddit,
+    FakePinboard, FakeReddit, listing_entry, replay, stored_at as bookmark, tag_list,
 };
 use crate::timefmt::from_unix;
 use serde_json::json;
@@ -346,9 +346,10 @@ async fn prepare_new_drafts_stamps_flags_and_clears_dates_outside_the_age_cap() 
     let drafts = reddit.fetch().await.unwrap();
     let new = prepare_new_drafts(&reddit, drafts, &[], &job, from_unix(now).unwrap());
     assert_eq!(new.len(), 2);
-    assert!(new
-        .iter()
-        .all(|d| d.bookmark.read_later && d.bookmark.public));
+    assert!(
+        new.iter()
+            .all(|d| d.bookmark.read_later && d.bookmark.public)
+    );
     let find = |needle: &str| {
         new.iter()
             .find(|d| d.bookmark.url.as_str().contains(needle))

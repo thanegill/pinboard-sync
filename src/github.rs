@@ -14,18 +14,18 @@ use log::{debug, warn};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::backup::{BackupDump, BackupSource, RawKind, RawSink, PRIMARY_STREAM};
+use crate::backup::{BackupDump, BackupSource, PRIMARY_STREAM, RawKind, RawSink};
 use crate::bookmark::Bookmark;
 use crate::htmltext::{blockquote, html_to_plain};
 use crate::http::{
-    client_builder, header_text, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT,
+    DEFAULT_BACKOFF, RetryingClient, USER_AGENT, client_builder, header_text, read_body,
 };
 use crate::keys::GitHubKeys;
 use crate::log_context::ok_or_warn;
 use crate::secrets::ConfiguredSecret;
 use crate::source::{
-    deserialize_lenient, page_is_caught_up, BookmarkDraft, DedupKey, Halt, Source, SourceError,
-    UrlKey,
+    BookmarkDraft, DedupKey, Halt, Source, SourceError, UrlKey, deserialize_lenient,
+    page_is_caught_up,
 };
 use crate::tags::Tags;
 use gists::{GistConfig, GitHubGist};
@@ -383,7 +383,7 @@ impl GitHubClient {
     }
 
     fn build(token: ConfiguredSecret, config: GitHubConfig, base: String) -> anyhow::Result<Self> {
-        use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
+        use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 
         let mut auth =
             HeaderValue::from_str(&format!("Bearer {}", token.value)).with_context(|| {

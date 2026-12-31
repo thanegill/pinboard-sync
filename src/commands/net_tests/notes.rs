@@ -1,12 +1,12 @@
 //! What each source's cleanup makes of its notes on a linkding whose `note_field` or
 //! `quote_style` has changed.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::config::{LinkdingAccount, NoteField, QuoteStyle};
 use crate::htmltext::{html_to_markdown, quotes_to_markdown};
-use crate::linkding::fake::{held, with, Fake, Fault};
+use crate::linkding::fake::{Fake, Fault, held, with};
 use NoteField::{Description, Notes};
 use QuoteStyle::{Html, Markdown};
 

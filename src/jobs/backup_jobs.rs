@@ -5,12 +5,12 @@
 use std::future::Future;
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use log::warn;
 
 use super::{
-    build_every, build_job, build_selected, refuse_secret_flag_for_several, Built, Selection,
-    SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
+    Built, Selection, SkippedTarget, SourceAccount, SourceClient, SyncJob, SyncOverrides,
+    build_every, build_job, build_selected, refuse_secret_flag_for_several,
 };
 use crate::backup::{self, BackupSource};
 use crate::bookmark::WriteMode;
@@ -204,10 +204,12 @@ fn build_all_backup_plan(config: &Config) -> Result<BackupPlan> {
     destinations.extend(Destination::linkding(config));
     let built = build_destination_backup_jobs(&destinations, TokenFlag::NotTaken);
     let nothing_configured = config.pinboard.is_empty() && config.linkding.is_empty();
-    if nothing_configured && plan.jobs.is_empty() && plan.skipped.is_empty() {
-        if let Some(SkippedTarget { reason, .. }) = built.skipped.first() {
-            bail!("backup --all found nothing to back up: no account is configured, and {reason}");
-        }
+    if nothing_configured
+        && plan.jobs.is_empty()
+        && plan.skipped.is_empty()
+        && let Some(SkippedTarget { reason, .. }) = built.skipped.first()
+    {
+        bail!("backup --all found nothing to back up: no account is configured, and {reason}");
     }
     // Never silent: an unprovisioned sops secret would quietly drop an account from a
     // nightly run that still exits 0. A failed target makes the manifest incomplete.

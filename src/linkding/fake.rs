@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use super::{clash_key, LinkdingClient};
+use super::{LinkdingClient, clash_key};
 use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
 

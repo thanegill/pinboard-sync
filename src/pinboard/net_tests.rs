@@ -1,8 +1,8 @@
 use super::*;
 use crate::bookmark::WriteOutcome;
 use crate::test_support::{
-    assert_quotes_capped_excerpt, capturing_logs, long_error_page, stored_at, tag_list,
-    ERROR_PAGE_TAIL, SHORT_READ_TIMEOUT,
+    ERROR_PAGE_TAIL, SHORT_READ_TIMEOUT, assert_quotes_capped_excerpt, capturing_logs,
+    long_error_page, stored_at, tag_list,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -727,7 +727,7 @@ async fn add_stops_halving_once_the_fields_besides_the_note_are_over_the_next_bu
 mod between_the_budget_and_the_limit {
     use super::*;
     use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
-    use crate::cleanup_pass::{run_pass, CleanupPass, PassOutcome, Plan};
+    use crate::cleanup_pass::{CleanupPass, PassOutcome, Plan, run_pass};
     use crate::source::SourceError;
     use crate::test_support::NO_DATING;
 
@@ -1326,7 +1326,7 @@ async fn successive_writes_wait_out_the_rate_limit_between_them() {
 mod under_a_lower_limit {
     use super::*;
     use crate::bookmark::{AccountView, CleanupStore, OnDuplicate, WriteMode};
-    use crate::cleanup_pass::{run_pass, CleanupPass, Plan};
+    use crate::cleanup_pass::{CleanupPass, Plan, run_pass};
     use crate::source::SourceError;
     use crate::test_support::NO_DATING;
 

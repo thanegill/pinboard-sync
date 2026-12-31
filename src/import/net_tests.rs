@@ -4,7 +4,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::config::{NoteField, NoteTarget};
-use crate::linkding::fake::{held, Change, Fake, Fault, Held};
+use crate::linkding::fake::{Change, Fake, Fault, Held, held};
 use crate::test_support::{
     capturing_logs, capturing_stdout, open_destination, stored_at, tag_list, warnings,
 };

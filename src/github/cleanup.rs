@@ -10,18 +10,18 @@ use anyhow::Context;
 use time::OffsetDateTime;
 use url::Url;
 
-use super::{github_note, repo_path, GitHubClient, GitHubConfig, GitHubRepo, HOMEPAGE_SEPARATOR};
+use super::{GitHubClient, GitHubConfig, GitHubRepo, HOMEPAGE_SEPARATOR, github_note, repo_path};
 use crate::backup::RawSink;
-use crate::bookmark::{is_no_title, AccountState, Bookmark, BookmarkStore};
-use crate::cleanup_pass::{run_pass, two_pass_verdict, CleanupPass, Plan};
+use crate::bookmark::{AccountState, Bookmark, BookmarkStore, is_no_title};
+use crate::cleanup_pass::{CleanupPass, Plan, run_pass, two_pass_verdict};
 use crate::config::own_then_configured;
 use crate::htmltext::{collapse_whitespace, html_to_plain, is_lone_blockquote};
 use crate::keys::url_key;
 use crate::pinboard::TRUNCATION_MARKER;
 use crate::source::SourceError;
-use crate::tags::{prefixed, TagCase, Tags};
+use crate::tags::{TagCase, Tags, prefixed};
 use crate::timefmt::DateOpts;
-use crate::urls::{lone_url, UrlExt};
+use crate::urls::{UrlExt, lone_url};
 
 mod gists;
 

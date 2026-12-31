@@ -16,6 +16,8 @@ let
       fileset = lib.fileset.unions [
         ../Cargo.toml
         ../Cargo.lock
+        ../clippy.toml
+        ../deny.toml
         ../src
         ../tests
       ];
@@ -30,7 +32,7 @@ let
     env.PROPTEST_RNG_SEED = 1;
   };
   # Built once for the package and the checks. Only the program itself is a release build:
-  # the tests need the `debug_assert!`s that one leaves out.
+  # the tests and checks need the `debug_assert!`s that one leaves out.
   cargoArtifacts = craneLib.buildDepsOnly (
     common
     // {

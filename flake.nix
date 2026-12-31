@@ -112,24 +112,58 @@
               }
             );
 
-            nix-lint =
-              pkgs.runCommand "saved-bookmark-sync-nix-lint"
+            clippy = craneLib.cargoClippy (
+              forChecks
+              // {
+                cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+                doInstallCargoArtifacts = false;
+              }
+            );
+
+            docs = craneLib.cargoDoc (
+              forChecks
+              // {
+                cargoDocExtraArgs = "--no-deps --document-private-items";
+                env = forChecks.env // {
+                  RUSTDOCFLAGS = "--deny warnings";
+                };
+              }
+            );
+
+            # Without the known security holes: their list is on the internet, so CI's `lint`
+            # job checks them.
+            dependencies = craneLib.cargoDeny (
+              forChecks
+              // {
+                cargoExtraArgs = "--locked";
+                nativeBuildInputs = forChecks.nativeBuildInputs ++ [ pkgs.cargo-machete ];
+                preBuild = "cargo machete";
+              }
+            );
+
+            text =
+              pkgs.runCommand "saved-bookmark-sync-text"
                 {
                   nativeBuildInputs = [
-                    pkgs.nixfmt
-                    pkgs.statix
+                    pkgs.actionlint
+                    pkgs.cargo
                     pkgs.deadnix
+                    pkgs.nixfmt
+                    pkgs.rustfmt
+                    pkgs.statix
+                    pkgs.typos
+                    pkgs.zizmor
                   ];
-                  src = lib.fileset.toSource {
-                    root = ./.;
-                    fileset = lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
-                  };
                 }
                 ''
-                  cd "$src"
+                  cd ${self}
+                  cargo fmt --check
                   find . -name '*.nix' -exec nixfmt --check {} +
                   statix check .
                   deadnix --fail .
+                  typos
+                  actionlint .github/workflows/*.yml
+                  zizmor --offline .github
                   touch "$out"
                 '';
 

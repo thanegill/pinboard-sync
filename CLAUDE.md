@@ -13,30 +13,26 @@ and where the full reason lives; the module docs (`//!`) describe everything els
 Run all tooling through the Nix dev shell so versions match the flake:
 
 ```sh
+nix flake check                              # every check but those that need the internet or, on macOS, a Linux VM; CI's `flake` job
 nix develop --command cargo build
 nix develop --command cargo test
 nix develop --command cargo test <name>      # single test
 PROPTEST_CASES=10000 nix develop --command cargo test  # property tests past test_support::proptest_config's 64 cases
-nix develop --command cargo clippy --all-targets -- -D warnings
-nix develop --command cargo fmt --check
-nix develop --command cargo machete          # fails on an unused dependency
-nix develop --command cargo deny --locked check  # advisories, licenses, duplicates, sources (deny.toml)
-nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
-nix flake check                              # builds the package + runs all tests + evaluates the NixOS module and config-checks its TOML + lints the Nix files
-nix build .#checks.aarch64-linux.linkding -L  # runs the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
+nix build .#checks.aarch64-darwin.<name> -L  # one check: package, network-tests, clippy, docs, dependencies (cargo-deny and cargo-machete), text (formatting, spelling, the Nix files, the workflows), nixos-module
+nix build .#checks.aarch64-linux.linkding -L  # the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
 nix build .#checks.aarch64-linux.module -L  # likewise the VM test of the NixOS module's secrets, and of its units taking turns (nix/tests/module.nix)
+nix develop --command cargo fmt
 nix fmt                                      # formats the Nix files (nixfmt, via nixfmt-tree)
-RUSTDOCFLAGS='-D warnings' nix develop --command cargo doc --document-private-items --no-deps  # fails on a rustdoc warning
-nix develop --command typos                  # spell-checks the tree; false positives go in _typos.toml
-nix develop --command actionlint             # lints the workflows, with shellcheck on their scripts
-nix develop --command zizmor --offline .github/  # audits the workflows and dependabot.yml for security problems
+nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
+nix develop --command cargo deny --locked check advisories  # known security holes: needs the internet, so CI's `lint` job
+nix develop --command zizmor .github/        # likewise the audits of the workflows that ask GitHub, with a GH_TOKEN
 ```
 
-**CI's `lint` job is part of the gate**, beside clippy and fmt: run typos, actionlint,
-zizmor, cargo-machete, `cargo deny --locked check` and the rustdoc build before pushing. An
-exception goes where the tool reads it, as narrowly as it can be and with its reason: a word
-in `_typos.toml`, a dependency cargo-machete can't see used in `ignored` under
-`[package.metadata.cargo-machete]`, an advisory `ignore` in `deny.toml`.
+**CI's `gate` job passes only if the others do**, and master requires it: a new job that must
+pass goes in its `needs`, not in the ruleset. An exception to a check goes where the tool
+reads it, as narrowly as it can be and with its reason: a word in `_typos.toml`, a dependency
+cargo-machete can't see used in `ignored` under `[package.metadata.cargo-machete]`, an
+advisory `ignore` in `deny.toml`.
 
 **Prefer a lint to a rule here.** A rule that can be checked mechanically goes in
 `Cargo.toml`'s `[lints.clippy]`, `clippy.toml` (`disallowed-methods`, `-types`, `-macros`),

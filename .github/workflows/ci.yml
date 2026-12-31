@@ -1,15 +1,12 @@
 name: CI
 
-# Runs the same gate as the local dev shell on every PR and every push to master, as three
-# parallel jobs: `gate` runs fmt + clippy + the full test suite, `flake` runs
-# `nix flake check` (the sandboxed package build, all tests, the Nix lint, the NixOS
-# module evaluated with `config check` run on its rendered TOML, and VM tests of the
-# module and the linkding API), and `lint` spell-checks the tree with typos, lints the
-# workflows with actionlint, audits them and dependabot.yml with zizmor, builds the docs,
-# private items included, with rustdoc warnings as errors, and runs cargo-machete for
-# unused dependencies and cargo-deny (deny.toml: RustSec advisories, licenses, duplicate
-# versions, sources). A push to a PR's branch runs once, as the PR; a branch with no PR
-# doesn't run.
+# Runs on every PR and every push to master. `flake` runs `nix flake check`: the package
+# build, all tests, clippy, the docs, the dependencies, the formatting and spelling of the
+# tree, the workflows, the NixOS module, and the VM tests of the module and the linkding
+# API. `lint` checks what needs the internet and so can't be part of that: RustSec's
+# advisories, and zizmor's audits that ask GitHub about the actions. `gate` passes only if
+# all of them did, so that master's ruleset covers a new job once `gate` needs it. A push
+# to a PR's branch runs once, as the PR; a branch with no PR doesn't run.
 
 on:
   push:
@@ -24,26 +21,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
-    name: gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-
-      - name: cargo fmt --check
-        run: nix develop --command cargo fmt --check
-
-      - name: cargo clippy -D warnings
-        run: nix develop --command cargo clippy --all-targets -- -D warnings
-
-      - name: cargo test
-        run: nix develop --command cargo test
-
   flake:
     name: flake
     runs-on: ubuntu-latest
@@ -69,12 +46,8 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: typos
-        run: nix develop --command typos
-
-      - name: actionlint
-        if: ${{ !cancelled() }}
-        run: nix develop --command actionlint
+      - name: cargo deny check advisories
+        run: nix develop --command cargo deny --locked check advisories
 
       - name: zizmor
         if: ${{ !cancelled() }}
@@ -82,16 +55,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: nix develop --command zizmor .github/
 
-      - name: cargo doc -D warnings
-        if: ${{ !cancelled() }}
+  # Runs even after a failure or a cancellation: a skipped job counts as passed for a ruleset.
+  gate:
+    name: gate
+    if: always()
+    needs: [flake, lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job above passed
         env:
-          RUSTDOCFLAGS: -D warnings
-        run: nix develop --command cargo doc --document-private-items --no-deps
-
-      - name: cargo machete
-        if: ${{ !cancelled() }}
-        run: nix develop --command cargo machete
-
-      - name: cargo deny check
-        if: ${{ !cancelled() }}
-        run: nix develop --command cargo deny --locked check
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [[ $RESULTS =~ ^success(\ success)*$ ]]

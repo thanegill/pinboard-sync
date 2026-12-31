@@ -7,6 +7,7 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
@@ -14,6 +15,7 @@
       self,
       nixpkgs,
       flake-parts,
+      crane,
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
@@ -43,12 +45,14 @@
         in
         {
           packages = {
-            default = pkgs.callPackage ./nix/package.nix { };
+            default = pkgs.callPackage ./nix/package.nix { craneLib = crane.mkLib pkgs; };
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # What a release ships: linked against musl, so it needs nothing of the system it
             # runs on, where the default one needs this very glibc from the Nix store.
-            static = pkgs.pkgsStatic.callPackage ./nix/package.nix { };
+            static = pkgs.pkgsStatic.callPackage ./nix/package.nix {
+              craneLib = crane.mkLib pkgs.pkgsStatic;
+            };
           };
 
           formatter = pkgs.nixfmt-tree;

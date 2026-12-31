@@ -24,6 +24,7 @@ nix build .#checks.aarch64-linux.module -L  # likewise the VM test of the NixOS 
 nix develop --command cargo fmt
 nix fmt                                      # formats the Nix files (nixfmt, via nixfmt-tree)
 nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
+nix develop --command cargo llvm-cov         # test coverage: CI fails below the share of lines that its `coverage` job names
 nix develop --command cargo deny --locked check advisories  # known security holes: needs the internet, so CI's `lint` job
 nix develop --command zizmor .github/        # likewise the audits of the workflows that ask GitHub, with a GH_TOKEN
 ```

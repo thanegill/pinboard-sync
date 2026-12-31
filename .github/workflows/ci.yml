@@ -5,10 +5,11 @@ name: CI
 # tree, the workflows, the NixOS module, and the VM tests of the module and the linkding
 # API. `lint` checks what needs the internet and so can't be part of that: RustSec's
 # advisories, and zizmor's audits that ask GitHub about the actions.
-# `minimum-rust-version` builds with the `rust-version` of Cargo.toml, and `mutants` warns
-# of changed lines that no test notices. `gate` passes only if all but `mutants` did, so
-# that master's ruleset covers a new job once `gate` needs it. A push to a PR's branch
-# runs once, as the PR; a branch with no PR doesn't run.
+# `minimum-rust-version` builds with the `rust-version` of Cargo.toml, `coverage` fails
+# below a share of tested lines, and `mutants` warns of changed lines that no test
+# notices. `gate` passes only if all but `mutants` did, so that master's ruleset covers a
+# new job once `gate` needs it. A push to a PR's branch runs once, as the PR; a branch
+# with no PR doesn't run.
 
 on:
   push:
@@ -71,6 +72,23 @@ jobs:
           rustup toolchain install "$version" --profile minimal
           cargo "+$version" check --locked
 
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      # Files that hold only tests don't count, but a test module inside another file does.
+      - name: cargo llvm-cov
+        run: >-
+          nix develop --command cargo llvm-cov --fail-under-lines 97
+          --ignore-filename-regex '/(net_tests/|fake\.rs|test_support\.rs)'
+
   # Only a warning: some changes that no test notices don't matter. So `gate` doesn't need it.
   mutants:
     name: mutants
@@ -113,7 +131,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [flake, lint, minimum-rust-version]
+    needs: [flake, lint, minimum-rust-version, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Every job above passed

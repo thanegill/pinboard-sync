@@ -686,6 +686,6 @@ fn error_excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests;
 
-/// Tests that need a socket; the flake skips `net_tests` in the Nix build sandbox.
+/// Tests that need a socket.
 #[cfg(test)]
 mod net_tests;

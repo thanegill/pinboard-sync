@@ -7,6 +7,7 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
@@ -14,6 +15,7 @@
       self,
       nixpkgs,
       flake-parts,
+      crane,
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
@@ -40,15 +42,19 @@
               wrapProgram "$out/bin/cargo-mutants" --set CARGO_BUILD_BUILD_DIR target
             '';
           };
+          craneLib = crane.mkLib pkgs;
+          inherit (self'.packages.default) forChecks;
         in
         {
           packages = {
-            default = pkgs.callPackage ./nix/package.nix { };
+            default = pkgs.callPackage ./nix/package.nix { inherit craneLib; };
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # What a release ships: linked against musl, so it needs nothing of the system it
             # runs on, where the default one needs this very glibc from the Nix store.
-            static = pkgs.pkgsStatic.callPackage ./nix/package.nix { };
+            static = pkgs.pkgsStatic.callPackage ./nix/package.nix {
+              craneLib = crane.mkLib pkgs.pkgsStatic;
+            };
           };
 
           formatter = pkgs.nixfmt-tree;
@@ -76,24 +82,88 @@
           checks = {
             package = self'.packages.default;
 
-            nix-lint =
-              pkgs.runCommand "saved-bookmark-sync-nix-lint"
+            # On Linux the sandbox has a loopback and ports of its own. A Mac shares its
+            # 16,384 with every program, and holds each for 30 seconds after its connection
+            # ends, so the tests run there in two halves of about as many connections each,
+            # with a pause between them and on few threads.
+            network-tests = craneLib.mkCargoDerivation (
+              forChecks
+              // {
+                pnameSuffix = "-network-tests";
+                doInstallCargoArtifacts = false;
+                __darwinAllowLocalNetworking = true;
+                buildPhaseCargoCommand =
+                  if pkgs.stdenv.hostPlatform.isDarwin then
+                    ''
+                      export RUST_TEST_THREADS=4
+                      first_half=(
+                        github::cleanup::net_tests
+                        github::net_tests
+                        http::net_tests
+                        linkding::cleanup::net_tests
+                        linkding::net_tests
+                      )
+                      cargo test --locked -- "''${first_half[@]}"
+                      sleep 30
+                      cargo test --locked -- net_tests "''${first_half[@]/#/--skip=}"
+                    ''
+                  else
+                    "cargo test --locked -- net_tests";
+              }
+            );
+
+            clippy = craneLib.cargoClippy (
+              forChecks
+              // {
+                cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+                doInstallCargoArtifacts = false;
+              }
+            );
+
+            docs = craneLib.cargoDoc (
+              forChecks
+              // {
+                cargoDocExtraArgs = "--no-deps --document-private-items";
+                env = forChecks.env // {
+                  RUSTDOCFLAGS = "--deny warnings";
+                };
+              }
+            );
+
+            # Without the known security holes: their list is on the internet, so CI's `lint`
+            # job checks them.
+            dependencies = craneLib.cargoDeny (
+              forChecks
+              // {
+                cargoExtraArgs = "--locked";
+                nativeBuildInputs = forChecks.nativeBuildInputs ++ [ pkgs.cargo-machete ];
+                preBuild = "cargo machete";
+              }
+            );
+
+            text =
+              pkgs.runCommand "saved-bookmark-sync-text"
                 {
                   nativeBuildInputs = [
-                    pkgs.nixfmt
-                    pkgs.statix
+                    pkgs.actionlint
+                    pkgs.cargo
                     pkgs.deadnix
+                    pkgs.nixfmt
+                    pkgs.rustfmt
+                    pkgs.statix
+                    pkgs.typos
+                    pkgs.zizmor
                   ];
-                  src = lib.fileset.toSource {
-                    root = ./.;
-                    fileset = lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
-                  };
                 }
                 ''
-                  cd "$src"
+                  cd ${self}
+                  cargo fmt --check
                   find . -name '*.nix' -exec nixfmt --check {} +
                   statix check .
                   deadnix --fail .
+                  typos
+                  actionlint .github/workflows/*.yml
+                  zizmor --offline .github
                   touch "$out"
                 '';
 

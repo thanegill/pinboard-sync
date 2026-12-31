@@ -1097,12 +1097,10 @@ needs a package providing `bin/sh` on each unit's `path`.
 Run everything through the Nix dev shell so versions match the flake:
 
 ```sh
+nix flake check        # builds the package, runs all tests and every other check that needs no internet
 nix develop --command cargo test
-nix develop --command cargo clippy --all-targets -- -D warnings
-nix develop --command cargo fmt --check
-nix flake check        # builds the package (runs the hermetic tests) + evaluates the module and config-checks its TOML + lints the Nix files
+nix develop --command cargo fmt
 nix fmt                # formats the Nix files
 ```
 
-CI also runs a `lint` job; [CLAUDE.md](CLAUDE.md) lists its commands and describes the
-architecture.
+[CLAUDE.md](CLAUDE.md) lists more commands and describes the architecture.

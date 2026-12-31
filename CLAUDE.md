@@ -13,30 +13,26 @@ and where the full reason lives; the module docs (`//!`) describe everything els
 Run all tooling through the Nix dev shell so versions match the flake:
 
 ```sh
+nix flake check                              # every check but those that need the internet or, on macOS, a Linux VM; CI's `flake` job
 nix develop --command cargo build
 nix develop --command cargo test
 nix develop --command cargo test <name>      # single test
 PROPTEST_CASES=10000 nix develop --command cargo test  # property tests past test_support::proptest_config's 64 cases
-nix develop --command cargo clippy --all-targets -- -D warnings
-nix develop --command cargo fmt --check
-nix develop --command cargo machete          # fails on an unused dependency
-nix develop --command cargo deny --locked check  # advisories, licenses, duplicates, sources (deny.toml)
-nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
-nix flake check                              # builds the package (runs tests) + evaluates the NixOS module and config-checks its TOML + lints the Nix files
-nix build .#checks.aarch64-linux.linkding -L  # runs the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
+nix build .#checks.aarch64-darwin.<name> -L  # one check: package, network-tests, clippy, docs, dependencies (cargo-deny and cargo-machete), text (formatting, spelling, the Nix files, the workflows), nixos-module
+nix build .#checks.aarch64-linux.linkding -L  # the linkding VM test, its API and our client (nix/tests/linkding.nix), which `nix flake check` skips on macOS
 nix build .#checks.aarch64-linux.module -L  # likewise the VM test of the NixOS module's secrets, and of its units taking turns (nix/tests/module.nix)
+nix develop --command cargo fmt
 nix fmt                                      # formats the Nix files (nixfmt, via nixfmt-tree)
-RUSTDOCFLAGS='-D warnings' nix develop --command cargo doc --document-private-items --no-deps  # fails on a rustdoc warning
-nix develop --command typos                  # spell-checks the tree; false positives go in _typos.toml
-nix develop --command actionlint             # lints the workflows, with shellcheck on their scripts
-nix develop --command zizmor --offline .github/  # audits the workflows and dependabot.yml for security problems
+nix develop --command cargo mutants --in-diff <diff>  # mutation-tests the lines a diff file changes
+nix develop --command cargo deny --locked check advisories  # known security holes: needs the internet, so CI's `lint` job
+nix develop --command zizmor .github/        # likewise the audits of the workflows that ask GitHub, with a GH_TOKEN
 ```
 
-**CI's `lint` job is part of the gate**, beside clippy and fmt: run typos, actionlint,
-zizmor, cargo-machete, `cargo deny --locked check` and the rustdoc build before pushing. An
-exception goes where the tool reads it, as narrowly as it can be and with its reason: a word
-in `_typos.toml`, a dependency cargo-machete can't see used in `ignored` under
-`[package.metadata.cargo-machete]`, an advisory `ignore` in `deny.toml`.
+**CI's `gate` job passes only if the others do**, and master requires it: a new job that must
+pass goes in its `needs`, not in the ruleset. An exception to a check goes where the tool
+reads it, as narrowly as it can be and with its reason: a word in `_typos.toml`, a dependency
+cargo-machete can't see used in `ignored` under `[package.metadata.cargo-machete]`, an
+advisory `ignore` in `deny.toml`.
 
 **Prefer a lint to a rule here.** A rule that can be checked mechanically goes in
 `Cargo.toml`'s `[lints.clippy]`, `clippy.toml` (`disallowed-methods`, `-types`, `-macros`),
@@ -183,10 +179,14 @@ cookie (#78), so it must not fire the hook.
 
 ## Gotchas
 
-- **The Nix package build skips `net_tests`**, since the sandbox forbids sockets, so a test
-  outside a `net_tests` module must stay hermetic or it fails only under `nix flake check`.
-  Reproduce a build-only proptest failure with
-  `PROPTEST_RNG_SEED=1 nix develop --command cargo test --release`.
+- **The package build skips `net_tests`, and the check `network-tests` runs them**: some have
+  short time limits, on which a busy host that builds the package shouldn't fail. So a test
+  that needs a socket goes in a `net_tests` module, and one outside must stay hermetic. The
+  check's sandbox has a loopback but no internet and no name lookup, so a test reaches only
+  a server it starts. On macOS the connections take ports from the whole machine, so
+  [`flake.nix`](flake.nix) runs those tests in two halves there; run single tests while
+  working, or the same halves. Reproduce a build-only proptest failure with
+  `PROPTEST_RNG_SEED=1 nix develop --command cargo test`.
 - **[`tests/program`](tests/program/main.rs) starts the built program**, on Linux against
   every service, through a proxy that knows their hosts: a new host goes in its `HOSTS`. Its
   `net_tests` need a socket too, and `support::Scratch` is its `scratch_dir`.
@@ -197,4 +197,4 @@ cookie (#78), so it must not fire the hook.
   ~2.5-minute `CONNECT_BACKOFF`.
 - **Nix sees only git-tracked files**: when dev-shell `cargo` passes but `nix flake check`
   says `file not found`, `git add` the new file, or add it to
-  [`nix/package.nix`](nix/package.nix)'s fileset if it is outside `src/`.
+  [`nix/package.nix`](nix/package.nix)'s fileset if it is outside `src/` and `tests/`.

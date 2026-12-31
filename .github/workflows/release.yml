@@ -14,11 +14,11 @@ name: Release
 # master and that Cargo.toml and Cargo.lock at it carry the tag's version, and fails
 # before anything is published otherwise. It then takes the release notes from the
 # changelog's [0.7.0] section, failing if it is missing or empty, and builds the binary
-# through the flake (which also runs the test suite) and runs it in an empty root
-# directory, where nothing of Nix is there to help it, all with a read-only token. The
-# `publish` job, the only one that can write, creates the GitHub release with that
-# binary and notes and then moves the rolling `latest` tag forward to the tagged commit.
-# It never moves the version tag itself.
+# through the flake (which also runs the tests that need no socket) and runs it in an
+# empty root directory, where nothing of Nix is there to help it, all with a read-only
+# token. The `publish` job, the only one that can write, creates the GitHub release with
+# that binary and notes and then moves the rolling `latest` tag forward to the tagged
+# commit. It never moves the version tag itself.
 #
 # A manual run (`gh workflow run release.yml -f rehearse=true`, or "Run workflow" in the
 # Actions tab) rehearses all of that against throwaway refs instead. It checks out
@@ -154,7 +154,7 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      # Builds the binary and runs the (sandbox-safe) test suite via doCheck.
+      # Builds the binary and runs the tests that need no socket via doCheck.
       - name: Build the release binary
         run: nix build .#static --print-build-logs
 

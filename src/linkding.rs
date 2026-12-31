@@ -462,7 +462,7 @@ impl LinkdingClient {
         let read = self.read_all().await?;
         let mut records = cleanup::Records::up_to(read.latest_change);
         for (id, raw) in read.listings.into_iter().flat_map(|(_, held)| held) {
-            let stored = self.parse(id, raw.clone())?;
+            let stored = self.parse(id, &raw)?;
             let url = Url::parse(&stored.url)
                 .inspect_err(|e| {
                     warn!("skipping bookmark {id} with an unparseable URL: {e}");
@@ -490,8 +490,8 @@ impl LinkdingClient {
         }
     }
 
-    fn parse(&self, id: i64, stored: Value) -> Result<LinkdingBookmark> {
-        serde_json::from_value(stored).map_err(|e| {
+    fn parse(&self, id: i64, stored: &Value) -> Result<LinkdingBookmark> {
+        LinkdingBookmark::deserialize(stored).map_err(|e| {
             let problem = redact(&e.to_string(), &[&self.token]);
             anyhow!("parsing bookmark {id}: {problem}")
         })
@@ -890,8 +890,8 @@ impl BackupSource for LinkdingClient {
                 .context("writing bookmarks")?;
             sink.push(listing.stream(), RawKind::Json, &body);
             let parsed = bookmarks
-                .into_iter()
-                .map(|(id, bookmark)| self.parse(id, bookmark).map(ExportBookmark::from))
+                .iter()
+                .map(|(id, bookmark)| self.parse(*id, bookmark).map(ExportBookmark::from))
                 .collect::<Result<Vec<_>>>();
             records = records.and_then(|mut all: Vec<ExportBookmark>| {
                 all.extend(parsed?);

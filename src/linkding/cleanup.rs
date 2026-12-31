@@ -907,7 +907,7 @@ impl LinkdingClient {
                 let page: Page = self.listed(page)?;
                 let changed = page.results.into_iter().map(|raw| {
                     let id = id_of(&raw)?;
-                    let stored = self.parse(id, raw.clone())?;
+                    let stored = self.parse(id, &raw)?;
                     Ok((id, raw, stored))
                 });
                 changed.collect::<Result<Vec<_>>>()
@@ -1015,7 +1015,7 @@ impl LinkdingClient {
     async fn read_one(&self, id: i64) -> Result<Option<Known>> {
         let endpoint = self.bookmark_endpoint(id, "")?;
         self.read(&endpoint, &[], |raw| {
-            let stored = self.parse(id, raw.clone())?;
+            let stored = self.parse(id, &raw)?;
             Ok(Known::new(id, None, &raw, stored))
         })
         .await
@@ -1184,7 +1184,7 @@ impl LinkdingClient {
         let answer = self.answer::<Value>(&endpoint, resp, Access::Write).await;
         match answer {
             Ok(raw) => {
-                let stored = self.parse(id, raw.clone()).map_err(Attempt::Unknown)?;
+                let stored = self.parse(id, &raw).map_err(Attempt::Unknown)?;
                 Ok(Some(Known::new(id, None, &raw, stored)))
             }
             Err(error) if status == StatusCode::BAD_REQUEST => {

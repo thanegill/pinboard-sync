@@ -1955,10 +1955,11 @@ async fn a_backup_takes_back_the_last_manifests_claim_before_it_fetches() {
     let (seen, read_during_fetch) = (Arc::clone(&claims), manifest.clone());
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
-            let text = std::fs::read_to_string(&read_during_fetch).unwrap_or_default();
-            seen.lock()
-                .unwrap()
-                .push(text.contains("\"complete\": true"));
+            let is_claimed = read_during_fetch.exists()
+                && std::fs::read_to_string(&read_during_fetch)
+                    .unwrap()
+                    .contains("\"complete\": true");
+            seen.lock().unwrap().push(is_claimed);
             ResponseTemplate::new(200).set_body_json(serde_json::json!([]))
         })
         .mount(&github)

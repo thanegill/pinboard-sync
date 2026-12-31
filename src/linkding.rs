@@ -21,6 +21,7 @@ use crate::http::{
     backoff_if_transient, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
     Verdict, ELLIPSIS, USER_AGENT,
 };
+use crate::log_context::ok_or_warn;
 use crate::secrets::SecretSpec;
 use crate::source::{DedupKey, SourceError};
 use crate::tags::{folded, Tags};
@@ -457,11 +458,9 @@ impl LinkdingClient {
         let mut records = cleanup::Records::up_to(read.latest_change);
         for (id, raw) in read.listings.into_iter().flat_map(|(_, held)| held) {
             let stored = self.parse(id, &raw)?;
-            let url = Url::parse(&stored.url)
-                .inspect_err(|e| {
-                    warn!("skipping bookmark {id} with an unparseable URL: {e}");
-                })
-                .ok();
+            let url = ok_or_warn(Url::parse(&stored.url), |e| {
+                warn!("skipping bookmark {id} with an unparseable URL: {e}");
+            });
             records.read(id, url.clone(), &raw, stored.clone());
             bookmarks.extend(url.map(|url| self.bookmark(url, stored)));
         }

@@ -10,7 +10,7 @@ use crate::htmltext::{blockquote, collapse_whitespace};
 use crate::keys::RedditKeys;
 use crate::source::{BookmarkDraft, UrlKey};
 use crate::tags::{prefixed, Tags};
-use crate::urls::host_matches;
+use crate::urls::{as_url, host_matches};
 
 /// A Reddit "Listing" envelope (`{ "kind": "Listing", "data": { ... } }`).
 #[derive(Debug, Deserialize)]
@@ -518,7 +518,7 @@ fn over18_dest(url: &Url) -> Option<Url> {
         return None;
     }
     let dest = url.query_pairs().find(|(key, _)| key == "dest")?.1;
-    Url::parse(&dest).ok()
+    as_url(&dest)
 }
 
 #[cfg(test)]

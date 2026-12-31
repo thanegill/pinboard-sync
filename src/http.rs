@@ -379,18 +379,24 @@ pub async fn recording_waits<T>(fut: impl Future<Output = T>) -> (T, Vec<Duratio
         .await
 }
 
+/// The text of the header `name`, or `None` when it is absent or not plain ASCII.
+pub fn header_text(
+    headers: &reqwest::header::HeaderMap,
+    name: impl reqwest::header::AsHeaderName,
+) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
 /// The wait a `Retry-After` header asks for, as of `now`: delta-seconds, or an HTTP-date
 /// (one already past is no wait). `None` when the header is absent or unparseable.
 pub fn retry_after(headers: &reqwest::header::HeaderMap, now: OffsetDateTime) -> Option<Duration> {
-    let value = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
+    let value = header_text(headers, reqwest::header::RETRY_AFTER)?.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
-    let at = OffsetDateTime::parse(value, &Rfc2822).ok()?;
+    let Ok(at) = OffsetDateTime::parse(value, &Rfc2822) else {
+        return None;
+    };
     Some((at - now).try_into().unwrap_or(Duration::ZERO))
 }
 
@@ -619,17 +625,27 @@ pub const REDACTED: &str = "[redacted]";
 
 /// `resp`'s body. When the caller acts on it (`decides`), a read cut off partway is an
 /// error under `context`, without the URL, since a partial body could pass for another
-/// answer; otherwise it only feeds an error excerpt, and a failed read leaves it empty.
+/// answer; otherwise it is [`body_to_quote`]'s.
 pub async fn read_body(
     resp: reqwest::Response,
     decides: bool,
     context: impl FnOnce() -> String,
 ) -> Result<String> {
-    match resp.text().await {
-        Ok(body) => Ok(body),
-        Err(read_error) if decides => Err(read_error.without_url()).with_context(context),
-        Err(_) => Ok(String::new()),
+    if !decides {
+        return Ok(body_to_quote(resp).await);
     }
+    let read = resp.text().await;
+    read.map_err(reqwest::Error::without_url)
+        .with_context(context)
+}
+
+/// `resp`'s body for an error excerpt, or an empty one when it can't be read, as the debug
+/// log then says.
+pub async fn body_to_quote(resp: reqwest::Response) -> String {
+    resp.text().await.unwrap_or_else(|e| {
+        log::debug!("reading the body of a failure: {}", e.without_url());
+        String::new()
+    })
 }
 
 /// The error `"{what}: {excerpt}"` (just `"{what}"` for a blank body), with the whole body

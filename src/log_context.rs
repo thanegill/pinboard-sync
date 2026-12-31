@@ -67,6 +67,17 @@ pub fn expect_source() {
     );
 }
 
+/// The value of `result`, or `None` once `warn` has logged why there is none.
+pub fn ok_or_warn<T, E>(result: Result<T, E>, warn: impl FnOnce(E)) -> Option<T> {
+    result.map_or_else(
+        |error| {
+            warn(error);
+            None
+        },
+        Some,
+    )
+}
+
 /// The text to log for `record`: its message, after the labels of what it is about.
 pub fn line(record: &log::Record) -> String {
     let prefix = |label: &'static LocalKey<String>| {

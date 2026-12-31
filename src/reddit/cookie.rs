@@ -47,7 +47,7 @@ impl TryFrom<ConfiguredSecret> for SessionCookie {
     type Error = NoSession;
     fn try_from(cookie: ConfiguredSecret) -> Result<Self, Self::Error> {
         Ok(Self {
-            header: session_cookie(&cookie.value, cookie.source).ok_or(NoSession)?,
+            header: session_cookie(&cookie.value, cookie.source)?,
             source: cookie.source,
         })
     }
@@ -64,20 +64,20 @@ impl TryFrom<ConfiguredSecret> for SessionCookie {
 /// Every form goes out [without wrapping quotes or blank pairs](without_blank_pairs), so a
 /// stray `;` can't turn a bare value into other cookies, and the header shapes to itself.
 /// [`NoSession`] says what counts as no cookie.
-fn session_cookie(raw: &str, source: &str) -> Option<String> {
+fn session_cookie(raw: &str, source: &str) -> Result<String, NoSession> {
     let (header, form) = shaped(raw)?;
     if form == CookieForm::OtherCookies {
         warn!("{}", unnamed_cookie_warning(source));
     }
-    Some(header)
+    Ok(header)
 }
 
 /// [`session_cookie`]'s header for `raw`, and its form. Dropping a session pair can leave
 /// the rest quoted (`"a=1;reddit_session=x";reddit_session=y`), so a quoted header is
 /// shaped once more.
-fn shaped(raw: &str) -> Option<(String, CookieForm)> {
+fn shaped(raw: &str) -> Result<(String, CookieForm), NoSession> {
     let value = without_blank_pairs(raw);
-    let form = CookieForm::try_from(value.as_str()).ok()?;
+    let form = CookieForm::try_from(value.as_str())?;
     let header = match form {
         CookieForm::Named => with_one_session(&value),
         CookieForm::Bare => format!("reddit_session={value}"),
@@ -86,7 +86,7 @@ fn shaped(raw: &str) -> Option<(String, CookieForm)> {
     if quoted_inner(&header).is_some() {
         return shaped(&header);
     }
-    Some((header, form))
+    Ok((header, form))
 }
 
 pub(super) fn unnamed_cookie_warning(source: &str) -> String {
@@ -120,7 +120,7 @@ pub(super) fn refused_cookie_advice(cookie_source: Option<&str>) -> String {
 /// Whether `raw` configures a session at all ([`NoSession`]), so secret resolution skips
 /// one that doesn't, as it does a blank value.
 pub fn is_configured_cookie(raw: &str) -> bool {
-    shaped(raw).is_some()
+    shaped(raw).is_ok()
 }
 
 /// `raw` without its [blank](is_blank) cookie pairs and without every matched pair of
@@ -250,7 +250,7 @@ mod tests {
             assert!(is_configured_cookie(raw), "{raw:?}");
             assert_eq!(
                 session_cookie(raw, TEST_COOKIE_SOURCE).as_deref(),
-                Some(*sent),
+                Ok(*sent),
                 "{raw:?}"
             );
         }
@@ -259,7 +259,11 @@ mod tests {
     /// Asserts that each configured value sets no session, so nothing is sent for it.
     fn assert_no_session(values: &[&str]) {
         for unset in values {
-            assert_eq!(session_cookie(unset, TEST_COOKIE_SOURCE), None, "{unset:?}");
+            assert_eq!(
+                session_cookie(unset, TEST_COOKIE_SOURCE),
+                Err(NoSession),
+                "{unset:?}"
+            );
             assert!(!is_configured_cookie(unset), "{unset:?}");
         }
     }
@@ -360,7 +364,7 @@ mod tests {
         for (_, sent) in cases {
             assert_eq!(
                 session_cookie(sent, TEST_COOKIE_SOURCE).as_deref(),
-                Some(sent),
+                Ok(sent),
                 "{sent:?}"
             );
         }
@@ -463,12 +467,12 @@ mod tests {
     /// and made only of `raw`'s own pairs (a bare value gaining its `reddit_session=`).
     fn assert_well_shaped(raw: &str) -> Result<(), TestCaseError> {
         let sent = session_cookie(raw, TEST_COOKIE_SOURCE);
-        prop_assert_eq!(is_configured_cookie(raw), sent.is_some(), "{:?}", raw);
-        let Some(sent) = sent else {
+        prop_assert_eq!(is_configured_cookie(raw), sent.is_ok(), "{:?}", raw);
+        let Ok(sent) = sent else {
             return Ok(());
         };
         let resent = session_cookie(&sent, TEST_COOKIE_SOURCE);
-        prop_assert_eq!(resent.as_deref(), Some(sent.as_str()), "{:?}", raw);
+        prop_assert_eq!(resent.as_deref(), Ok(sent.as_str()), "{:?}", raw);
         let pairs: Vec<&str> = sent.split(';').collect();
         prop_assert!(
             !pairs.iter().any(|pair| is_blank(pair)),

@@ -9,6 +9,7 @@ use anyhow::Context;
 use log::warn;
 
 use crate::config::{GitHubAccount, RedditAccount};
+use crate::log_context::ok_or_warn;
 use crate::reddit;
 
 /// A configured credential and the setting it came from, such as `--reddit-cookie`, so a
@@ -299,11 +300,9 @@ impl SecretSpec {
             }
         });
         let read = |path| {
-            let secret = read_file_secret(path);
-            if let Err(problem) = &secret {
+            ok_or_warn(read_file_secret(path), |problem| {
                 warn!("{} names a file that {problem}", self.config_file);
-            }
-            secret.ok()
+            })
         };
         [
             (SecretRung::ConfigInline, setting.inline.map(str::to_owned)),
@@ -832,7 +831,7 @@ mod tests {
             token_env: Some("WORK_TOKEN".into()),
             ..Default::default()
         };
-        let value = |token: anyhow::Result<ConfiguredSecret>| token.ok().map(|token| token.value);
+        let value = |token: anyhow::Result<ConfiguredSecret>| Some(token.unwrap().value);
         assert_eq!(
             value(require_github_token(Some("\tfrom-flag \n".into()), None)).as_deref(),
             Some("from-flag")

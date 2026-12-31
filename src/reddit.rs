@@ -20,7 +20,9 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
 use crate::config::own_then_configured;
-use crate::http::{client_builder, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT};
+use crate::http::{
+    client_builder, header_text, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT,
+};
 use crate::keys::RedditKeys;
 use crate::reddit::cookie::{refused_cookie_advice, SessionCookie};
 use crate::reddit::model::{RedditConfig, RedditListing, RedditListingEntry};
@@ -99,7 +101,7 @@ impl RedditSession {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building HTTP client")?;
-        let cookie = cookie.and_then(|cookie| SessionCookie::try_from(cookie).ok());
+        let cookie = cookie.map(SessionCookie::try_from).transpose()?;
         let cookie_header = cookie
             .as_ref()
             .map(SessionCookie::header_value)
@@ -468,10 +470,7 @@ async fn reddit_body(
     if status.is_redirection() {
         return Err(redirect_error(&resp, what, cookie_source));
     }
-    let content_type = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+    let content_type = header_text(resp.headers(), CONTENT_TYPE)
         .unwrap_or_default()
         .to_owned();
     let refused = status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN;

@@ -17,8 +17,11 @@ use time::OffsetDateTime;
 use crate::backup::{BackupDump, BackupSource, RawKind, RawSink, PRIMARY_STREAM};
 use crate::bookmark::Bookmark;
 use crate::htmltext::{blockquote, html_to_plain};
-use crate::http::{client_builder, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT};
+use crate::http::{
+    client_builder, header_text, read_body, RetryingClient, DEFAULT_BACKOFF, USER_AGENT,
+};
 use crate::keys::GitHubKeys;
+use crate::log_context::ok_or_warn;
 use crate::secrets::ConfiguredSecret;
 use crate::source::{
     deserialize_lenient, page_is_caught_up, BookmarkDraft, DedupKey, Halt, Source, SourceError,
@@ -210,10 +213,7 @@ impl GitHubRepo {
         cfg: &GitHubConfig,
         post_date: Option<OffsetDateTime>,
     ) -> Option<BookmarkDraft> {
-        let url = self
-            .url()
-            .map_err(|e| warn!("skipping a repo with {e:#}"))
-            .ok()?;
+        let url = ok_or_warn(self.url(), |e| warn!("skipping a repo with {e:#}"))?;
         let dedup_key = GitHubKeys
             .dedup_key(&url)
             .unwrap_or_else(|| url.as_str().into());
@@ -261,9 +261,7 @@ fn rate_limit_message(
         return None;
     }
     let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+        header_text(headers, name)
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
@@ -312,9 +310,7 @@ fn permanent_refusal(
     {
         return None;
     }
-    let sso_required = headers
-        .get("x-github-sso")
-        .and_then(|value| value.to_str().ok())
+    let sso_required = header_text(headers, "x-github-sso")
         .is_some_and(|value| value.trim_start().starts_with("required"));
     if sso_required {
         return Some(
@@ -769,11 +765,13 @@ fn parse_link_next(link: &str) -> Result<Option<u32>, UnreadableNextLink> {
     let Some(next) = link.split(',').find(|part| part.contains("rel=\"next\"")) else {
         return Ok(None);
     };
-    next.split(['?', '&', '>'])
-        .find_map(|parameter| parameter.strip_prefix("page="))
-        .and_then(|page| page.parse().ok())
-        .map(Some)
-        .ok_or(UnreadableNextLink)
+    let page = next
+        .split(['?', '&', '>'])
+        .find_map(|parameter| parameter.strip_prefix("page="));
+    match page.map(str::parse) {
+        Some(Ok(page)) => Ok(Some(page)),
+        None | Some(Err(_)) => Err(UnreadableNextLink),
+    }
 }
 
 #[cfg(test)]

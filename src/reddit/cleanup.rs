@@ -26,7 +26,7 @@ use crate::secrets::SecretSpec;
 use crate::source::{Halt, SourceError};
 use crate::tags::{TagCase, Tags};
 use crate::timefmt::DateOpts;
-use crate::urls::lone_url;
+use crate::urls::{as_url, lone_url};
 use url::Url;
 
 pub struct RedditCleanupOpts {
@@ -305,7 +305,7 @@ impl<S: BookmarkStore> CleanupPass for RedditCleanupPass<'_, S> {
 fn links_thread_of(line: &str, url: &Url) -> bool {
     line.strip_prefix(THREAD)
         .filter(|link| !link.contains(char::is_whitespace))
-        .and_then(|link| Url::parse(link).ok())
+        .and_then(as_url)
         .is_some_and(|link| !is_comment_url(&link) && post_fullname(&link) == post_fullname(url))
 }
 

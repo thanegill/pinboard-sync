@@ -343,6 +343,19 @@ impl HackerNewsItemId {
     pub fn dedup_key(self) -> DedupKey {
         format!("hn:{self}").into()
     }
+
+    /// The id of a `news.ycombinator.com/item?id=<n>` URL, that host exactly, or `None` for
+    /// any other.
+    pub fn of_page(url: &Url) -> Option<Self> {
+        if url.host_str() != Some("news.ycombinator.com")
+            || !url.path().trim_start_matches('/').starts_with("item")
+        {
+            return None;
+        }
+        let (_, id) = url.query_pairs().find(|(key, _)| key == "id")?;
+        let digits: String = id.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    }
 }
 
 impl From<u64> for HackerNewsItemId {
@@ -367,27 +380,6 @@ impl std::str::FromStr for HackerNewsItemId {
     }
 }
 
-/// The id of a `news.ycombinator.com/item?id=<n>` URL, that host exactly.
-impl TryFrom<&Url> for HackerNewsItemId {
-    type Error = NotHnItemUrl;
-    fn try_from(url: &Url) -> Result<Self, Self::Error> {
-        if url.host_str() != Some("news.ycombinator.com")
-            || !url.path().trim_start_matches('/').starts_with("item")
-        {
-            return Err(NotHnItemUrl);
-        }
-        let id: String = url
-            .query_pairs()
-            .find(|(key, _)| key == "id")
-            .map(|(_, id)| id.into_owned())
-            .ok_or(NotHnItemUrl)?
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        id.parse().map_err(|NotHnItemId| NotHnItemUrl)
-    }
-}
-
 /// The item's discussion permalink, which always parses: the id sits in the query.
 impl From<HackerNewsItemId> for Url {
     #[expect(
@@ -398,11 +390,6 @@ impl From<HackerNewsItemId> for Url {
         Self::parse(&format!("{HN_BASE}/item?id={id}")).expect("HN item permalink is a valid URL")
     }
 }
-
-/// The URL isn't an HN `item?id=<n>` permalink (so it has no [`HackerNewsItemId`]).
-#[derive(Debug, thiserror::Error)]
-#[error("not a HackerNews item URL")]
-pub struct NotHnItemUrl;
 
 /// The text isn't an HN item id, which is all digits.
 #[derive(Debug, thiserror::Error)]

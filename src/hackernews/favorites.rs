@@ -12,7 +12,8 @@ use url::Url;
 
 use super::{HackerNewsClient, HackerNewsItem, HackerNewsItemId, NotHnItemId};
 use crate::backup::{RawKind, RawSink};
-use crate::http::{read_body, retry_after_up_to};
+use crate::http::{header_text, read_body, retry_after_up_to};
+use crate::log_context::ok_or_warn;
 use crate::source::{page_is_caught_up, BookmarkDraft, DedupKey, Halt, SourceError};
 
 /// The longest `Retry-After` a favorites-page 429 is waited out for, once. A longer one, or
@@ -122,15 +123,12 @@ impl HackerNewsClient {
             let ids: Vec<HackerNewsItemId> = scraped
                 .iter()
                 .filter_map(|id| {
-                    id.parse()
-                        .map_err(|NotHnItemId| {
-                            warn!(
-                                "{stream} for '{}': skipping a row with the non-numeric \
-                                 id {id:?}",
-                                self.username
-                            );
-                        })
-                        .ok()
+                    ok_or_warn(id.parse(), |NotHnItemId| {
+                        warn!(
+                            "{stream} for '{}': skipping a row with the non-numeric id {id:?}",
+                            self.username
+                        );
+                    })
                 })
                 .collect();
             if ids.is_empty() && !scraped.is_empty() {
@@ -241,10 +239,7 @@ impl HackerNewsClient {
             .await?;
         let status = resp.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_after = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
+            let retry_after = header_text(resp.headers(), reqwest::header::RETRY_AFTER)
                 .map(|value| format!(" (Retry-After: {value})"))
                 .unwrap_or_default();
             return Err(SourceError::Halted(Halt::RateLimited(format!(
@@ -264,16 +259,13 @@ impl HackerNewsClient {
     /// `None`, with a warning, for one that is no URL or on another host, so a hostile page
     /// can't steer the crawler elsewhere.
     pub(super) fn resolve(&self, href: &str, stream: &str) -> Option<String> {
-        let base = Url::parse(&self.base).ok()?;
-        let resolved = base
-            .join(href)
-            .map_err(|e| {
-                warn!(
-                    "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
-                    self.username
-                );
-            })
-            .ok()?;
+        let joined = Url::parse(&self.base).and_then(|base| Ok((base.join(href)?, base)));
+        let (resolved, base) = ok_or_warn(joined, |e| {
+            warn!(
+                "{stream} for '{}': can't read the 'More' link {href:?}: {e}",
+                self.username
+            );
+        })?;
         if resolved.host_str() != base.host_str() {
             warn!(
                 "{stream} for '{}': ignoring 'More' link to foreign host {resolved}",

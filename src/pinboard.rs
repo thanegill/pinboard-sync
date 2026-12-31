@@ -17,9 +17,10 @@ use crate::bookmark::{
     UpdateOutcome,
 };
 use crate::http::{
-    answered_a_retry, backoff_if_transient, client_builder, error_with_body, read_body, redact,
-    retry_after, LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
+    answered_a_retry, backoff_if_transient, body_to_quote, client_builder, error_with_body,
+    read_body, redact, retry_after, LinearBackoff, RetryingClient, Verdict, REDACTED, USER_AGENT,
 };
+use crate::log_context::ok_or_warn;
 use crate::source::SourceError;
 use crate::tags::Tags;
 
@@ -575,7 +576,7 @@ impl PinboardClient {
                  would give the token away"
             );
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = body_to_quote(resp).await;
         redacted_error(
             &format!("{endpoint} returned {status}"),
             &body,
@@ -768,9 +769,9 @@ fn redact_auth_token_values(text: &str) -> String {
 fn wire_to_bookmarks(wire: Vec<PinboardBookmark>) -> Vec<Bookmark> {
     wire.into_iter()
         .filter_map(|b| {
-            Bookmark::try_from(b)
-                .map_err(|e| warn!("skipping bookmark with {e}"))
-                .ok()
+            ok_or_warn(Bookmark::try_from(b), |e| {
+                warn!("skipping bookmark with {e}");
+            })
         })
         .collect()
 }

@@ -195,15 +195,17 @@ impl Records {
         }
     }
 
-    /// The one bookmark stored at `url`, else why there isn't one to work on.
-    fn at(&self, url: &Url) -> Result<&Known, String> {
+    /// The bookmark stored at `url`, if this run read exactly one there.
+    fn only_at(&self, url: &Url) -> Option<&Known> {
         let mut at = self.known.iter().filter(|k| k.url.as_ref() == Some(url));
-        match (at.next(), at.next()) {
-            (Some(known), None) => Ok(known),
-            _ => Err(format!(
-                "linkding holds several bookmarks at {url}, or none this run read"
-            )),
-        }
+        at.next().filter(|_| at.next().is_none())
+    }
+
+    /// [`Self::only_at`], else why there isn't one to work on.
+    fn at(&self, url: &Url) -> Result<&Known, String> {
+        self.only_at(url).ok_or_else(|| {
+            format!("linkding holds several bookmarks at {url}, or none this run read")
+        })
     }
 
     fn by_id(&mut self, id: i64) -> Option<&mut Known> {
@@ -482,7 +484,7 @@ impl LinkdingClient {
             return None;
         }
         let records = self.records.borrow();
-        let (_, text) = self.unused_field(&records.at(&stored.url).ok()?.stored);
+        let (_, text) = self.unused_field(&records.only_at(&stored.url)?.stored);
         (!text.trim().is_empty()).then(|| text.to_owned())
     }
 
@@ -530,7 +532,7 @@ impl LinkdingClient {
     /// See [`BookmarkStore::moves_note`](crate::bookmark::BookmarkStore::moves_note).
     pub fn moves_note(&self, stored: &Bookmark, note: &str) -> Option<[&'static str; 2]> {
         let records = self.records.borrow();
-        let stored = &records.at(&stored.url).ok()?.stored;
+        let stored = &records.only_at(&stored.url)?.stored;
         Some([self.cleared_by(stored, note)?, self.used_field(stored).0])
     }
 
@@ -592,7 +594,9 @@ impl LinkdingClient {
 
     pub fn is_archived(&self, url: &Url) -> bool {
         let records = self.records.borrow();
-        records.at(url).is_ok_and(|known| known.stored.is_archived)
+        records
+            .only_at(url)
+            .is_some_and(|known| known.stored.is_archived)
     }
 
     /// See [`BookmarkStore::conflict_at`](crate::bookmark::BookmarkStore::conflict_at). It
@@ -1199,7 +1203,7 @@ impl LinkdingClient {
     pub fn preview_merge(&self, update: &Bookmark, old_urls: &[&Url]) {
         let mut records = self.records.borrow_mut();
         let kept_url = lives_on(&records, &update.url, old_urls);
-        let Ok(kept) = records.at(kept_url).map(|kept| kept.id) else {
+        let Some(kept) = records.only_at(kept_url).map(|kept| kept.id) else {
             return;
         };
         let is_absorbed = |known: &Known| {

@@ -13,6 +13,7 @@ use crate::bookmark::Bookmark;
 use crate::github::without_git_suffixes;
 use crate::htmltext::{blockquote, collapse_whitespace};
 use crate::keys::GitHubKeys;
+use crate::log_context::ok_or_warn;
 use crate::source::{BookmarkDraft, UrlKey};
 use crate::tags::{prefixed, Tags};
 
@@ -155,9 +156,9 @@ impl GitHubGist {
             || self.html_url.clone(),
             |owner| format!("https://{GIST_HOST}/{owner}/{}", self.id),
         );
-        Url::parse(&canonical)
-            .map_err(|e| warn!("skipping a gist with unparseable URL {canonical}: {e}"))
-            .ok()
+        ok_or_warn(Url::parse(&canonical), |e| {
+            warn!("skipping a gist with unparseable URL {canonical}: {e}");
+        })
     }
 
     /// Its description, else its first file, else its id.

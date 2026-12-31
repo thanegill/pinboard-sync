@@ -16,7 +16,7 @@ fn bookmark() -> Bookmark {
         title: "Title".into(),
         note: "Note".into(),
         tags: tag_list(&["reddit"]),
-        timestamp: OffsetDateTime::from_unix_timestamp(1_600_000_000).ok(),
+        timestamp: Some(OffsetDateTime::from_unix_timestamp(1_600_000_000).unwrap()),
         read_later: true,
         ..stored_at("https://example.com/a")
     }

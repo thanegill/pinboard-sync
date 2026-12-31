@@ -209,7 +209,7 @@ impl HackerNewsKeys {
 impl UrlKey for HackerNewsKeys {
     fn dedup_key(&self, url: &Url) -> Option<DedupKey> {
         let url = &unwrap_over18(url);
-        if let Ok(id) = HackerNewsItemId::try_from(url) {
+        if let Some(id) = HackerNewsItemId::of_page(url) {
             let place = url.fragment().filter(|_| links_within_page(url));
             return Some(place.map_or_else(
                 || id.dedup_key(),

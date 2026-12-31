@@ -745,6 +745,10 @@ fn manifest_text(dir: &Path) -> Result<Option<String>> {
 /// The last run's manifest, or `None` when there is none. One that can't be read or parsed
 /// is an error.
 fn read_manifest(dir: &Path) -> Result<Option<Manifest>> {
+    read_manifest_as(dir)
+}
+
+fn read_manifest_as<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Option<T>> {
     let path = Manifest::path(dir);
     let Some(text) = manifest_text(dir)? else {
         return Ok(None);
@@ -771,14 +775,12 @@ pub fn start_run(dir: &Path) -> Result<()> {
     for written in snapshot_dirs() {
         remove_leftovers(&dir.join(written), SystemTime::now());
     }
-    // Not `read_manifest`: one bad entry would hide a `complete` that a reader can still see.
-    let text = manifest_text(dir).unwrap_or_else(|e| {
+    // Not a `Manifest`: one bad entry would hide a `complete` that a reader can still see.
+    let read = read_manifest_as::<serde_json::Map<String, Value>>(dir);
+    let Some(mut manifest) = read.unwrap_or_else(|e| {
         warn!("{e:#}; until this run ends, its `complete` may be about the last one");
         None
-    });
-    let Some(mut manifest) =
-        text.and_then(|text| serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok())
-    else {
+    }) else {
         return Ok(());
     };
     manifest.insert("complete".to_owned(), Value::Bool(false));

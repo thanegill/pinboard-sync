@@ -346,29 +346,30 @@ fn a_run_clears_the_leftovers_of_killed_ones_from_every_directory() {
     }
 }
 
-#[test]
-fn a_manifest_that_cannot_be_parsed_does_not_stop_a_run() {
-    let scratch = scratch_dir("backup-start-corrupt");
-    std::fs::write(scratch.path().join("manifest.json"), "{ truncated").unwrap();
-    start_run(scratch.path()).unwrap();
-}
-
 /// The run goes on, but its claim to a complete snapshot, if it makes one, stays till the end.
 #[tokio::test]
-async fn a_manifest_that_cannot_be_read_is_warned_about_at_the_start_of_a_run() {
+async fn a_manifest_that_cannot_be_used_is_warned_about_at_the_start_of_a_run() {
     let scratch = scratch_dir("backup-start-unreadable");
     let dir = scratch.path();
     let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
     assert_eq!(warnings(&logs), Vec::<&str>::new(), "none is no problem");
 
-    std::fs::write(dir.join("manifest.json"), UNREADABLE).unwrap();
-    let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
-    let warnings = warnings(&logs);
-    let [warning] = warnings.as_slice() else {
-        panic!("expected one warning, got {warnings:?}");
-    };
-    assert!(warning.contains("manifest.json"), "{warning}");
-    assert!(warning.contains("`complete`"), "{warning}");
+    for (manifest, problem) in [
+        (UNREADABLE, "manifest.json exists but could not be read"),
+        (
+            b"{ truncated",
+            "manifest.json exists but could not be parsed",
+        ),
+    ] {
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        let ((), logs) = capturing_logs(async { start_run(dir).unwrap() }).await;
+        let warnings = warnings(&logs);
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one warning, got {warnings:?}");
+        };
+        assert!(warning.contains(problem), "{warning}");
+        assert!(warning.contains("`complete`"), "{warning}");
+    }
 }
 
 #[test]

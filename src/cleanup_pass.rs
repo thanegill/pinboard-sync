@@ -42,8 +42,8 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::bookmark::{
-    is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, OnDuplicate, WriteMode,
-    WriteOutcome, Written,
+    is_no_title, warn_note_cut, AccountState, Bookmark, BookmarkStore, MergeKey, OnDuplicate,
+    WriteMode, WriteOutcome, Written,
 };
 use crate::pinboard::REQUEST_URL;
 use crate::preview;
@@ -625,12 +625,12 @@ async fn settle_targets<S: BookmarkStore + AccountState, C: CleanupPass>(
     note_cuts(store, pass, &mut plans.pairs).await;
 }
 
-/// Give plans whose URLs the store takes for one ([`BookmarkStore::url_identity`]) one
+/// Give plans whose URLs the store takes for one ([`BookmarkStore::merge_key`]) one
 /// spelling, so the rest of the pass can compare URLs as they are: the plan's own when a
 /// bookmark is stored under it, else a stored one, the planned bookmark's before another's,
 /// else that of the first such plan. So a plan that only respells a URL leaves it.
 fn settle_spellings<S: BookmarkStore + AccountState>(store: &S, pairs: &mut [PlannedPair<'_>]) {
-    let mut first_planned: HashMap<String, Url> = HashMap::new();
+    let mut first_planned: HashMap<MergeKey, Url> = HashMap::new();
     for PlannedPair {
         stored, planned, ..
     } in pairs
@@ -642,7 +642,7 @@ fn settle_spellings<S: BookmarkStore + AccountState>(store: &S, pairs: &mut [Pla
         let own = held.iter().find(|url| **url == stored.url);
         planned.url = own.or(held.first()).cloned().unwrap_or_else(|| {
             first_planned
-                .entry(store.url_identity(&planned.url))
+                .entry(store.merge_key(&planned.url))
                 .or_insert_with(|| planned.url.clone())
                 .clone()
         });

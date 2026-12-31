@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Map, Value};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use super::{url_identity, LinkdingClient};
+use super::{clash_key, LinkdingClient};
 use crate::config::LinkdingAccount;
 use crate::destination::DestinationClient;
 
@@ -253,7 +253,7 @@ impl Held {
         let url = sent["url"].as_str().unwrap().to_owned();
         self.changes.push(format!("POST {url}"));
         let is_same =
-            |held: &&mut Value| url_identity(held["url"].as_str().unwrap()) == url_identity(&url);
+            |held: &&mut Value| clash_key(held["url"].as_str().unwrap()) == clash_key(&url);
         if let Some(held) = self.bookmarks.iter_mut().find(is_same) {
             for (field, value) in sent {
                 if !matches!(field.as_str(), "url" | "date_added") {

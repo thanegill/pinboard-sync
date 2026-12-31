@@ -15,14 +15,14 @@ use time::OffsetDateTime;
 use url::Url;
 
 use crate::backup::{BackupDump, BackupSource, ExportBookmark, RawKind, RawSink, PRIMARY_STREAM};
-use crate::bookmark::{AddError, AddOutcome, Bookmark};
+use crate::bookmark::{AddError, AddOutcome, Bookmark, MergeKey};
 use crate::config::{LinkdingAccount, LinkdingDefaults, NoteField, NoteTarget, QuoteStyle};
 use crate::http::{
     backoff_if_transient, client_builder, error_with_body, redact, LinearBackoff, RetryingClient,
     Verdict, ELLIPSIS, USER_AGENT,
 };
 use crate::secrets::SecretSpec;
-use crate::source::SourceError;
+use crate::source::{DedupKey, SourceError};
 use crate::tags::{folded, Tags};
 use crate::timefmt::{parse_rfc3339, to_rfc3339, utc_whole_seconds};
 
@@ -228,12 +228,26 @@ impl WriteStyle {
     }
 }
 
-/// What linkding tells bookmarks apart by: a new bookmark whose URL matches a stored one in
-/// this overwrites it. It drops at least what linkding's `normalize_url` does: the host's
-/// case, trailing slashes and the query's order, and the odd cases below. [`Url`] folds a
-/// few spellings more, so a URL may match one linkding would keep apart, which only leaves
-/// a bookmark out.
-pub fn url_identity(text: &str) -> String {
+/// What says that linkding may take two URLs for one: a new bookmark whose URL has the key
+/// of a stored one's overwrites that one. It may only match too many, which leaves a bookmark
+/// out. For a merge, which deletes one, see [`merge_key`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClashKey(String);
+
+impl From<ClashKey> for DedupKey {
+    fn from(key: ClashKey) -> Self {
+        key.0.into()
+    }
+}
+
+/// The [`ClashKey`] of the URL `text`. It drops at least what linkding's `normalize_url` does:
+/// the host's case, trailing slashes and the query's order, and the odd cases below. [`Url`]
+/// folds a few spellings more, so a URL may match one linkding would keep apart.
+pub fn clash_key(text: &str) -> ClashKey {
+    ClashKey(folded_url(text))
+}
+
+fn folded_url(text: &str) -> String {
     let text = text.trim().replace(['\t', '\n', '\r'], "");
     let (before_query, query_onward) = text.split_at(text.find(['?', '#']).unwrap_or(text.len()));
     let Some((scheme, host_onward)) = before_query.split_once("://") else {
@@ -273,11 +287,14 @@ pub fn url_identity(text: &str) -> String {
     )
 }
 
-/// A form of `text` that two URLs share only when linkding surely reads them as one: the
-/// host's case, trailing slashes and the order of the query are all it leaves out, and only
-/// from a URL with nothing odd in it. [`url_identity`] errs the other way. A merge deletes a
-/// bookmark, so it goes by this one.
-pub fn surely_same(text: &str) -> String {
+/// The [`MergeKey`] of the URL `text`, which two URLs share only when linkding surely reads
+/// them as one: the host's case, trailing slashes and the order of the query are all it
+/// leaves out, and only from a URL with nothing odd in it. [`clash_key`] errs the other way.
+pub fn merge_key(text: &str) -> MergeKey {
+    MergeKey::new(surely_same(text))
+}
+
+fn surely_same(text: &str) -> String {
     let is_odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\\' | ';');
     if text.contains(is_odd) {
         return text.to_owned();
@@ -368,13 +385,13 @@ struct Saved {
     added: Option<OffsetDateTime>,
 }
 
-/// What [`LinkdingClient::add`] goes by, each bookmark by its [`url_identity`].
+/// What [`LinkdingClient::add`] goes by, each bookmark by its [`ClashKey`].
 #[derive(Default)]
 struct Adds {
     /// Every bookmark, read before the first write and again after one that failed.
-    held: Option<HashMap<String, Saved>>,
+    held: Option<HashMap<ClashKey, Saved>>,
     /// Those sent in a POST that failed and may have been stored.
-    unanswered: HashMap<String, Saved>,
+    unanswered: HashMap<ClashKey, Saved>,
 }
 
 pub struct LinkdingClient {
@@ -491,14 +508,14 @@ impl LinkdingClient {
                 .context("checking what linkding holds before writing")?;
             self.adds.borrow_mut().held = Some(held);
         }
-        let identity = url_identity(b.url.as_str());
+        let key = clash_key(b.url.as_str());
         {
             let mut adds = self.adds.borrow_mut();
             let Adds { held, unanswered } = &mut *adds;
-            if let Some(held) = held.as_ref().and_then(|held| held.get(&identity)) {
-                if let Some(sent) = unanswered.get(&identity) {
+            if let Some(held) = held.as_ref().and_then(|held| held.get(&key)) {
+                if let Some(sent) = unanswered.get(&key) {
                     check_tagged(sent, held)?;
-                    unanswered.remove(&identity);
+                    unanswered.remove(&key);
                 }
                 return Ok(AddOutcome::AlreadyExists);
             }
@@ -516,13 +533,13 @@ impl LinkdingClient {
             Err(AddError::Service(error)) => {
                 // It may have been stored all the same, and trying again would replace it.
                 adds.held = None;
-                adds.unanswered.insert(identity, sent);
+                adds.unanswered.insert(key, sent);
                 return Err(AddError::Service(error));
             }
             posted => posted?,
         };
-        adds.unanswered.remove(&identity);
-        adds.held.get_or_insert_default().insert(identity, sent);
+        adds.unanswered.remove(&key);
+        adds.held.get_or_insert_default().insert(key, sent);
         drop(adds);
         match outcome {
             PostOutcome::Written => Ok(AddOutcome::Written),
@@ -533,9 +550,9 @@ impl LinkdingClient {
         }
     }
 
-    /// Every bookmark by its [`url_identity`]. One whose URL can't be read is an error, since a
+    /// Every bookmark by its [`ClashKey`]. One whose URL can't be read is an error, since a
     /// write could then replace it unnoticed.
-    async fn read_held(&self) -> Result<HashMap<String, Saved>> {
+    async fn read_held(&self) -> Result<HashMap<ClashKey, Saved>> {
         let read = self.read_all().await?;
         read.listings
             .iter()
@@ -550,7 +567,7 @@ impl LinkdingClient {
                     tags: tags.map(str::to_owned).collect(),
                     added: added.and_then(parse_rfc3339),
                 };
-                Ok((url_identity(url), saved))
+                Ok((clash_key(url), saved))
             })
             .collect()
     }
@@ -949,7 +966,7 @@ mod tests {
                 "https://example.com?a=%20&b=2",
             ],
         ] {
-            assert_eq!(surely_same(one), surely_same(other), "{one} {other}");
+            assert_eq!(merge_key(one), merge_key(other), "{one} {other}");
         }
         for [one, other] in [
             ["https://example.com/a", "http://example.com/a"],
@@ -965,7 +982,7 @@ mod tests {
                 "https://example.com/a\u{1f}",
             ],
         ] {
-            assert_ne!(surely_same(one), surely_same(other), "{one} {other}");
+            assert_ne!(merge_key(one), merge_key(other), "{one} {other}");
         }
     }
 
@@ -990,14 +1007,14 @@ mod tests {
                 "https://example.com/a?q=a%20b",
             ],
         ] {
-            assert_eq!(url_identity(one), url_identity(other), "{one} {other}");
-            assert_ne!(surely_same(one), surely_same(other), "{one} {other}");
+            assert_eq!(clash_key(one), clash_key(other), "{one} {other}");
+            assert_ne!(merge_key(one), merge_key(other), "{one} {other}");
         }
     }
 
     /// The linkding VM test holds the same pairs against linkding's own `normalize_url`.
     #[test]
-    fn urls_linkding_reads_as_one_have_one_identity() {
+    fn urls_linkding_reads_as_one_have_one_clash_key() {
         #[derive(Deserialize)]
         struct Pairs {
             same: Vec<Vec<String>>,
@@ -1005,14 +1022,14 @@ mod tests {
         }
         let Pairs { same, apart } =
             serde_json::from_str(include_str!("linkding/url_pairs.json")).unwrap();
-        let identities = |urls: &[String]| -> HashSet<String> {
-            urls.iter().map(|url| url_identity(url)).collect()
+        let keys = |urls: &[String]| -> HashSet<ClashKey> {
+            urls.iter().map(|url| clash_key(url)).collect()
         };
         for urls in same {
-            assert_eq!(identities(&urls).len(), 1, "{urls:?}");
+            assert_eq!(keys(&urls).len(), 1, "{urls:?}");
         }
         for urls in apart {
-            assert_eq!(identities(&urls).len(), urls.len(), "{urls:?}");
+            assert_eq!(keys(&urls).len(), urls.len(), "{urls:?}");
         }
     }
 

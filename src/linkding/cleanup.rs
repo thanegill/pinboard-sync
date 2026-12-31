@@ -28,7 +28,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use super::{
-    fitted_title, id_of, latest_change_among, page_query, surely_same, url_identity, Access,
+    clash_key, fitted_title, id_of, latest_change_among, merge_key, page_query, Access, ClashKey,
     LinkdingBookmark, LinkdingClient, Listing, Page, ATTEMPTS, MAX_TAG_CHARS, RETRY_DELAY,
     WHOLE_LISTING,
 };
@@ -48,8 +48,7 @@ struct Known {
     id: i64,
     /// Its URL, or `None` for one this run can't work on: unparseable, or saved since.
     url: Option<Url>,
-    /// Its [`url_identity`].
-    identity: String,
+    clash_key: ClashKey,
     stored: LinkdingBookmark,
     /// When it last changed. A page copy or a file added to it changes this alone.
     modified: Option<String>,
@@ -61,7 +60,7 @@ impl Known {
         Self {
             id,
             url,
-            identity: url_identity(&stored.url),
+            clash_key: clash_key(&stored.url),
             stored,
             modified: modified.map(str::to_owned),
         }
@@ -131,16 +130,16 @@ impl Failures {
     }
 }
 
-/// The bookmarks linkding holds, by [`url_identity`], under which it can hold several.
+/// The bookmarks linkding holds, by [`ClashKey`], under which it can hold several.
 #[derive(Default)]
-pub struct HeldByUrl(HashMap<String, Vec<(i64, LinkdingBookmark)>>);
+pub struct HeldByUrl(HashMap<ClashKey, Vec<(i64, LinkdingBookmark)>>);
 
 impl HeldByUrl {
     #[cfg(test)]
     pub fn from_stored(stored: impl Iterator<Item = LinkdingBookmark>) -> Self {
         let mut held = Self::default();
         for (id, stored) in (1..).zip(stored) {
-            let at = held.0.entry(url_identity(&stored.url)).or_default();
+            let at = held.0.entry(clash_key(&stored.url)).or_default();
             at.push((id, stored));
         }
         held
@@ -149,7 +148,7 @@ impl HeldByUrl {
     /// The one spelled just as `url`, else the first linkding saved, the one it would
     /// overwrite.
     pub fn get(&self, url: &Url) -> Option<&LinkdingBookmark> {
-        let at = self.0.get(&url_identity(url.as_str()))?;
+        let at = self.0.get(&clash_key(url.as_str()))?;
         let is_spelled_so = |(_, held): &&(i64, LinkdingBookmark)| held.url == url.as_str();
         let first = || at.iter().min_by_key(|(id, _)| *id);
         at.iter()
@@ -513,7 +512,7 @@ impl LinkdingClient {
     pub fn held_by_url(&self) -> HeldByUrl {
         let mut held = HeldByUrl::default();
         for known in &self.records.borrow().known {
-            let at = held.0.entry(known.identity.clone()).or_default();
+            let at = held.0.entry(known.clash_key.clone()).or_default();
             at.push((known.id, known.stored.clone()));
         }
         held
@@ -597,13 +596,12 @@ impl LinkdingClient {
     }
 
     /// See [`BookmarkStore::conflict_at`](crate::bookmark::BookmarkStore::conflict_at). It
-    /// goes by [`url_identity`], so linkding might take the two for different URLs.
+    /// goes by [`ClashKey`], so linkding might take the two for different URLs.
     pub fn conflict_at(&self, target: &Url, moving: &[&Url]) -> Option<String> {
-        let identity = url_identity(target.as_str());
+        let key = clash_key(target.as_str());
         let records = self.records.borrow();
         let held = records.known.iter().find(|known| {
-            known.identity == identity
-                && !known.url.as_ref().is_some_and(|url| moving.contains(&url))
+            known.clash_key == key && !known.url.as_ref().is_some_and(|url| moving.contains(&url))
         })?;
         Some(format!("linkding holds {} there", held.stored.url))
     }
@@ -632,7 +630,7 @@ impl LinkdingClient {
             Err(why) => return Ok(Some(why)),
         };
         // Our own URL type reads some spellings as one that linkding keeps apart.
-        if into == target && surely_same(&kept.stored.url) != surely_same(target.as_str()) {
+        if into == target && merge_key(&kept.stored.url) != merge_key(target.as_str()) {
             return Ok(Some(format!(
                 "linkding holds {} there, which it may take for a different address",
                 kept.stored.url
@@ -922,7 +920,7 @@ impl LinkdingClient {
             let mut records = self.records.borrow_mut();
             for (id, raw, stored) in changed {
                 if let Some(known) = records.by_id(id) {
-                    known.identity = url_identity(&stored.url);
+                    known.clash_key = clash_key(&stored.url);
                 } else {
                     records.read(id, None, &raw, stored);
                 }
@@ -932,12 +930,12 @@ impl LinkdingClient {
             let mut records = self.records.borrow_mut();
             records.latest_change = records.latest_change.max(latest_change);
         }
-        let identity = url_identity(url.as_str());
+        let key = clash_key(url.as_str());
         let records = self.records.borrow();
         let holder = records
             .known
             .iter()
-            .find(|known| !moving.contains(&known.id) && known.identity == identity);
+            .find(|known| !moving.contains(&known.id) && known.clash_key == key);
         holder.map_or(Ok(()), |held| {
             Err(Stopped::Declined(format!(
                 "linkding already holds another bookmark there, {}",
@@ -1218,7 +1216,7 @@ impl LinkdingClient {
         records.known.retain(|known| !is_absorbed(known));
         if let Some(known) = records.by_id(kept) {
             known.url = Some(update.url.clone());
-            known.identity = url_identity(update.url.as_str());
+            known.clash_key = clash_key(update.url.as_str());
             known.stored.url = update.url.to_string();
             known.stored.is_archived &= !any_active;
         }

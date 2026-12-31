@@ -117,10 +117,6 @@ in whichever style or field. A field is cleared only when its text is stored who
 other in the same PATCH (`LinkdingClient::cleared_by`), so a new shape of note goes in
 `own_note`, never in a looser comparison.
 
-**A merge on linkding goes by `linkding::surely_same`, an add by `url_identity`.** The first
-may only miss URLs linkding reads as one, since a merge deletes; the second may only match
-too many, since an add overwrites. Don't use one for the other.
-
 ## Sources and sync
 
 **A dedup key must survive cleanup's canonicalization**, or sync re-adds what cleanup moved
@@ -136,7 +132,7 @@ array and `config::Account` impl to `config.rs`, and implement `SourceAccount`
 
 **linkding overwrites on a POST whose URL it holds**, by its own idea of the same URL, with
 no way to ask it not to. Every new bookmark goes through `LinkdingClient::add`, which
-checks `url_identity` first; that must match at least whatever linkding's `normalize_url`
+checks `clash_key` first; that must match at least whatever linkding's `normalize_url`
 does. [`src/linkding/url_pairs.json`](src/linkding/url_pairs.json) holds both to that, the
 VM test reading linkding's, so a spelling found to differ goes there.
 

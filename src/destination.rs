@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::backup::{BackupDump, BackupSource};
 use crate::bookmark::{
-    Absorption, AddError, AddOutcome, Bookmark, BookmarkStore, MoveOutcome, OnDuplicate,
+    Absorption, AddError, AddOutcome, Bookmark, BookmarkStore, MergeKey, MoveOutcome, OnDuplicate,
     TooLongToSend, UpdateOutcome, WriteOutcome,
 };
 use crate::config::{
@@ -463,10 +463,10 @@ impl BookmarkStore for DestinationClient {
         }
     }
 
-    fn url_identity(&self, url: &Url) -> String {
+    fn merge_key(&self, url: &Url) -> MergeKey {
         match self {
-            Self::Pinboard(c) => c.url_identity(url),
-            Self::Linkding(_) => crate::linkding::surely_same(url.as_str()),
+            Self::Pinboard(c) => c.merge_key(url),
+            Self::Linkding(_) => crate::linkding::merge_key(url.as_str()),
         }
     }
 

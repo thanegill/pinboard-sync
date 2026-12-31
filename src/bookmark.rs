@@ -70,6 +70,17 @@ pub fn is_no_title(title: &str, url: &Url) -> bool {
     title.is_empty() || Url::parse(title).is_ok_and(|address| address == *url)
 }
 
+/// What a store surely tells bookmarks apart by: two URLs with one key name one bookmark. It
+/// may only miss URLs a store reads as one, since a merge deletes the bookmark at one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MergeKey(String);
+
+impl MergeKey {
+    pub const fn new(key: String) -> Self {
+        Self(key)
+    }
+}
+
 /// The writes the sync and cleanup loops make. Reading is not part of it: a run reads the
 /// whole account once, through `DestinationClient::all`, before any loop starts.
 pub trait BookmarkStore {
@@ -84,10 +95,10 @@ pub trait BookmarkStore {
     async fn move_to(&self, b: &Bookmark) -> Result<MoveOutcome>;
     async fn delete(&self, url: &Url) -> Result<()>;
 
-    /// What the store tells bookmarks apart by: two URLs with one identity name one bookmark.
-    /// Each spelling is its own unless a store says otherwise.
-    fn url_identity(&self, url: &Url) -> String {
-        url.as_str().to_owned()
+    /// What the store tells bookmarks apart by. Each spelling is its own unless a store says
+    /// otherwise.
+    fn merge_key(&self, url: &Url) -> MergeKey {
+        MergeKey::new(url.as_str().to_owned())
     }
 
     /// How the store spells the URL of each bookmark it held at `url` when it was read.
@@ -580,8 +591,8 @@ pub trait AccountState {
     /// Whether the account holds several bookmarks at `url`, told apart only by a spelling
     /// that parsing drops. Nothing may be written or deleted there.
     fn is_held_twice(&self, url: &Url) -> bool;
-    /// The URLs, as stored, of the bookmarks whose URL has `url`'s identity
-    /// ([`BookmarkStore::url_identity`]).
+    /// The URLs, as stored, of the bookmarks whose URL has `url`'s
+    /// [`merge_key`](BookmarkStore::merge_key).
     fn spellings(&self, url: &Url) -> Vec<Url>;
     /// Every bookmark `keep` accepts, in `posts/all` order, as earlier passes left it, but
     /// none at a URL that [`Self::is_held_twice`].
@@ -603,8 +614,8 @@ pub trait AccountState {
 pub struct CleanupStore<'a, P> {
     inner: &'a P,
     view: RefCell<AccountView>,
-    /// The view's URLs by their identity.
-    spellings: RefCell<HashMap<String, Vec<Url>>>,
+    /// The view's URLs by their key.
+    spellings: RefCell<HashMap<MergeKey, Vec<Url>>>,
     mode: WriteMode,
     on_duplicate: OnDuplicate,
 }
@@ -616,10 +627,10 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
         mode: WriteMode,
         on_duplicate: OnDuplicate,
     ) -> Self {
-        let mut spellings: HashMap<String, Vec<Url>> = HashMap::new();
+        let mut spellings: HashMap<MergeKey, Vec<Url>> = HashMap::new();
         for bookmark in view.iter() {
-            let identity = inner.url_identity(&bookmark.url);
-            let same = spellings.entry(identity).or_default();
+            let key = inner.merge_key(&bookmark.url);
+            let same = spellings.entry(key).or_default();
             same.push(bookmark.url.clone());
             if view.is_held_twice(&bookmark.url) {
                 warn!(
@@ -641,9 +652,9 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
 
     fn insert(&self, bookmark: &Bookmark) {
         self.view.borrow_mut().insert(bookmark);
-        let identity = self.inner.url_identity(&bookmark.url);
+        let key = self.inner.merge_key(&bookmark.url);
         let mut spellings = self.spellings.borrow_mut();
-        let same = spellings.entry(identity).or_default();
+        let same = spellings.entry(key).or_default();
         if !same.contains(&bookmark.url) {
             same.push(bookmark.url.clone());
         }
@@ -651,8 +662,8 @@ impl<'a, P: BookmarkStore> CleanupStore<'a, P> {
 
     fn remove(&self, url: &Url) {
         self.view.borrow_mut().remove(url);
-        let identity = self.inner.url_identity(url);
-        if let Some(same) = self.spellings.borrow_mut().get_mut(&identity) {
+        let key = self.inner.merge_key(url);
+        if let Some(same) = self.spellings.borrow_mut().get_mut(&key) {
             same.retain(|spelling| spelling != url);
         }
     }
@@ -682,7 +693,7 @@ impl<P: BookmarkStore> AccountState for CleanupStore<'_, P> {
 
     fn spellings(&self, url: &Url) -> Vec<Url> {
         let spellings = self.spellings.borrow();
-        let same = spellings.get(&self.inner.url_identity(url));
+        let same = spellings.get(&self.inner.merge_key(url));
         same.cloned().unwrap_or_default()
     }
 
@@ -796,8 +807,8 @@ impl<P: BookmarkStore> BookmarkStore for CleanupStore<'_, P> {
         self.inner.preview_merge(update, old_urls);
     }
 
-    fn url_identity(&self, url: &Url) -> String {
-        self.inner.url_identity(url)
+    fn merge_key(&self, url: &Url) -> MergeKey {
+        self.inner.merge_key(url)
     }
 
     fn stored_as(&self, url: &Url) -> Vec<String> {

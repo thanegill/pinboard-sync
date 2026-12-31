@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
 To upgrade from 0.7.0, go through the **Breaking** entries below, run `config check` on the
 new config, and then `doctor`, which reads every account: `config check` doesn't notice one
 with no credential.
@@ -809,7 +811,8 @@ generalized the tool to multiple sources.
 - **NixOS module** with an `environmentFile` for secrets, and a secret-resolution
   ladder (CLI flag → `$VAR` → `$VAR_FILE` → `~/.pinboardrc`).
 
-[Unreleased]: https://github.com/thanegill/saved-bookmark-sync/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/thanegill/saved-bookmark-sync/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.8.0
 [0.7.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.7.0
 [0.6.0]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.6.0
 [0.5.2]: https://github.com/thanegill/saved-bookmark-sync/releases/tag/v0.5.2
